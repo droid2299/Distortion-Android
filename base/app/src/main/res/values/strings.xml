@@ -21,6 +21,10 @@
     <string name="guest_playback_no_source">No audio extension is enabled. Enable one or connect Spotify.</string>
     <string name="guest_playback_offline">A network connection is unavailable or data saver is active. Check your connection and try again.</string>
     <string name="guest_playback_source_unavailable">The available extensions could not play this track. Try again, check extensions, or connect Spotify.</string>
+    <string name="guest_new_empty">Play catalogue music to see recent releases from artists you listen to.</string>
+    <string name="guest_new_no_releases">No releases from the past year were found for your recent artists.</string>
+    <string name="guest_new_failed">Recent releases are temporarily unavailable.</string>
+    <string name="guest_new_from_listening">Recent releases from your listening</string>
     <string name="guest_mix_description">A mix of music played on this device</string>
     <string name="guest_play_mix">Play Your Mix</string>
     <string name="guest_recently_played">Recently played</string>
