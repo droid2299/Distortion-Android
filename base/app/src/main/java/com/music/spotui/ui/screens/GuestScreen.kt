@@ -93,7 +93,7 @@ fun GuestScreen(onLogin: () -> Unit) {
                 }
                 composable(Routes.LocalFiles.route) { ImmersiveLocalFilesScreen(nav, allowPlaylistEdits = true) }
                 composable(Routes.LiveRadio.route) { com.music.spotui.radio.ui.ImmersiveLiveRadioScreen(nav) }
-                composable("guest-new") { GuestCatalogueScreen(onLogin, releases = true, onExtensions = { nav.navigate(Routes.Extensions.route) }) }
+                composable("guest-new") { GuestNewScreen(onLogin, onSearch = { nav.openGuestTab("guest-catalogue") }, onExtensions = { nav.navigate(Routes.Extensions.route) }) }
                 composable("guest-library") { GuestLibrary(onLogin, { nav.navigate(Routes.LocalFiles.route) }, { nav.navigate(Routes.Extensions.route) }, { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) }, { nav.navigate("guest-saved") }) }
                 composable("guest-saved") { GuestSavedScreen(onBack = { nav.popBackStack() }) { uri -> nav.navigate("guest-saved-item/${android.net.Uri.encode(uri)}") } }
                 composable("guest-saved-item/{uri}") { entry ->
