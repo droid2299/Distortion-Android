@@ -93,7 +93,7 @@ fun GuestScreen(onLogin: () -> Unit) {
                 }
                 composable(Routes.LocalFiles.route) { ImmersiveLocalFilesScreen(nav, allowPlaylistEdits = true) }
                 composable(Routes.LiveRadio.route) { com.music.spotui.radio.ui.ImmersiveLiveRadioScreen(nav) }
-                composable("guest-new") { GuestCatalogueScreen(onLogin, releases = true) }
+                composable("guest-new") { GuestCatalogueScreen(onLogin, releases = true, onExtensions = { nav.navigate(Routes.Extensions.route) }) }
                 composable("guest-library") { GuestLibrary(onLogin, { nav.navigate(Routes.LocalFiles.route) }, { nav.navigate(Routes.Extensions.route) }, { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) }, { nav.navigate("guest-saved") }) }
                 composable("guest-saved") { GuestSavedScreen(onBack = { nav.popBackStack() }) { uri -> nav.navigate("guest-saved-item/${android.net.Uri.encode(uri)}") } }
                 composable("guest-saved-item/{uri}") { entry ->
@@ -102,12 +102,12 @@ fun GuestScreen(onLogin: () -> Unit) {
                     var selected by remember(uri) { mutableStateOf(saved.firstOrNull { it.uri == uri }) }
                     LaunchedEffect(uri) { GuestSavedLibrary.store.load() }
                     LaunchedEffect(saved, uri) { if (selected == null) selected = saved.firstOrNull { it.uri == uri } }
-                    if (selected != null) GuestCatalogueScreen(onLogin, initialEntry = selected, onInitialBack = { nav.popBackStack() })
+                    if (selected != null) GuestCatalogueScreen(onLogin, initialEntry = selected, onInitialBack = { nav.popBackStack() }, onExtensions = { nav.navigate(Routes.Extensions.route) })
                 }
                 composable("${Routes.LocalPlaylist.route}/{id}") { entry ->
                     entry.arguments?.getString("id")?.let { com.music.spotui.ui.immersive.pages.ImmersiveLocalPlaylistScreen(nav, it) }
                 }
-                composable("guest-catalogue") { GuestCatalogueScreen(onLogin) }
+                composable("guest-catalogue") { GuestCatalogueScreen(onLogin, onExtensions = { nav.navigate(Routes.Extensions.route) }) }
                 composable(Routes.Extensions.route) { com.music.spotui.ui.immersive.pages.ImmersiveExtensionsScreen(nav) }
                 composable("${Routes.Extension.route}/{id}") { com.music.spotui.ui.immersive.pages.ImmersiveExtensionScreen(nav, it.arguments?.getString("id").orEmpty()) }
                 composable("${Routes.ExtensionEntry.route}/{id}") { com.music.spotui.ui.immersive.pages.ImmersiveExtensionEntryScreen(nav, it.arguments?.getString("id").orEmpty()) }

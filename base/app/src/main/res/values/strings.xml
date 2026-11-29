@@ -18,6 +18,9 @@
     <string name="guest_save_failed">Could not update saved music. Please try again.</string>
     <string name="guest_saved_all">All</string>
     <string name="guest_saved_filter_empty">No saved items in this category.</string>
+    <string name="guest_playback_no_source">No audio extension is enabled. Enable one or connect Spotify.</string>
+    <string name="guest_playback_offline">A network connection is unavailable or data saver is active. Check your connection and try again.</string>
+    <string name="guest_playback_source_unavailable">The available extensions could not play this track. Try again, check extensions, or connect Spotify.</string>
     <string name="guest_mix_description">A mix of music played on this device</string>
     <string name="guest_play_mix">Play Your Mix</string>
     <string name="guest_recently_played">Recently played</string>
