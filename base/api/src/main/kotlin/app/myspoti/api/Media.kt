@@ -18,10 +18,10 @@ enum class MediaKind {
             uri.startsWith("spotify:audiobook:") -> AUDIOBOOK
             uri.startsWith("spotify:chapter:") -> CHAPTER
             uri.startsWith("spotify:user:") && ":collection" in uri -> COLLECTION
+            uri.startsWith("spotify:folder:") || uri.contains(":folder:") -> FOLDER
             uri.startsWith("spotify:user:") -> USER
             uri.startsWith("spotify:genre:") || uri.startsWith("spotify:page:") -> GENRE
             uri.startsWith("spotify:collection:") -> COLLECTION
-            uri.startsWith("spotify:folder:") || uri.contains(":folder:") -> FOLDER
             else -> UNKNOWN
         }
     }

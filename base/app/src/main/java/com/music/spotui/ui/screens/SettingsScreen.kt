@@ -909,8 +909,8 @@ private fun LyricsTranslationRow() {
                 Text(stringResource(R.string.lyrics_translation_detail), color = AppMuted, fontSize = 12.sp,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
             }
-            items(com.music.spotui.data.AppLanguage.AVAILABLE.size) { i ->
-                val tag = com.music.spotui.data.AppLanguage.AVAILABLE[i]
+            items(com.music.spotui.data.AppLanguage.TRANSLATION_AVAILABLE.size) { i ->
+                val tag = com.music.spotui.data.AppLanguage.TRANSLATION_AVAILABLE[i]
                 val selected = tag == current
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

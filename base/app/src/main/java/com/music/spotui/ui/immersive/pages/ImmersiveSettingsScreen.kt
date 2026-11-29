@@ -983,7 +983,7 @@ private fun LyricsLanguagePage(back: () -> Unit) {
     fun label(tag: String) = if (tag == com.music.spotui.data.AppLanguage.SYSTEM) auto else com.music.spotui.data.AppLanguage.nativeName(tag)
     ImmersivePage(title = stringResource(R.string.lyrics_translation_title), onBack = back) {
         immersiveGroup("choices", footerRes = R.string.lyrics_translation_detail) {
-            com.music.spotui.data.AppLanguage.AVAILABLE.forEach { tag ->
+            com.music.spotui.data.AppLanguage.TRANSLATION_AVAILABLE.forEach { tag ->
                 row {
                     ImmersiveChoiceRow(label(tag), selected = tag == current,
                         onClick = { current = tag; com.music.spotui.data.preferences.setLyricTranslateLang(ctx, tag) })

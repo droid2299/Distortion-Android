@@ -26,7 +26,8 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             all {
-                it.systemProperty("roborazzi.test.record", "true")
+                it.systemProperty("roborazzi.test.record", findProperty("roborazzi.record")?.toString() ?: "false")
+                findProperty("roborazzi.verify")?.toString()?.let { v -> it.systemProperty("roborazzi.test.verify", v) }
                 // Robolectric resolves Android runtimes outside Gradle. Use Maven Central's
                 // canonical endpoint so its requests share our normal dependency repository.
                 it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
