@@ -34,10 +34,24 @@ class AccountBrowser : ComponentActivity() {
             host.useProfile(this)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             host.cookies().setAcceptThirdPartyCookies(this, true)
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                    val target = request.url.toString()
+                    if (isAllowedAccountUrl(target)) return false
+                    // External links leave the Spotify cookie profile and open in the system browser.
+                    if (request.url.scheme == "https" || request.url.scheme == "http") {
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
+                    }
+                    return true
+                }
+            }
         }
-        val url = intent.getStringExtra(EXTRA_URL) ?: ACCOUNT_URL
+        val rawUrl = intent.getStringExtra(EXTRA_URL)
+        val url = if (rawUrl != null && isAllowedAccountUrl(rawUrl)) rawUrl else ACCOUNT_URL
         val language = com.music.spotui.data.AppLanguage.current(this).ifEmpty { null }
             ?.let { java.util.Locale.forLanguageTag(it).language } ?: resources.configuration.locales[0].language
         lifecycleScope.launch {
@@ -59,11 +73,18 @@ class AccountBrowser : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        (web.parent as? android.view.ViewGroup)?.removeView(web)
         web.destroy()
         super.onDestroy()
     }
 
     companion object {
+        internal fun isAllowedAccountUrl(url: String): Boolean {
+            val parsed = url.toHttpUrlOrNull() ?: return false
+            if (parsed.scheme != "https") return false
+            val host = parsed.host.lowercase()
+            return host == "spotify.com" || host.endsWith(".spotify.com")
+        }
         private val http by lazy {
             OkHttpClient.Builder().followRedirects(false).callTimeout(6, TimeUnit.SECONDS).build()
         }
