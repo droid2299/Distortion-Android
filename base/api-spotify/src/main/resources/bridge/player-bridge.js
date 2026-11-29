@@ -377,23 +377,9 @@
     return done.length ? (adsLatched = true, done.join(',')) : 'nothing to disable';
   };
 
-  /**
-   * Asks the in-stream ad manager to end its break. Kept for diagnosis only: on a real ad whose
-   * audio was refused it did nothing (20/10), the server holds the ad ("ad_disallow").
-   */
-  const adsSkip = () => {
-    if (!services) return 'not ready';
-    try {
-      const api = services.resolve('AdManagers').audio.inStreamApi;
-      if (api && typeof api.skipToNext === 'function') { api.skipToNext(); return 'inStream.skipToNext'; }
-    } catch (e) { return 'failed: ' + e; }
-    return 'no lever';
-  };
-
   const commands = {
     'bridge.version': () => VERSION,
     'ads.off': () => adsOff(),
-    'ads.skip': () => adsSkip(),
 
     'player.state': () => mapState(need().player.getState()),
     'player.queue': () => mapQueue(need().player.getQueue()),
@@ -791,7 +777,7 @@
     pushState();
   };
 
-  window.Myspoti = { version: VERSION, call, announce, adsOff, adsSkip, methods: Object.keys(commands) };
+  window.Myspoti = { version: VERSION, call, announce, adsOff, methods: Object.keys(commands) };
 
   // The page's own UI is never seen. On the home page a song change redraws ~7000 nodes and
   // ~190 images, which held the main thread for ~1 s and delayed the next song's sound; the
