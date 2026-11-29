@@ -156,14 +156,17 @@ private class ApiRaw(private val api: SpotifyApi) : SpotifyRaw {
     override fun operations(): Set<String> = api.raw.operations
     override suspend fun service(service: String, method: String, args: List<JsonElement>): JsonElement = api.raw.service(service, method, *args.toTypedArray())
     override suspend fun get(url: String): JsonElement? = api.raw.get(url)
-    override fun isMutation(operation: String): Boolean = isMutation(operation)
+    override fun isMutation(operation: String): Boolean = app.myspoti.spotify.gql.isMutation(operation)
     override suspend fun request(method: String, url: String, body: ByteArray?, headers: Map<String, String>): JsonElement =
         api.raw.request(method, url, body, headers).let { app.myspoti.extensions.RawRequest.response(it.status, it.headers, it.body) }
 }
 
 private fun load(path: File): Pair<Manifest, String> = if (path.isDirectory) {
-    val m = Manifest.parse(File(path, "manifest.json").readText())
-    m to File(path, m.main).readText()
+    val root = path.canonicalFile
+    val m = Manifest.parse(File(root, "manifest.json").readText())
+    val mainFile = File(root, m.main).canonicalFile
+    if (mainFile.parentFile != root) throw ExtensionException("manifest.main escapes extension directory: ${m.main}")
+    m to mainFile.readText()
 } else ExtensionPackage.read(path.readBytes()).let { it.manifest to it.script }
 
 private fun check(dir: File) {
