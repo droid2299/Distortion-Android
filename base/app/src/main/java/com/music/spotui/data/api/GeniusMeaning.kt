@@ -32,7 +32,7 @@ object GeniusMeaning {
     private const val BASE = "https://genius.com/api"
     private const val KEEP = 12
     private val json = Json { ignoreUnknownKeys = true }
-    private val http by lazy { OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build() }
+    private val http by lazy { com.music.spotui.data.AppHttp.client.newBuilder().callTimeout(12, TimeUnit.SECONDS).build() }
     /** title|artist → the meaning, or null when Genius has none (not asked again this session). */
     private val recent = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, Meaning?>(KEEP, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Meaning?>?) = size > KEEP
@@ -103,7 +103,7 @@ object GeniusMeaning {
 
     /** The meaning of the song playing (its track id), looked up as soon as it starts. */
     val current = androidx.compose.runtime.mutableStateOf<Pair<String, Meaning>?>(null)
-    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val scope = com.music.spotui.data.AppHttp.appScope("GeniusMeaning", Dispatchers.IO)
     private var prefetchJob: kotlinx.coroutines.Job? = null
     @Volatile private var prefetchFor = ""
 

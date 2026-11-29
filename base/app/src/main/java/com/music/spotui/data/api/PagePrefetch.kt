@@ -25,7 +25,7 @@ object PagePrefetch {
     /** A bigger playlist is left to the network: its file would be large for one open. */
     private const val MAX_TRACKS = 1_000
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = com.music.spotui.data.AppHttp.appScope("PagePrefetch", Dispatchers.IO)
     @Volatile private var lastRun = 0L
 
     /**

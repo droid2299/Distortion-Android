@@ -103,7 +103,7 @@ class Api constructor(
             albums = null; artists = null; home = null; library = null
             libraryRoot = null; folders.clear(); newEpisodes = null
             facets.clear()
-            LikedCache.tracks = null
+            LikedCache.clear()
             ArtistCache.map.clear()
             ScreenCache.clear()
         }
@@ -111,8 +111,15 @@ class Api constructor(
 
     object LikedCache {
         @Volatile var tracks: List<SongsModel>? = null
-        private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+        private val scope = com.music.spotui.data.AppHttp.appScope("LikedCache", Dispatchers.IO)
         @Volatile private var loading: kotlinx.coroutines.Deferred<List<SongsModel>?>? = null
+
+        @Synchronized
+        fun clear() {
+            loading?.cancel()
+            loading = null
+            tracks = null
+        }
 
         /**
          * All liked songs, loaded once for the whole app (not again by every screen that needs
@@ -123,7 +130,7 @@ class Api constructor(
             tracks?.let { return kotlinx.coroutines.CompletableDeferred(it) }
             loading?.takeIf { it.isActive }?.let { return it }
             return scope.async {
-                runCatching {
+                com.music.spotui.data.suspendRunCatching {
                     Graph.api.getLikedPage().first { it is Response.Success && it.data.complete || it is Response.Error }
                         .let { (it as? Response.Success)?.data?.tracks }
                 }.getOrNull()?.also { if (tracks == null) tracks = it }

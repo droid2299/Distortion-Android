@@ -80,7 +80,7 @@ object MusicVideoController {
     private val playerState = mutableStateOf<ExoPlayer?>(null)
     val player: ExoPlayer? get() = playerState.value
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = com.music.spotui.data.AppHttp.appScope("MusicVideo", Dispatchers.Main)
     private var prepareJob: Job? = null
     private var syncJob: Job? = null
     private var refineJob: Job? = null

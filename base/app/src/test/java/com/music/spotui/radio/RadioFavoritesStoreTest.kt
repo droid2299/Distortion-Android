@@ -69,4 +69,22 @@ class RadioFavoritesStoreTest {
         RadioFavoritesStore.load(f)
         assertTrue(ids().isEmpty())
     }
+
+    @Test fun loadInitialMergesDiskWithoutDroppingPreLoadEdits() {
+        val f = file()
+        RadioFavoritesStore.load(f)
+        RadioFavoritesStore.add(station("disk1"), now = 1_000)
+        RadioFavoritesStore.add(station("disk2"), now = 2_000)
+        // Simulate fresh startup where loadInitial runs after a user toggled a station in memory.
+        RadioFavoritesStore.favorites.clear()
+        val loadedField = RadioFavoritesStore::class.java.getDeclaredField("loaded").apply { isAccessible = true }
+        loadedField.setBoolean(RadioFavoritesStore, false)
+        RadioFavoritesStore.add(station("new1"), now = 3_000)
+        RadioFavoritesStore.remove("disk2")
+        RadioFavoritesStore.loadInitial(f)
+        assertEquals(listOf("new1", "disk1"), ids())
+        // Persisted file reflects the merged state as well.
+        RadioFavoritesStore.load(f)
+        assertEquals(listOf("new1", "disk1"), ids())
+    }
 }

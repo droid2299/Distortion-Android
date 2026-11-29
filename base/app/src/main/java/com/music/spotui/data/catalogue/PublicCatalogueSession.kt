@@ -33,12 +33,12 @@ class PublicCatalogueSession(context: Context) : BridgeHost, Closeable {
     }
     private val bootstrap = PublicCatalogueSession::class.java.getResourceAsStream("/bridge/catalogue-bridge.js")
         ?.bufferedReader()?.use { it.readText() } ?: throw IOException("Public catalogue resources unavailable")
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = com.music.spotui.data.AppHttp.appScope("PublicCatalogue", Dispatchers.Main.immediate)
     private val failure = MutableStateFlow(false)
     private val incoming = MutableSharedFlow<String>(extraBufferCapacity = 16)
     override val messages: SharedFlow<String> = incoming
     private val bridge = Bridge.publicCatalogue(this, scope)
-    private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
+    private val client = com.music.spotui.data.AppHttp.client.newBuilder().connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS).callTimeout(25, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val response = chain.proceed(chain.request())

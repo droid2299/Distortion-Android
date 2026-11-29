@@ -31,7 +31,7 @@ object LanDiscovery {
     /** The devices that answered, newest last (main thread). */
     val devices = mutableStateListOf<LanDevice>()
     private val main = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = com.music.spotui.data.AppHttp.appScope("LanDiscovery", Dispatchers.IO)
     private var nsd: NsdManager? = null
     private var listener: NsdManager.DiscoveryListener? = null
     private var users = 0

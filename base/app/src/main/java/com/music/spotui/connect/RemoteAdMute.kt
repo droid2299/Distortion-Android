@@ -72,7 +72,7 @@ object RemoteAdMute {
 
     private class Muted(val deviceId: String, val level: Double, val at: Long)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = com.music.spotui.data.AppHttp.appScope("RemoteAdMute", Dispatchers.Main.immediate)
     @Volatile private var started = false
     /** The device muted for the break on now. */
     @Volatile private var muted: Muted? = null

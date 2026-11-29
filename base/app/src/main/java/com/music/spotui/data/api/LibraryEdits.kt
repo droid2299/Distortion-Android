@@ -78,7 +78,7 @@ object LibraryEdits {
     private class Pending(val edit: Edit, @Volatile var until: Long)
 
     private val pending = CopyOnWriteArrayList<Pending>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = com.music.spotui.data.AppHttp.appScope("LibraryEdits", Dispatchers.Main)
 
     /** Counts every change to the set of edits: the screens show their list again when it moves. */
     val version = MutableStateFlow(0)

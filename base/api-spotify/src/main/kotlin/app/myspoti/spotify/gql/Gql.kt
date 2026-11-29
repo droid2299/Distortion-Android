@@ -116,7 +116,7 @@ class SpotifyHttp(
      * every launch, so Spotify saw a brand-new client every start (a new client token each time,
      * one more device). The host passes an id kept across restarts; null keeps the old behaviour.
      */
-    private var deviceId: String = java.util.UUID.randomUUID().toString(),
+    @Volatile private var deviceId: String = java.util.UUID.randomUUID().toString(),
     /** Keeps the client token across launches; null: minted once per launch, as before. */
     private val tokenStore: ClientTokenStore? = null,
 ) {
@@ -128,11 +128,11 @@ class SpotifyHttp(
 
     private data class WebToken(val access: String, val expiresAtMs: Long, val clientId: String, val appVersion: String, val anonymous: Boolean,
                                 val fetchedAtMs: Long = System.currentTimeMillis())
-    private data class ClientToken(val value: String, val expiresAtMs: Long, val clientId: String = "")
+    private data class ClientToken(val value: String, val expiresAtMs: Long, val clientId: String = "", val deviceId: String = "")
 
     private val lock = Mutex()
     private var web: WebToken? = null
-    private var client: ClientToken? = null
+    @Volatile private var client: ClientToken? = null
 
     /**
      * Another account's device id (each account kept here has its own, so Spotify is not shown
@@ -327,27 +327,30 @@ class SpotifyHttp(
 
     private suspend fun tokens(): Pair<WebToken, ClientToken> = lock.withLock {
         val now = System.currentTimeMillis()
+        val dev = deviceId
         val w = webToken()
-        fun fresh(t: ClientToken) = t.expiresAtMs - now > 3_600_000 && (t.clientId.isEmpty() || t.clientId == w.clientId)
+        fun fresh(t: ClientToken) = t.expiresAtMs - now > 3_600_000 &&
+            (t.clientId.isEmpty() || t.clientId == w.clientId) &&
+            (t.deviceId.isEmpty() || t.deviceId == dev)
         val c = client?.takeIf(::fresh)
-            ?: storedClientToken()?.takeIf(::fresh)?.also { client = it }
-            ?: mintClientToken(w).also { client = it; keepClientToken(it) }
+            ?: storedClientToken(dev)?.takeIf(::fresh)?.also { client = it }
+            ?: mintClientToken(w, dev).also { client = it; keepClientToken(dev, it) }
         w to c
     }
 
-    private fun storedClientToken(): ClientToken? = runCatching {
-        val o = Bridge.json.parseToJsonElement(tokenStore?.load(deviceId) ?: return null).jsonObject
-        ClientToken(o["token"]!!.jsonPrimitive.content, o["expiresAtMs"]!!.jsonPrimitive.long, o["clientId"]!!.jsonPrimitive.content)
+    private fun storedClientToken(dev: String): ClientToken? = runCatching {
+        val o = Bridge.json.parseToJsonElement(tokenStore?.load(dev) ?: return null).jsonObject
+        ClientToken(o["token"]!!.jsonPrimitive.content, o["expiresAtMs"]!!.jsonPrimitive.long, o["clientId"]!!.jsonPrimitive.content, dev)
     }.getOrNull()
 
-    private fun keepClientToken(t: ClientToken) {
+    private fun keepClientToken(dev: String, t: ClientToken) {
         val store = tokenStore ?: return
         runCatching {
-            store.save(deviceId, buildJsonObject { put("token", t.value); put("expiresAtMs", t.expiresAtMs); put("clientId", t.clientId) }.toString())
+            store.save(dev, buildJsonObject { put("token", t.value); put("expiresAtMs", t.expiresAtMs); put("clientId", t.clientId) }.toString())
         }
     }
 
-    private suspend fun mintClientToken(w: WebToken): ClientToken {
+    private suspend fun mintClientToken(w: WebToken, dev: String): ClientToken {
         val body = buildJsonObject {
             putJsonObject("client_data") {
                 put("client_version", w.appVersion)
@@ -357,7 +360,7 @@ class SpotifyHttp(
                     put("device_model", "unknown")
                     put("os", "linux")
                     put("os_version", "unknown")
-                    put("device_id", deviceId)
+                    put("device_id", dev)
                     put("device_type", "computer")
                 }
             }
@@ -369,13 +372,13 @@ class SpotifyHttp(
             .header("accept", "application/json")
             .header("user-agent", browserUserAgent ?: USER_AGENT)
             .build()
-        val (code, text) = withContext(Dispatchers.IO) { credentialHttp.newCall(request).execute().use { it.code to it.body.string() } }
+        val (code, text) = credentialHttp.newCall(request).executeCancellable()
         if (code != 200) throw GqlException("clienttoken", "HTTP $code")
         val granted = runCatching { Bridge.json.parseToJsonElement(text).jsonObject["granted_token"]?.jsonObject }.getOrNull()
             ?: throw GqlException("clienttoken", "HTTP $code: ${text.take(200)}")
         val seconds = (granted["expires_after_seconds"] as? JsonPrimitive)?.long ?: 86_400
         val token = (granted["token"] as? JsonPrimitive)?.content ?: throw GqlException("clienttoken", "no token in the answer")
-        return ClientToken(token, System.currentTimeMillis() + seconds * 1000, w.clientId)
+        return ClientToken(token, System.currentTimeMillis() + seconds * 1000, w.clientId, dev)
     }
 
     /** Who a raw request may go to: the account's own hosts (with its credentials) or Spotify's public CDN. */
