@@ -10,6 +10,14 @@
     <string name="local_move_down">Move %1$s down</string>
     <string name="local_remove_duplicates">Remove duplicates</string>
     <string name="local_remove_duplicates_confirm">Keep the first copy of each track and remove later duplicates from this playlist?</string>
+    <string name="guest_saved_title">Saved music</string>
+    <string name="guest_saved_description">Songs, albums, artists and playlists saved on this device.</string>
+    <string name="guest_saved_empty">Save music from Search to find it here.</string>
+    <string name="guest_save">Save to this device</string>
+    <string name="guest_remove_saved">Remove from saved</string>
+    <string name="guest_save_failed">Could not update saved music. Please try again.</string>
+    <string name="guest_saved_all">All</string>
+    <string name="guest_saved_filter_empty">No saved items in this category.</string>
     <string name="guest_mix_description">A mix of music played on this device</string>
     <string name="guest_play_mix">Play Your Mix</string>
     <string name="guest_recently_played">Recently played</string>

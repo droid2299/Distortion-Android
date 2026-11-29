@@ -24,6 +24,8 @@ In Android Auto without an account, Home lists recent guest tracks and Library l
 
 Open a device playlist and choose **Reorder tracks** from its menu to move tracks up or down. The menu also offers **Remove duplicates** when it finds repeated sources; review and confirm before removing the later occurrences. Only the playlist changes, not the underlying files.
 
+In account-free Search, open a song, album, artist or public playlist and choose **Save to this device**. Open **Library → Saved music** to find it later or remove it. This stores catalogue details locally; it does not download the audio or save the item to a Spotify account. Opening saved catalogue items still requires a connection.
+
 For Spotify sign-in, use email and enter the code Spotify sends you. Google sign-in can be rejected inside the embedded browser; signing into Chrome does not sign Distortion in.
 
 For an existing public installation, open **Settings → App** (or **About** in Classic) and tap the refresh icon next to the version or open the new APK directly. Keep the app installed while applying the update to retain its settings and stored data. If you are moving from the earlier Distortion **2.4.1** build to the **1.x** series, download the APK manually once. The older updater sees the 1.x version name as earlier.
