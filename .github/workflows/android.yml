@@ -59,7 +59,7 @@ jobs:
 
       # Robolectric downloads instrumented Android runtimes into Maven's local cache, outside
       # Gradle's cache. Reuse them across runs to reduce Maven Central rate-limit failures.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.m2/repository/org/robolectric/android-all-instrumented
           key: robolectric-android-${{ runner.os }}-v1
