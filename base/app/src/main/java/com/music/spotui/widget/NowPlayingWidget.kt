@@ -46,8 +46,8 @@ class NowPlayingWidget : AppWidgetProvider() {
         @Volatile private var shown = Shown("", "", null, false)
         @Volatile private var cover: Bitmap? = null
         @Volatile private var coverUrl: String? = null
-        private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        private val http by lazy { OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build() }
+        private val io = com.music.spotui.data.AppHttp.appScope("NowPlayingWidget", Dispatchers.IO)
+        private val http by lazy { com.music.spotui.data.AppHttp.client.newBuilder().callTimeout(10, TimeUnit.SECONDS).build() }
 
         /** The track on screen changed (or its play state): redraw the widgets, if any. */
         fun show(context: Context, title: String, artist: String, coverUrl: String?, playing: Boolean) {

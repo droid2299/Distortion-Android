@@ -70,6 +70,13 @@ data class NowPlayingInfo(
     companion object {
         /** The [id] the app gives an ad break (the screens then say "Advertisement"). */
         const val AD_ID = "spotify:ad"
+
+        /** True when [info] should be pushed to the media session/notification relative to [published]. */
+        internal fun shouldPublish(published: NowPlayingInfo?, info: NowPlayingInfo, repushMs: Long = 10_000L): Boolean {
+            if (published == null) return true
+            if (!published.sameAs(info)) return true
+            return kotlin.math.abs(info.positionMs - published.positionMs) >= repushMs
+        }
     }
 }
 
@@ -171,7 +178,9 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 ?.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_STOP
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         instance = null
+        lastPublished = null
         holdLocks(false)
         session.release()
         scope.cancel()
@@ -690,6 +699,8 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
         @Volatile private var instance: PlaybackService? = null
         @Volatile private var current: NowPlayingInfo? = null
+        /** The last state actually pushed to the media session and notification (for [POSITION_REPUSH_MS] throttling). */
+        @Volatile private var lastPublished: NowPlayingInfo? = null
         /** The queue the car shows, kept like [current] until the session exists (see [updateQueue]). */
         @Volatile private var queue: List<QueueEntry> = emptyList()
         @Volatile private var queueTitle: String? = null
@@ -732,7 +743,6 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
         /** Pushes the now-playing state; starts the service when playback starts. */
         fun update(context: Context, info: NowPlayingInfo) {
-            val before = current
             current = info
             val svc = instance
             if (svc == null) {
@@ -743,16 +753,21 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 }.onFailure { Logbook.logEvery("service-start", 10_000, "service not started for playback: ${it.javaClass.simpleName} ${it.message?.take(80)}") }
                 return
             }
-            // The player reports several times per second (position, buffering): only a real
-            // change reaches the session and the notification, the system extrapolates the
-            // position in between (the known state is republished every POSITION_REPUSH_MS).
-            if (before != null && before.sameAs(info) &&
-                kotlin.math.abs(info.positionMs - before.positionMs) < POSITION_REPUSH_MS
-            ) return
-            svc.apply(info)
-            svc.show(info)
-            // Sound with no foreground service (bound by the car only, promotion refused): start it.
-            if (info.makesSound && !svc.foreground) svc.ensureStarted()
+            val push = {
+                val latest = current
+                if (latest != null && instance === svc && NowPlayingInfo.shouldPublish(lastPublished, latest, POSITION_REPUSH_MS)) {
+                    lastPublished = latest
+                    svc.apply(latest)
+                    svc.show(latest)
+                    // Sound with no foreground service (bound by the car only, promotion refused): start it.
+                    if (latest.makesSound && !svc.foreground) svc.ensureStarted()
+                }
+            }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                push()
+            } else {
+                svc.handler.post(push)
+            }
         }
 
         /**
@@ -772,6 +787,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         /** Signed out: the notification and the media session go, nothing of the account stays. */
         fun end() {
             current = null
+            lastPublished = null
             queue = emptyList(); queueTitle = null; activeQueueId = MediaSessionCompat.QueueItem.UNKNOWN_ID.toLong()
             instance?.let { svc ->
                 svc.applyQueue()

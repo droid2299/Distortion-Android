@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object SpotifySync {
     private const val TAG = "SpotifySync"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = com.music.spotui.data.AppHttp.appScope("SpotifySync", Dispatchers.Main)
     private val api get() = MyspotiRuntime.api
 
     fun addTrackToPlaylist(context: Context, playlistId: String, trackId: String, onDone: (Boolean) -> Unit = {}) {
