@@ -29,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.navigation.compose.rememberNavController
-import com.music.spotui.ui.navigation.MainBottomNavigation
 import com.music.spotui.ui.navigation.MyNavHost
 import com.music.spotui.ui.navigation.navigateSingleTop
 
@@ -99,38 +98,28 @@ fun App() {
     val shareTarget by com.music.spotui.ui.components.SpotifyCode.request.collectAsState()
     shareTarget?.let { t -> com.music.spotui.ui.components.SpotifyCodeSheet(t) { com.music.spotui.ui.components.SpotifyCode.request.value = null } }
 
-    // The look (Settings > Display) switches the shell live. The nav host keeps one place in the
-    // tree in both looks, so a switch keeps the back stack, the pages' state and the playback.
-    val immersive = com.music.spotui.ui.navigation.isImmersive()
     androidx.compose.runtime.CompositionLocalProvider(
         com.music.spotui.ui.look.LocalReduceMotion provides com.music.spotui.ui.look.rememberReduceMotion(),
     ) {
-    // Large windows (tablets, foldables, DeX): Classic's tabs in a rail at the side, the
-    // Immersive tab bar on the left edge (ImmersiveBottomChrome); phones keep the bottom bars.
+    // Large windows (tablets, foldables, DeX): navigation rail on the left edge; phones keep the bottom bar.
     val large = com.music.spotui.ui.components.windowSize().large
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
       androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
         // Before the Scaffold, in a group of its own: the nav host keeps its place when the
         // window grows or shrinks past the threshold (back stack and pages kept).
-        if (large && immersive) com.music.spotui.ui.immersive.shell.DistortionNavigationRail(navController)
-        if (large && !immersive) com.music.spotui.ui.navigation.MainNavigationRail(navController)
+        if (large) com.music.spotui.ui.immersive.shell.DistortionNavigationRail(navController)
         Scaffold(
             modifier = Modifier.weight(1f),
-            bottomBar = {
-                if (!immersive) MainBottomNavigation(navController)
-            }
         ) {
             MyNavHost(
                 navHostController = navController,
-                // Immersive: each page marks its own list as what the glass bars blur (a source on
+                // Each page marks its own list as what the glass bars blur (a source on
                 // the whole host would hold the pages' own top bars too).
-                modifier = if (immersive) Modifier.background(com.music.spotui.ui.immersive.Immersive.Page) else Modifier,
+                modifier = Modifier.background(com.music.spotui.ui.immersive.Immersive.Page),
             )
         }
       }
-        if (immersive) ImmersiveShell(navController)
-        // Over the pages and the bottom bar: pulling it down shows them, already in place.
-        else com.music.spotui.ui.navigation.PlayerOverlay(navController)
+        ImmersiveShell(navController)
         // "Not interested" and its Undo, over the pages and the players.
         com.music.spotui.ui.components.HiddenSongUndo()
         // A sponsor read skipped in a podcast (SponsorBlock), and its Undo.
