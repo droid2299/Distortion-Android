@@ -90,7 +90,7 @@ object OfflineDownloader {
     /** Two AAC encodes at once at most: the CPU stays free for the rest of the app. */
     private val encodeSlots = kotlinx.coroutines.sync.Semaphore(2)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = com.music.spotui.data.AppHttp.appScope("OfflineDownloader", Dispatchers.IO)
     /** Songs queued, downloading, or whose download did not succeed (for the Downloaded list). */
     val requests: SnapshotStateMap<String, Request> = mutableStateMapOf()
     private val queue = Channel<Request>(Channel.UNLIMITED)
@@ -110,8 +110,9 @@ object OfflineDownloader {
 
     /** Re-queues what was waiting when the app last stopped. */
     fun resumePending() {
-        // Read off the main thread (the app is already drawing): the queue fills a moment later.
+        // Read off the main thread (the app is already drawing): wait for OfflineStore's startup load first.
         scope.launch {
+            OfflineStore.awaitLoaded()
             val saved = runCatching {
                 val a = JSONArray(OfflineStore.pendingFile.readText())
                 (0 until a.length()).map { Request.fromJson(a.getJSONObject(it)) }

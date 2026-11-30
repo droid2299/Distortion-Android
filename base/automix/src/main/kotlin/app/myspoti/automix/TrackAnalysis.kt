@@ -152,6 +152,8 @@ class TrackAnalysis(
         private const val UNSUNG_RISK = 0.02f
 
         const val VERSION = 4_10
+        private const val MAX_BEATS = 65_536
+        private const val MAX_BARS = 16_384
 
         fun read(input: InputStream): TrackAnalysis? {
             val i = DataInputStream(input)
@@ -159,8 +161,11 @@ class TrackAnalysis(
             val duration = i.readDouble(); val cs = i.readDouble(); val ce = i.readDouble(); val loud = i.readDouble()
             val key = i.readInt(); val ks = i.readDouble(); val bpm = i.readDouble(); val steady = i.readBoolean()
             val head = readGrid(i); val tail = readGrid(i)
-            val beats = DoubleArray(i.readInt()) { i.readDouble() }
+            val beatCount = i.readInt()
+            if (beatCount !in 0..MAX_BEATS) return null
+            val beats = DoubleArray(beatCount) { i.readDouble() }
             val n = i.readInt()
+            if (n !in 0..MAX_BARS) return null
             val starts = DoubleArray(n) { i.readDouble() }
             val arrays = List(5) { FloatArray(n) { i.readFloat() } }
             val phrase = i.readInt(); val stereo = i.readBoolean(); val headDown = i.readDouble(); val tailDown = i.readDouble(); val note = i.readUTF()
@@ -168,8 +173,12 @@ class TrackAnalysis(
             val audioKey = i.readUTF()
             val bass = FloatArray(n) { i.readFloat() }
             val headPhase = readPhase(i); val tailPhase = readPhase(i); val headMetre = i.readFloat(); val tailMetre = i.readFloat()
-            val modelBeats = DoubleArray(i.readInt()) { i.readDouble() }
-            val barDown = FloatArray(i.readInt()) { i.readFloat() }
+            val modelBeatCount = i.readInt()
+            if (modelBeatCount !in 0..MAX_BEATS) return null
+            val modelBeats = DoubleArray(modelBeatCount) { i.readDouble() }
+            val barDownCount = i.readInt()
+            if (barDownCount !in 0..MAX_BARS) return null
+            val barDown = FloatArray(barDownCount) { i.readFloat() }
             return TrackAnalysis(duration, cs, ce, loud, key, ks, bpm, steady, head, tail, beats, starts,
                 arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], phrase, stereo, headDown, tailDown, note, vocal,
                 audioKey, bass, headPhase, tailPhase, headMetre, tailMetre, modelBeats, barDown)

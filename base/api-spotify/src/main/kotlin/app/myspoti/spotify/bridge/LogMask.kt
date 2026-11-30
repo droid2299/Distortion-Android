@@ -14,7 +14,7 @@ object LogMask {
 
     private val jsonValue = Regex("(?i)(\"(?:$SECRET_KEY)\"\\s*:\\s*)(\"(?:[^\"\\\\]|\\\\.)*\"|[^,}\\]\\s]+)")
     private val headerValue = Regex("(?i)\\b(authorization|cookie|set-cookie|proxy-authorization)(\\s*[:=]\\s*)[^\\r\\n]*")
-    private val queryValue = Regex("(?i)([?&;](?:$SECRET_KEY|code)=)[^&\\s\"']+")
+    private val queryValue = Regex("(?i)([?&;](?:$SECRET_KEY|code|pt|hmac|sig|signature)=)[^&\\s\"']+")
     private val bearer = Regex("(?i)\\b(bearer|basic)\\s+[A-Za-z0-9._~+/=-]+")
     private val address = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}")
 

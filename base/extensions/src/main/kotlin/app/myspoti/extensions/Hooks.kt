@@ -1,5 +1,7 @@
 package app.myspoti.extensions
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -164,7 +166,7 @@ data class AudioStream(
                 if (manifest.length > MAX_MANIFEST) throw ExtensionException("audio-source: manifest over 1 MB")
                 val mpd = runCatching { String(java.util.Base64.getMimeDecoder().decode(manifest)) }.getOrNull()
                 if (mpd == null || !mpd.contains("<MPD")) throw ExtensionException("audio-source: manifest is not a base64 MPEG-DASH manifest")
-                Regex("(?:initialization|media)=\"([^\"]+)\"").findAll(mpd).forEach { checkUrl("audio-source", it.groupValues[1].replace("&amp;", "&")) }
+                extractMpdUrls(mpd).forEach { checkUrl("audio-source", it) }
                 return base.copy(manifest = manifest)
             }
             val url = (o["url"] as? JsonPrimitive)?.contentOrNull ?: return null
@@ -195,16 +197,31 @@ private fun parseFileTransform(raw: kotlinx.serialization.json.JsonElement?): Fi
         number("every",3), number("offset",0)).checked()
 }
 
-/** A public http(s) address, or the hook's error. */
+private val MPD_ATTR_URL = Regex("""(?:initialization|media)\s*=\s*(?:"([^"]+)"|'([^']+)')""", RegexOption.IGNORE_CASE)
+private val MPD_BASE_URL = Regex("""<BaseURL(?:\s[^>]*)?>([^<]+)</BaseURL>""", RegexOption.IGNORE_CASE)
+
+/** Extracts segment and BaseURL http(s) addresses from an MPEG-DASH manifest (single or double quotes). */
+internal fun extractMpdUrls(mpd: String): Sequence<String> = sequence {
+    for (m in MPD_ATTR_URL.findAll(mpd)) {
+        val raw = (m.groupValues[1].ifEmpty { m.groupValues[2] }).replace("&amp;", "&").trim()
+        if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) yield(raw)
+    }
+    for (m in MPD_BASE_URL.findAll(mpd)) {
+        val raw = m.groupValues[1].replace("&amp;", "&").trim()
+        if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) yield(raw)
+    }
+}
+
+/** A public http(s) address parsed with OkHttp (matching transport), or the hook's error. */
 internal fun checkUrl(hook: String, url: String) {
-    val scheme = url.substringBefore(':').lowercase()
-    if (scheme != "https" && scheme != "http") throw ExtensionException("$hook: the url must be http(s)")
-    val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull() ?: throw ExtensionException("$hook: not a URL")
-    if (ExtensionRuntime.isPrivate(host)) throw ExtensionException("$hook: $host is a local address")
+    val parsed = okhttp3.HttpUrl.run { url.toHttpUrlOrNull() }
+        ?: throw ExtensionException("$hook: not a valid http(s) URL")
+    if (parsed.scheme != "https" && parsed.scheme != "http") throw ExtensionException("$hook: the url must be http(s)")
+    if (ExtensionRuntime.isPrivate(parsed.host)) throw ExtensionException("$hook: ${parsed.host} is a local address")
 }
 
 /** Headers an extension may not set on a media request (the app or the transport sets them). */
-private val MEDIA_FORBIDDEN_HEADERS = setOf("host", "content-length", "connection", "cookie", "set-cookie", "transfer-encoding", "proxy-authorization", "upgrade", "x-forwarded-for")
+internal val MEDIA_FORBIDDEN_HEADERS = setOf("host", "content-length", "connection", "cookie", "set-cookie", "transfer-encoding", "proxy-authorization", "upgrade", "x-forwarded-for")
 
 /** At most 20 headers, without the ones the app sets itself, values of at most 2000 characters on one line. */
 internal fun headersOf(e: kotlinx.serialization.json.JsonElement?): Map<String, String> =
@@ -284,6 +301,9 @@ data class DownloadFile(
             if (format == "dash-flac") {
                 if (manifest == null) throw ExtensionException("download-source: dash-flac needs \"manifest\" (base64)")
                 if (manifest.length > MAX_MANIFEST) throw ExtensionException("download-source: manifest over 1 MB")
+                val mpd = runCatching { String(java.util.Base64.getMimeDecoder().decode(manifest)) }.getOrNull()
+                if (mpd == null || !mpd.contains("<MPD")) throw ExtensionException("download-source: manifest is not a base64 MPEG-DASH manifest")
+                extractMpdUrls(mpd).forEach { checkUrl("download-source", it) }
             } else {
                 url ?: return null
                 checkUrl("download-source", url)

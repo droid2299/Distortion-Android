@@ -466,25 +466,27 @@ private fun joinJam(context: android.content.Context, raw: String, onDismiss: ()
 
 /** Jam invite codes: `open.spotify.com/socialsession/<token>`, or a spotify.link short link to it. */
 private object JamLinks {
-    private val http = okhttp3.OkHttpClient.Builder().followRedirects(true).build()
-
     suspend fun token(raw: String): String? {
-        val url = if (raw.contains("spotify.link") || raw.contains("spoti.fi")) resolve(raw) ?: raw else raw
+        val trimmed = raw.trim()
+        val url = if (com.music.spotui.data.api.SpotifyShortLinks.parseShortLink(trimmed) != null) {
+            resolve(trimmed) ?: return null
+        } else trimmed
         Regex("socialsession/([A-Za-z0-9_-]+)").find(url)?.let { return it.groupValues[1] }
         Regex("spotify:socialsession:([A-Za-z0-9_-]+)").find(url)?.let { return it.groupValues[1] }
         return null
     }
 
-    /** Where a short link leads (its final URL after redirects). */
+    /** Where a validated Spotify short link leads (bounded hops and body size, respecting Data Saver). */
     private suspend fun resolve(link: String): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        runCatching {
-            http.newCall(okhttp3.Request.Builder().url(link).header("user-agent", "Mozilla/5.0").build()).execute().use { r ->
-                val final = r.request.url.toString()
-                // Some short links answer with a page that holds the target in a meta refresh / link.
-                if (final.contains("socialsession")) final
-                else Regex("https://open\\.spotify\\.com/socialsession/[A-Za-z0-9_-]+").find(r.body.string())?.value ?: final
-            }
-        }.getOrNull()
+        try {
+            val resolved = com.music.spotui.data.api.SpotifyShortLinks.resolve(link) ?: return@withContext null
+            if (resolved.finalUrl.contains("socialsession")) resolved.finalUrl
+            else Regex("https://open\\.spotify\\.com/socialsession/[A-Za-z0-9_-]+").find(resolved.bodySnippet)?.value ?: resolved.finalUrl
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 }
 

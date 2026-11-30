@@ -338,13 +338,46 @@ object AutoMix {
     /** Cores for one analysis, plugged in: all but two (the player and the screen keep theirs); three on battery, two when saving it. */
     private val THREADS = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6)
 
-    private var beatThis: BeatThis? = null
-    private var modelFailed = false
+    private val modelLock = Any()
+    @Volatile private var beatThis: BeatThis? = null
+    @Volatile private var modelFailed = false
+
+    init {
+        runCatching {
+            Graph.app.registerComponentCallbacks(object : android.content.ComponentCallbacks2 {
+                override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {}
+                @Deprecated("Deprecated in Android")
+                override fun onLowMemory() = releaseIdleModel()
+                override fun onTrimMemory(level: Int) {
+                    if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                        level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                    ) {
+                        releaseIdleModel()
+                    }
+                }
+            })
+        }
+    }
+
+    /** Releases the ONNX session under memory pressure; safely waits for in-flight inference via [BeatThis.close]. */
+    fun releaseIdleModel() {
+        val current = synchronized(modelLock) {
+            val m = beatThis
+            beatThis = null
+            m
+        } ?: return
+        Executors.newSingleThreadExecutor { r -> Thread(r, "automix-trim").apply { isDaemon = true } }.let { exec ->
+            exec.execute {
+                runCatching { current.close() }
+                exec.shutdown()
+            }
+        }
+    }
 
     /** Beat This, loaded once on the worker (null if it cannot run here: the onsets then decide alone). */
-    private fun model(): BeatThis? {
+    private fun model(): BeatThis? = synchronized(modelLock) {
         if (beatThis != null || modelFailed) return beatThis
-        return try {
+        try {
             BeatThis(Graph.app.assets.open("automix/beat-this-small0-int8.onnx").use { it.readBytes() }, THREADS).also { beatThis = it }
         } catch (e: Throwable) {
             modelFailed = true

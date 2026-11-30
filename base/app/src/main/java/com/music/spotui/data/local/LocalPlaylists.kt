@@ -49,6 +49,10 @@ object LocalPlaylists {
     private const val VERSION = 1
     private lateinit var file: File
     private val lock = Any()
+    private val diskLock = Any()
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "local-playlists-io").apply { isDaemon = true }
+    }
 
     val playlists: SnapshotStateMap<String, LocalPlaylist> = mutableStateMapOf()
     /** Spotify playlist id → phone files added to it on this phone. */
@@ -58,10 +62,10 @@ object LocalPlaylists {
 
     fun init(context: Context) {
         if (::file.isInitialized) return
-        file = File(context.filesDir, "local_playlists.json")
+        file = File(context.applicationContext.filesDir, "local_playlists.json")
         // Read off the main thread; the screens show the lists as they land, and a change made
         // before then reads the file first ([ensureLoaded]) so it cannot overwrite it.
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { ensureLoaded() }
+        io.execute { ensureLoaded() }
     }
 
     private fun ensureLoaded() {
@@ -115,13 +119,27 @@ object LocalPlaylists {
     }
 
     private fun update(change: () -> Unit) {
+        val target: File?
+        val snapshot: String?
         synchronized(lock) {
             ensureLoaded()
             change()
             if (::file.isInitialized) {
-                runCatching { com.music.spotui.data.writeTextSafely(file, write()) }
-                    .onFailure { app.myspoti.host.android.Logbook.log("local playlists not saved: ${it.message}") }
+                target = file
+                snapshot = write()
+            } else {
+                target = null
+                snapshot = null
             }
+        }
+        if (target != null && snapshot != null) {
+            val persist: () -> Unit = {
+                synchronized(diskLock) {
+                    runCatching { com.music.spotui.data.writeTextSafely(target, snapshot) }
+                        .onFailure { app.myspoti.host.android.Logbook.log("local playlists not saved: ${it.message}") }
+                }
+            }
+            if (com.music.spotui.data.AppHttp.isMainThread()) io.execute(persist) else persist()
         }
     }
 

@@ -120,6 +120,11 @@ internal fun ExtensionPageBody(id: String, loaded: Result<PageContent?>?, hosts:
                     factory = { ctx ->
                         WebView(ctx).apply {
                             web[0] = this
+                            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                                val profile = "ext-page-" + id.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(profile)
+                                androidx.webkit.WebViewCompat.setProfile(this, profile)
+                            }
                             settings.javaScriptEnabled = true
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
@@ -134,7 +139,11 @@ internal fun ExtensionPageBody(id: String, loaded: Result<PageContent?>?, hosts:
                             setBackgroundColor(android.graphics.Color.BLACK)
                             webViewClient = SandboxClient(hosts, network, any)
                             addJavascriptInterface(PageBridge(id), "MyspotiPage")
-                            Extensions.attachPage(id) { json -> evaluateJavascript("window.dispatchEvent(new MessageEvent('message', { data: $json }));", null) }
+                            Extensions.attachPage(id) { json ->
+                                val safeJson = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(json).toString() }.getOrNull() ?: return@attachPage
+                                val escaped = safeJson.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+                                post { evaluateJavascript("window.dispatchEvent(new MessageEvent('message', { data: $escaped }));", null) }
+                            }
                             loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                         }
                     },
@@ -153,10 +162,27 @@ internal fun ExtensionPageBody(id: String, loaded: Result<PageContent?>?, hosts:
     }
 }
 
-/** The page's one door: a message to its own extension. */
+/** The page's one door: a size- and rate-bounded message to its own extension. */
 private class PageBridge(private val id: String) {
+    private val windowLock = Any()
+    private var windowStartMs = 0L
+    private var windowCount = 0
+
     @JavascriptInterface
-    fun postMessage(data: String) = Extensions.pageMessage(id, data)
+    fun postMessage(data: String) {
+        if (data.length > MAX_MESSAGE_CHARS) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(windowLock) {
+            if (now - windowStartMs >= 1_000L) { windowStartMs = now; windowCount = 0 }
+            if (++windowCount > MAX_MESSAGES_PER_SEC) return
+        }
+        Extensions.pageMessage(id, data)
+    }
+
+    companion object {
+        private const val MAX_MESSAGE_CHARS = 64 * 1024
+        private const val MAX_MESSAGES_PER_SEC = 30
+    }
 }
 
 /** No navigation; every load checked by [PageNetwork] and fetched here, without cookies. */
@@ -167,34 +193,47 @@ private class SandboxClient(private val hosts: List<String>, private val network
         val url = request.url.toString()
         if (url.startsWith("data:") || url.startsWith("about:")) return null
         if (com.music.spotui.data.DataSaver.active || !PageNetwork.allows(url, request.method, hosts, network, any)) return refused()
+        if (!inFlight.tryAcquire(5, java.util.concurrent.TimeUnit.SECONDS)) return refused()
         // OkHttp with the sandbox's Dns: a name that resolves to a local address is never connected to,
         // and no redirect is followed (a redirect would escape the allowed hosts).
-        return runCatching {
-            val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Myspoti-Extension-Page/1").get().build()
-            val client = app.myspoti.extensions.SafeNet.client.newBuilder()
-                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS).readTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
-            client.newCall(req).execute().use { r ->
-                val status = r.code
-                if (status !in 200..299) return refused()
-                val body = r.body
-                val ct = body.contentType()
-                val type = ct?.let { "${it.type}/${it.subtype}" } ?: "application/octet-stream"
-                val charset = ct?.charset()?.name()
-                if (body.contentLength() > 8L * 1024 * 1024) return refused()
-                val out = java.io.ByteArrayOutputStream()
-                val buf = ByteArray(16 * 1024)
-                body.byteStream().use { s ->
-                    while (true) {
-                        val n = s.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        if (out.size() > 8 * 1024 * 1024) return refused()
+        return try {
+            runCatching {
+                val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Myspoti-Extension-Page/1").get().build()
+                http.newCall(req).execute().use { r ->
+                    val status = r.code
+                    if (status !in 200..299) return refused()
+                    val body = r.body
+                    val ct = body.contentType()
+                    val type = ct?.let { "${it.type}/${it.subtype}" } ?: "application/octet-stream"
+                    val charset = ct?.charset()?.name()
+                    if (body.contentLength() > 8L * 1024 * 1024) return refused()
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    body.byteStream().use { s ->
+                        while (true) {
+                            val n = s.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            if (out.size() > 8 * 1024 * 1024) return refused()
+                        }
                     }
+                    WebResourceResponse(type, charset, status, "OK", mapOf("Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(out.toByteArray()))
                 }
-                WebResourceResponse(type, charset, status, "OK", mapOf("Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(out.toByteArray()))
-            }
-        }.getOrElse { refused() }
+            }.getOrElse { refused() }
+        } finally {
+            inFlight.release()
+        }
     }
 
     private fun refused() = WebResourceResponse("text/plain", "utf-8", 403, "Refused", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+
+    companion object {
+        private val inFlight = java.util.concurrent.Semaphore(4)
+        private val http by lazy {
+            app.myspoti.extensions.SafeNet.client.newBuilder()
+                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+        }
+    }
 }

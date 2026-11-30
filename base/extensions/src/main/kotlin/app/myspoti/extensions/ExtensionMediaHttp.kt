@@ -52,16 +52,20 @@ class ExtensionMediaHttp(
         headers: Map<String, String> = emptyMap(),
         fixed: Map<String, String> = emptyMap(),
         timeoutMs: Int = 15_000,
+        allowedHost: ((String) -> Boolean)? = null,
     ): Opened {
         val t0 = clock()
         var current = url.toHttpUrlOrNull() ?: throw refuse(null, "not an http(s) address")
         var sent = headers
         var hops = 0
         while (true) {
-            checkHop(current)
+            checkHop(current, allowedHost)
+            val elapsed = (clock() - t0).coerceAtLeast(0)
+            val remaining = (timeoutMs - elapsed).toInt()
+            if (remaining <= 0) throw IOException("media request timed out after ${elapsed} ms")
             val request = Request.Builder().url(current).method(method, null).headers(build(sent, fixed)).build()
             val response = try {
-                transport.execute(request, timeoutMs)
+                transport.execute(request, remaining)
             } catch (e: IOException) {
                 if (SafeNet.isRefusal(e)) log("media: refused ${SafeNet.redact(current)}: ${e.message}")
                 throw e
@@ -78,9 +82,10 @@ class ExtensionMediaHttp(
         }
     }
 
-    private fun checkHop(url: HttpUrl) {
+    private fun checkHop(url: HttpUrl, allowedHost: ((String) -> Boolean)?) {
         if (url.scheme != "https" && url.scheme != "http") throw refuse(url, "not http(s)")
         if (SafeNet.isPrivateHost(url.host)) throw refuse(url, "${url.host} is a local address")
+        if (allowedHost != null && !allowedHost(url.host.lowercase())) throw refuse(url, "${url.host} is not an allowed host")
     }
 
     private fun refuse(url: HttpUrl?, why: String): Refused {
@@ -98,7 +103,7 @@ class ExtensionMediaHttp(
         /** The extension's [headers] under the app's [fixed] ones; `Accept-Encoding: identity` unless either set it (media is never compressed). */
         internal fun build(headers: Map<String, String>, fixed: Map<String, String>): Headers {
             val b = Headers.Builder()
-            headers.forEach { (k, v) -> b.set(k, v) }
+            headers.forEach { (k, v) -> if (k.lowercase() !in MEDIA_FORBIDDEN_HEADERS) b.set(k, v) }
             fixed.forEach { (k, v) -> b.set(k, v) }
             if (b.get("Accept-Encoding") == null) b.set("Accept-Encoding", "identity")
             return b.build()

@@ -34,6 +34,9 @@ jobs:
       - name: Release tag policy tests
         run: python3 -m unittest discover -s ../tools -p test_check_tag.py
 
+      - name: Discord release script tests
+        run: python3 -m unittest discover -s ../tools -p test_discord_release.py
+
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
@@ -69,7 +72,7 @@ jobs:
       # testDebugUnitTest, the JVM modules (extensions, api-spotify, host-cdp) run test.
       # The live tests in host-cdp skip themselves without a browser to drive.
       - name: Unit tests
-        run: ./gradlew :api:test :automix:test :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :api-spotify:test :host-cdp:test
+        run: ./gradlew :api:test :automix:test :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :extensions-cli:test :api-spotify:test :host-cdp:test
 
       - name: Test reports
         if: ${{ always() }}

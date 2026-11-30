@@ -201,9 +201,6 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         }
     }
 
-    /** Fetches the audio files itself: the last request the WebView would stamp with its package. */
-    private val media = MediaProxy(MediaProxy.client()) { relay.identityPair() }
-
     /**
      * WebView profiles (androidx.webkit MULTI_PROFILE): each account keeps its own cookies and Web
      * storage, so several stay signed in at once. Without them (an older WebView) the page holds one
@@ -245,6 +242,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = false
             if (presentation == BrowserPresentation.PLAYER) userAgentString = fingerprint.userAgent
             cacheMode = WebSettings.LOAD_DEFAULT
@@ -307,6 +307,12 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
             override fun onPermissionRequest(request: PermissionRequest) {
                 Logbook.log("permission request: ${request.resources.joinToString()}")
+                val origin = request.origin
+                if (origin?.scheme != "https" || !isSpotifyHost(origin.host)) {
+                    Logbook.log("permission denied for non-Spotify origin: ${Logbook.noQuery(origin?.toString().orEmpty()).take(120)}")
+                    request.deny()
+                    return
+                }
                 if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID in request.resources) { drmAsked = true; main.removeCallbacks(drmWatch) }
                 val allowed = request.resources.filter { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }
                 if (allowed.isNotEmpty()) request.grant(allowed.toTypedArray()) else request.deny()
@@ -346,16 +352,6 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                     loginSteps++
                     Logbook.log("login step #$loginSteps ${request.method} ${url.substringAfter("accounts.spotify.com").substringBefore('?').take(90)}")
                 }
-                // The music itself: fetched here, so the WebView's own package-name header never
-                // travels with it (see MediaProxy).
-                if (media.handles(url)) {
-                    val proxied = media.fetch(request)
-                    if (proxied != null) {
-                        if (debuggable) Logbook.log("audio proxied ${url.substringAfterLast('/').take(12)}…")
-                        return proxied
-                    }
-                    Logbook.log("audio proxy failed, the WebView fetches it: ${Logbook.noQuery(url).take(110)}")
-                }
                 return null
             }
 
@@ -394,7 +390,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
-                if (request.url.host?.contains("spotify") == true)
+                if (isSpotifyHost(request.url.host))
                     Logbook.log("load error ${error.errorCode} ${error.description} ${Logbook.noQuery(request.url.toString()).take(120)}")
                 // ERR_ABORTED: a load this app stopped itself (a timeout, a newer load) — not a failure.
                 if (request.isForMainFrame && request.url.host == PLAYER_HOST && "ERR_ABORTED" !in error.description.toString())
@@ -408,12 +404,12 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                 // Licence answers are counted in the 402 summary and their first ones logged below
                 // with their headers; the same 429 three times per song was the bulk of some reports.
-                if (request.url.host?.contains("spotify") == true && request.url.path?.contains("widevine-license") != true)
+                if (isSpotifyHost(request.url.host) && request.url.path?.contains("widevine-license") != true)
                     Logbook.logEvery("http ${response.statusCode} ${request.url.host}${request.url.path}", 60_000,
                         "http ${response.statusCode} ${request.method} ${request.url.toString().substringBefore('?').take(120)}")
                 // The page's own requests answered 401: its token went stale (see PageAuth). A licence or
                 // its address (melody license_url) so answered leaves the next song silent: at once.
-                if (response.statusCode == 401 && request.url.host?.endsWith("spotify.com") == true && !isLoginPage(_url.value))
+                if (response.statusCode == 401 && isSpotifyHost(request.url.host) && !isLoginPage(_url.value))
                     app.myspoti.spotify.bridge.PageAuth.unauthorized("http ${request.method} ${request.url.path?.take(80)}",
                         licence = request.url.path?.let { it.contains("widevine-license") || it.endsWith("/license_url") } == true)
                 if (request.isForMainFrame && request.url.host == PLAYER_HOST && (response.statusCode >= 500 || response.statusCode == 429))
@@ -1078,4 +1074,10 @@ private class AwakeWebView(context: Context) : WebView(context) {
         detachHeld = false
         super.onDetachedFromWindow()
     }
+}
+
+/** Exact domain match for `spotify.com` or its subdomains (never matches `evilspotify.com`). */
+internal fun isSpotifyHost(host: String?): Boolean {
+    val h = host?.trim()?.lowercase() ?: return false
+    return h == "spotify.com" || h.endsWith(".spotify.com")
 }
