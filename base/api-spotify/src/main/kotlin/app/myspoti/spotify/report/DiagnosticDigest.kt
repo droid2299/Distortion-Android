@@ -102,8 +102,8 @@ object DiagnosticDigest {
     private val BEARER = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+""")
     private val EMAIL = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+""")
     private val USER_URI = Regex("""spotify:user:[^\s",:}]+""")
-    private val PERSONAL = Regex(""""(username|displayName|email|accountId|userId|birthdate|id_token|access_token|accessToken|clientToken|token)"\s*:\s*"[^"]*"""")
-    private val URL_TOKEN = Regex("""(__token__|token|hmac|sig|signature)=[^&\s"]+""")
+    private val PERSONAL = Regex(""""(username|displayName|email|accountId|userId|birthdate|id_token|access_token|accessToken|clientToken|token|sp_dc|sp_key|cookie|password|otp|code)"\s*:\s*"[^"]*"""")
+    private val URL_TOKEN = Regex("""(?i)(__token__|token|hmac|sig|signature|pt|code|otp|sp_dc|sp_key)=[^&\s"]+""")
     /** Long opaque strings: tokens, device ids, hashes. */
     private val OPAQUE = Regex("""\b[A-Za-z0-9_-]{32,}\b""")
     private val IPV4 = Regex("""(?<![\w./\\-])(\d{1,3})\.\d{1,3}\.\d{1,3}\.\d{1,3}(?![\w.])""")
