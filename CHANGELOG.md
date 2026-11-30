@@ -2,7 +2,15 @@
 
 ## Unreleased
 
-- Account-free listeners can play public catalogue tracks through compatible audio extensions, manage extensions from Library, and navigate Home, New, Radio, Library and Search. Spotify sign-in remains available when extensions cannot provide a track.
+## 1.2.0
+
+- **Account-free listening & library:** Play public catalogue tracks through compatible audio extensions, manage extensions directly from Library, save device-only catalogue bookmarks, build a Guest Listening Mix, manage local playlists with safe ordering and duplicate cleanup, browse dated releases from recent guest artists, and search with private device-only search history and voice input.
+- **Guest isolation & Android Auto:** Guest listening history stays separate from Spotify accounts, guest playback errors now explain what failed and offer recovery actions, and Android Auto exposes guest history and device playlists.
+- **Security & privacy hardening:** Protected offline encryption keys against transient Android Keystore errors, disabled Android 12+ cloud/device-to-device backups for app data, enforced HTTPS and strict Spotify host checks on Jam/invite short links and WebView DRM/login flows, isolated extension pages in dedicated WebView profiles, hardened extension media/DASH URL allowlists and archive zip-bomb checks, and redacted URL tokens and cookies from diagnostic reports.
+- **Playback, storage & AutoMix reliability:** Moved startup store loading and disk writes off the main thread, consolidated shared HTTP connection pooling with Data Saver support, added network wake locks for local/radio streaming, fixed MediaSession progress throttling, reduced AutoMix decoder peak RAM and hardened DSP/ONNX lifecycle safety, migrated Guest Saved Library to atomic JSON files with automatic migration, and added bounded compaction to local listen history.
+- **Immersive UI standardization & polish:** Retired the legacy Classic UI stack (~15k LOC removed) so all users run the Material You Immersive interface, gated the in-app language picker to locales with ≥80% translation coverage, and extracted unit-tested controllers from the playback manager.
+
+Spotify playback still uses the existing Web Player. Catalogue availability depends on Spotify and requires an up-to-date Android System WebView. No DRM, licensing or playback-engine changes are included.
 
 ## 1.1.0
 
