@@ -1,6 +1,8 @@
 package com.music.spotui.data.local
 
 import android.content.Context
+import com.music.spotui.data.writeTextSafely
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -8,6 +10,9 @@ import java.io.File
  * Every listen on this phone, whatever the source (Spotify, downloads, local files), for the
  * in-app recap. Stays on the phone; nothing is reported to Spotify or anyone else.
  * A listen counts after 30 s, like most services.
+ *
+ * Files are bounded to [MAX_ENTRIES] entries and [MAX_BYTES] bytes via atomic compaction so
+ * long-lived installs never suffer unbounded JSONL growth or OOMs on load.
  */
 object ListenHistory {
     enum class Source { SPOTIFY, DOWNLOAD, LOCAL }
@@ -37,6 +42,9 @@ object ListenHistory {
     }
 
     const val MIN_PLAYED_MS = 30_000L
+    const val MAX_ENTRIES = 10_000
+    const val MAX_BYTES = 2L * 1024L * 1024L
+
     private var file: File? = null
     private var guestFile: File? = null
     private val lock = Any()
@@ -46,18 +54,69 @@ object ListenHistory {
         guestFile = File(context.filesDir, "guest_listen_history.jsonl")
     }
 
+    internal fun serialize(listen: Listen): String = JSONObject()
+        .put("at", listen.atMs).put("key", listen.key).put("title", listen.title).put("artist", listen.artist)
+        .put("album", listen.album).put("cover", listen.cover).put("ms", listen.playedMs).put("src", listen.source.name)
+        .put("artists", JSONArray(listen.artists)).put("trackId", listen.spotifyTrackId)
+        .toString()
+
+    internal fun parseLine(line: String): Listen? = runCatching {
+        val o = JSONObject(line)
+        val artist = o.optString("artist")
+        val artists = o.optJSONArray("artists")?.let { a -> List(a.length()) { a.getString(it) } }?.filter { it.isNotBlank() }
+        Listen(
+            o.getLong("at"), o.getString("key"), o.getString("title"), artist, o.optString("album"),
+            o.optString("cover"), o.getLong("ms"), Source.valueOf(o.optString("src", "SPOTIFY")),
+            artists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()), o.optString("trackId")
+        )
+    }.getOrNull()
+
     fun record(listen: Listen, guest: Boolean = false) {
         if (listen.playedMs < MIN_PLAYED_MS || listen.title.isBlank()) return
         val f = (if (guest) guestFile else file) ?: return
-        val line = JSONObject()
-            .put("at", listen.atMs).put("key", listen.key).put("title", listen.title).put("artist", listen.artist)
-            .put("album", listen.album).put("cover", listen.cover).put("ms", listen.playedMs).put("src", listen.source.name)
-            .put("artists", org.json.JSONArray(listen.artists)).put("trackId", listen.spotifyTrackId)
-            .toString()
+        val line = serialize(listen)
         synchronized(lock) {
             f.appendText(line + "\n")
             if (!guest) loaded?.let { loaded = it + listen }
+            val needsCompact = f.length() > MAX_BYTES || (!guest && (loaded?.size ?: 0) > MAX_ENTRIES)
+            if (needsCompact) {
+                val kept = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
+                if (!guest && kept != null) loaded = kept
+            }
         }
+    }
+
+    /**
+     * Atomically trims [target] to keep the newest valid listens fitting within both [maxEntries]
+     * and [maxBytes]. Returns the retained listens if compaction ran, or null if no rewrite was needed.
+     */
+    internal fun compactIfNeeded(
+        target: File,
+        maxEntries: Int = MAX_ENTRIES,
+        maxBytes: Long = MAX_BYTES,
+    ): List<Listen>? = synchronized(lock) {
+        compactFileLocked(target, maxEntries, maxBytes)
+    }
+
+    private fun compactFileLocked(target: File, maxEntries: Int, maxBytes: Long): List<Listen>? {
+        if (!target.isFile) return null
+        val rawLines = runCatching { target.readLines() }.getOrNull() ?: return null
+        if (rawLines.size <= maxEntries && target.length() <= maxBytes) return null
+        val keptPairs = ArrayList<Pair<Listen, String>>(minOf(rawLines.size, maxEntries))
+        var bytes = 0L
+        for (i in rawLines.lastIndex downTo 0) {
+            if (keptPairs.size >= maxEntries) break
+            val line = rawLines[i]
+            val parsed = parseLine(line) ?: continue
+            val lineBytes = line.toByteArray(Charsets.UTF_8).size + 1L
+            if (keptPairs.isNotEmpty() && bytes + lineBytes > maxBytes) break
+            keptPairs.add(parsed to line)
+            bytes += lineBytes
+        }
+        keptPairs.reverse()
+        val payload = if (keptPairs.isEmpty()) "" else keptPairs.joinToString("\n", postfix = "\n") { it.second }
+        runCatching { writeTextSafely(target, payload, sync = false) }
+        return keptPairs.map { it.first }
     }
 
     /** The history as last read, kept while the file only grows by [record]: not read again for every screen. */
@@ -66,29 +125,19 @@ object ListenHistory {
     fun all(): List<Listen> = synchronized(lock) {
         loaded?.let { return it }
         val f = file?.takeIf { it.exists() } ?: return emptyList()
-        val list = read(f)
+        val compacted = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
+        val list = compacted ?: read(f)
         loaded = list
         list
     }
 
     /** Guest analytics are separate from account history and are never claimed by Spotify. */
     fun allGuest(): List<Listen> = synchronized(lock) {
-        guestFile?.takeIf { it.exists() }?.let(::read).orEmpty()
+        val f = guestFile?.takeIf { it.exists() } ?: return emptyList()
+        compactFileLocked(f, MAX_ENTRIES, MAX_BYTES) ?: read(f)
     }
 
-    private fun read(f: File): List<Listen> {
-        val list = f.readLines().mapNotNull { line ->
-            runCatching {
-                val o = JSONObject(line)
-                val artist = o.optString("artist")
-                val artists = o.optJSONArray("artists")?.let { a -> List(a.length()) { a.getString(it) } }?.filter { it.isNotBlank() }
-                Listen(o.getLong("at"), o.getString("key"), o.getString("title"), artist, o.optString("album"),
-                    o.optString("cover"), o.getLong("ms"), Source.valueOf(o.optString("src", "SPOTIFY")),
-                    artists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()), o.optString("trackId"))
-            }.getOrNull()
-        }
-        return list
-    }
+    private fun read(f: File): List<Listen> = f.readLines().mapNotNull(::parseLine)
 
     fun clear() = synchronized(lock) { loaded = null; file?.delete(); owner()?.delete() }
 
@@ -107,6 +156,7 @@ object ListenHistory {
         if (!to.exists() && from.renameTo(to)) return
         to.appendText(from.readText())
         from.delete()
+        compactFileLocked(to, MAX_ENTRIES, MAX_BYTES)
     }
 
     /** Leaving the account [key] (its stamp wins): its history goes aside, the next account starts with none. */

@@ -525,7 +525,7 @@ object SongPlayer {
         intentUri = ""; intentUntil = 0L
         wantPlayingUntil = 0L; wantPausedUntil = 0L
         // Its own end puts nothing back on screen: the seq it ends with is no longer the last.
-        seekSeq++; seekJob?.cancel(); seekUntil = 0L; seekUri = ""
+        seekSeq++; seekJob?.cancel(); seekHold.clear()
         stateSeen = false
         playing = false; bufferingState.value = false; adState.value = false; durationMs = 0L; positionMs = 0L
         currentTrackId = ""; currentContextUri = ""
@@ -534,7 +534,7 @@ object SongPlayer {
         _queue.value = EngineQueue(); apiQueue = null; _nowPlaying.value = NowPlaying()
         lastTrackPrefs().edit().clear().apply(); savedLast = ""; resumeWhenReady = false
         savedSource = com.music.spotui.data.preferences.LastSession.SOURCE_SPOTIFY; savedAtMs = 0L; restoredLocal = false
-        _activeDevice.value = null; _sleepEndsAt.value = null; sleepFade?.cancel(); main.removeCallbacks(sleepFadeRunnable); sleepTrackId = null; spotifyFallbackId = null
+        _activeDevice.value = null; sleepTimer.clear(); spotifyFallbackId = null
         // The Connect device picked was the account's that leaves: the next one starts on this phone.
         chosenRemote = null
         boundState?.let { state ->
@@ -706,7 +706,7 @@ object SongPlayer {
         durationMs = item?.durationMs ?: 0L
         val reported = s.positionAt(System.currentTimeMillis())
         // A seek on its way: the page's old position does not take the clock back (see [seekTo]).
-        if (seekHeld(uri) && seekLanded(s)) seekUntil = 0L
+        if (seekHeld(uri) && seekLanded(s)) seekHold.release()
         val seeking = seekHeld(uri)
         // Keep the running clock when the player only nudges it (< 1 s).
         if (!seeking && !(wasPlaying && playing && !wasBuffering && !isBuffering && kotlin.math.abs(reported - predicted) < 1000)) {
@@ -738,7 +738,7 @@ object SongPlayer {
         }
         if (item != null && trackChanged && playing && !adState.value && uri.startsWith(SPOTIFY_TRACK_PREFIX)) skipHidden(id, uri)
         currentContextUri = s.contextUri.orEmpty()
-        if (item != null) { checkEndOfTrackTimer(id); currentTrackId = id }
+        if (item != null) currentTrackId = id
         _nowPlaying.value = NowPlaying(
             contextUri = s.contextUri.orEmpty(),
             contextName = s.contextName.orEmpty(),
@@ -966,32 +966,11 @@ object SongPlayer {
     }
 
     // ── Listen history (in-app recap) ──
-    private var listenKey = ""
-    private var listenSong: SongsModel? = null
-    private var listenSource = com.music.spotui.data.local.ListenHistory.Source.SPOTIFY
-    private var listenPlayedMs = 0L
-    private var listenTickAt = 0L
-    private var listenWasPlaying = false
-    private var listenWasGuest = false
+    private val listenTracker = ListenTracker()
 
     /** Adds the time played since the last call; a new [key] closes the previous listen. */
     private fun trackListen(key: String, song: SongsModel?, source: com.music.spotui.data.local.ListenHistory.Source, isPlaying: Boolean) {
-        val now = SystemClock.elapsedRealtime()
-        if (listenWasPlaying && listenTickAt > 0) listenPlayedMs += now - listenTickAt
-        val isGuest = com.music.spotui.data.GuestSession.active
-        if (key != listenKey || isGuest != listenWasGuest) {
-            listenSong?.let { s ->
-                com.music.spotui.data.local.ListenHistory.record(com.music.spotui.data.local.ListenHistory.Listen(
-                    System.currentTimeMillis(), listenKey, s.title, s.singer, s.album, s.coverUri, listenPlayedMs, listenSource,
-                    com.music.spotui.data.local.ListenHistory.artistsOf(s.singer, s.artistIds),
-                    spotifyTrackId = s.spotifyTrackId,
-                ), guest = listenWasGuest)
-            }
-            listenKey = key; listenSong = song; listenSource = source; listenPlayedMs = 0
-            listenWasGuest = isGuest
-        }
-        listenTickAt = now
-        listenWasPlaying = isPlaying
+        listenTracker.update(key, song, source, isPlaying, com.music.spotui.data.GuestSession.active)
     }
 
     // ── Commands ──
@@ -2342,23 +2321,16 @@ object SongPlayer {
      * the clock back meanwhile. Reported: the bar dragged to a new place jumped back, the song
      * playing on from where it was — a state still on the old position, taken over the seek.
      */
-    @Volatile private var seekUri = ""
-    @Volatile private var seekTarget = 0L
-    @Volatile private var seekAt = 0L
-    @Volatile private var seekUntil = 0L
+    private val seekHold = SeekHoldTracker(holdMs = SEEK_HOLD_MS, nearMs = SEEK_NEAR_MS)
     private var seekJob: kotlinx.coroutines.Job? = null
     private var seekSeq = 0
     private val seekEnded = Runnable { reconcile() }
 
     /** [s] is the song a seek was asked on, somewhere it can have got to since. */
-    private fun seekLanded(s: PlayerState): Boolean {
-        if (s.item?.uri != seekUri) return false
-        val at = s.positionAt(System.currentTimeMillis())
-        val played = SystemClock.elapsedRealtime() - seekAt
-        return at >= seekTarget - SEEK_NEAR_MS && at <= seekTarget + played + SEEK_NEAR_MS
-    }
+    private fun seekLanded(s: PlayerState): Boolean =
+        seekHold.hasLanded(s.item?.uri, s.positionAt(System.currentTimeMillis()))
 
-    private fun seekHeld(uri: String) = uri == seekUri && SystemClock.elapsedRealtime() < seekUntil
+    private fun seekHeld(uri: String): Boolean = seekHold.isHeld(uri)
 
     fun seekTo(ms: Long) {
         if (LocalPlayer.active.value) { LocalPlayer.seekTo(ms); return }
@@ -2366,10 +2338,7 @@ object SongPlayer {
         val now = SystemClock.elapsedRealtime()
         positionMs = ms
         positionAt = now
-        seekUri = _nowPlaying.value.uri
-        seekTarget = ms
-        seekAt = now
-        seekUntil = now + SEEK_HOLD_MS
+        seekHold.begin(_nowPlaying.value.uri, ms, now)
         reconcileAfter(seekEnded, SEEK_HOLD_MS)
         // The newest seek only: a drag that ends while the last one is still on its way replaces it.
         val seq = ++seekSeq
@@ -2382,14 +2351,14 @@ object SongPlayer {
                     runCatching { kotlinx.coroutines.withTimeoutOrNull(SEEK_SEND_MS) { Graph.playback.seek(ms) } }
                         .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; Log.w(TAG, "seek failed: ${it.message}") }
                     val landed = kotlinx.coroutines.withTimeoutOrNull(SEEK_CHECK_MS) {
-                        Graph.playback.state.first { it != null && (it.item?.uri != seekUri || seekLanded(it)) }
+                        Graph.playback.state.first { it != null && (it.item?.uri != seekHold.currentUri || seekLanded(it)) }
                     }
                     if (landed != null) return@launch
                     Log.w(TAG, "seek to $ms not taken by the page${if (attempt == 0) ": sent again" else ""}")
                 }
             } finally {
                 if (seq == seekSeq) {
-                    seekUntil = 0L
+                    seekHold.release()
                     main.removeCallbacks(seekEnded)
                     main.post { reconcile() }
                 }
@@ -2765,100 +2734,30 @@ object SongPlayer {
     }
 
     // ── Sleep timer ──
-    private val _sleepEndsAt = mutableStateOf<Long?>(null)   // elapsedRealtime, or -1 = end of track
-    val sleepEndsAt: State<Long?> get() = _sleepEndsAt
-    private val sleepRunnable = Runnable {
-        _sleepEndsAt.value = null
-        // The fade ends in the pause itself.
-        if (sleepFade?.isActive != true) pauseSilently()
+    private val sleepTimer by lazy {
+        SleepTimerController(
+            main = main,
+            scope = scope,
+            fadeDurationMs = SLEEP_FADE_MS,
+            endOfTrackMarginMs = END_OF_TRACK_MARGIN_MS,
+            isPlaying = ::isPlaying,
+            currentTrackKey = { _nowPlaying.value.uri.ifBlank { currentTrackId } },
+            getDuration = ::getDuration,
+            getCurrentPosition = ::getCurrentPosition,
+            isLocalActive = { LocalPlayer.active.value },
+            pauseRemoteSlowly = { ms -> Graph.playback.pauseSlowly(ms) },
+            pauseSilently = { send -> pauseSilently(send = send) },
+            isCastActive = { com.music.spotui.cast.CastPlayback.active },
+            castVolume = { com.music.spotui.cast.CastPlayback.volume.floatValue },
+            setCastVolume = { v -> com.music.spotui.cast.CastPlayback.setVolume(v) },
+            setLocalGain = { gain -> LocalPlayer.setGain(gain) },
+        )
     }
-    private val sleepFadeRunnable = Runnable { startSleepFade() }
-    private var sleepFade: kotlinx.coroutines.Job? = null
-    private var sleepTrackId: String? = null
+
+    val sleepEndsAt: State<Long?> get() = sleepTimer.endsAt
 
     /** [minutes] null = off, 0 = at the end of the current track. */
-    fun setSleepTimer(minutes: Int?) {
-        main.removeCallbacks(sleepRunnable)
-        main.removeCallbacks(sleepFadeRunnable)
-        main.removeCallbacks(endOfTrackWatch)
-        sleepFade?.cancel(); sleepFade = null   // a fade under way ends with the volume back, the song going on
-        sleepTrackId = null
-        when {
-            minutes == null -> _sleepEndsAt.value = null
-            minutes == 0 -> {
-                // Any source (song, episode, local file, repeat one): the uri and the clock.
-                sleepTrackId = _nowPlaying.value.uri.ifBlank { currentTrackId }
-                _sleepEndsAt.value = -1L
-                main.removeCallbacks(endOfTrackWatch); main.post(endOfTrackWatch)
-            }
-            else -> {
-                _sleepEndsAt.value = SystemClock.elapsedRealtime() + minutes * 60_000L
-                main.postDelayed(sleepRunnable, minutes * 60_000L)
-                main.postDelayed(sleepFadeRunnable, (minutes * 60_000L - SLEEP_FADE_MS).coerceAtLeast(0L))
-            }
-        }
-    }
-
-    /**
-     * The last [SLEEP_FADE_MS] of a timed sleep timer: the volume goes down along the ear's curve
-     * and the song is paused at the end of the timer, the volume back for the next play. Spotify
-     * songs use the pause's own ramp ([app.myspoti.api.Player.pauseSlowly]), the others the player's volume.
-     */
-    private fun startSleepFade() {
-        if (!isPlaying()) return
-        sleepFade?.cancel()
-        sleepFade = scope.launch {
-            if (LocalPlayer.active.value) {
-                fadeLocalOut(SLEEP_FADE_MS)
-                return@launch
-            }
-            runCatching { Graph.playback.pauseSlowly(SLEEP_FADE_MS) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-            if (playing) { _sleepEndsAt.value = null; pauseSilently(send = false) }
-        }
-    }
-
-    private suspend fun fadeLocalOut(ms: Long) {
-        val cast = com.music.spotui.cast.CastPlayback.active
-        val base = if (cast) com.music.spotui.cast.CastPlayback.volume.floatValue else 1f
-        fun set(gain: Float) = if (cast) com.music.spotui.cast.CastPlayback.setVolume(base * gain) else LocalPlayer.setGain(gain)
-        val startedAt = SystemClock.elapsedRealtime()
-        try {
-            while (true) {
-                if (!isPlaying()) return   // paused meanwhile: only the volume to put back
-                val t = ((SystemClock.elapsedRealtime() - startedAt).toFloat() / ms).coerceIn(0f, 1f)
-                if (t >= 1f) break
-                set(Math.pow(10.0, -2.0 * t).toFloat())   // 1 down to -40 dB
-                kotlinx.coroutines.delay(if (cast) 1_000L else 250L)
-            }
-            _sleepEndsAt.value = null
-            pauseSilently()
-            kotlinx.coroutines.delay(300)   // the tail of the buffer is not heard at the old level
-        } finally {
-            withContext(kotlinx.coroutines.NonCancellable) { set(1f) }
-        }
-    }
-
-    private fun checkEndOfTrackTimer(@Suppress("UNUSED_PARAMETER") newTrackId: String) {
-        // Done by [endOfTrackWatch], which pauses before the next item starts.
-    }
-
-    /** "End of track": pauses just before the item ends, or as soon as another one plays. */
-    private val endOfTrackWatch = object : Runnable {
-        override fun run() {
-            val t = sleepTrackId ?: return
-            val uri = _nowPlaying.value.uri.ifBlank { currentTrackId }
-            val duration = getDuration()
-            val moved = uri.isNotBlank() && uri != t
-            val atEnd = duration > 0 && isPlaying() && getCurrentPosition() >= duration - END_OF_TRACK_MARGIN_MS
-            if (moved || atEnd) {
-                sleepTrackId = null
-                _sleepEndsAt.value = null
-                pauseSilently()
-                return
-            }
-            main.postDelayed(this, 250)
-        }
-    }
+    fun setSleepTimer(minutes: Int?) = sleepTimer.set(minutes)
 
     // ── Queue (the API pushes every change) ──
 
