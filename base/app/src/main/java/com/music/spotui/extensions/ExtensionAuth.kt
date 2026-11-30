@@ -188,6 +188,7 @@ private fun authView(ctx: android.content.Context, o: ExtensionAuth.Open, onHost
         domStorageEnabled = true
         allowFileAccess = false
         allowContentAccess = false
+        mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         // window.open is taken (onCreateWindow) and loaded here: some checks hand the callback over that way.
         javaScriptCanOpenWindowsAutomatically = true
         setSupportMultipleWindows(true)
@@ -201,8 +202,14 @@ private fun authView(ctx: android.content.Context, o: ExtensionAuth.Open, onHost
         return true
     }
 
-    /** Only web pages in this view: no app, intent or file scheme leaves it. */
-    fun refused(uri: android.net.Uri) = uri.scheme != "https" && uri.scheme != "http"
+    /** Only public HTTPS non-Spotify pages in this view: no http downgrade, private host, Spotify phishing, or custom scheme. */
+    fun refused(uri: android.net.Uri): Boolean {
+        if (uri.scheme != "https") return true
+        val h = uri.host?.lowercase() ?: return true
+        if (app.myspoti.extensions.SafeNet.isPrivateHost(h)) return true
+        if (h == "spotify.com" || h.endsWith(".spotify.com")) return true
+        return false
+    }
 
     view.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
