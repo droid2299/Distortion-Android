@@ -12,6 +12,9 @@ import okhttp3.Headers
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The platform's own HTTP stack (android.net.http, Cronet in the system since Android 14): the
@@ -42,8 +45,12 @@ private class BytesUpload(private val bytes: ByteArray) : UploadDataProvider() {
 
 @RequiresApi(34)
 internal object PlatformStack {
+    private const val TIMEOUT_SECONDS = 30L
+    private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
     @Volatile private var engine: HttpEngine? = null
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "relay-platform").apply { isDaemon = true } }
+    private val timeouts = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "relay-platform-timeout").apply { isDaemon = true } }
 
     private fun engine(context: Context): HttpEngine =
         engine ?: synchronized(this) { engine ?: HttpEngine.Builder(context).setEnableBrotli(true).build().also { engine = it } }
@@ -57,14 +64,31 @@ internal object PlatformStack {
         done: (code: Int, headers: List<Pair<String, String>>, text: String, protocol: String, error: String?) -> Unit,
     ) {
         val out = ByteArrayOutputStream()
+        val finished = AtomicBoolean(false)
+        val activeRequest = AtomicReference<UrlRequest?>(null)
+        val timer = AtomicReference<java.util.concurrent.ScheduledFuture<*>?>(null)
+        fun finish(code: Int, respHeaders: List<Pair<String, String>>, text: String, protocol: String, error: String?) {
+            if (!finished.compareAndSet(false, true)) return
+            timer.getAndSet(null)?.cancel(false)
+            done(code, respHeaders, text, protocol, error)
+        }
         val callback = object : UrlRequest.Callback {
-            override fun onRedirectReceived(request: UrlRequest, info: UrlResponseInfo, newLocationUrl: String) = request.followRedirect()
+            override fun onRedirectReceived(request: UrlRequest, info: UrlResponseInfo, newLocationUrl: String) {
+                request.cancel()
+                finish(0, emptyList(), "", "", "redirect refused")
+            }
 
             override fun onResponseStarted(request: UrlRequest, info: UrlResponseInfo) = request.read(ByteBuffer.allocateDirect(32 * 1024))
 
             override fun onReadCompleted(request: UrlRequest, info: UrlResponseInfo, buffer: ByteBuffer) {
                 buffer.flip()
-                val bytes = ByteArray(buffer.remaining())
+                val remaining = buffer.remaining()
+                if (out.size() + remaining > MAX_RESPONSE_BYTES) {
+                    request.cancel()
+                    finish(0, emptyList(), "", "", "response too large")
+                    return
+                }
+                val bytes = ByteArray(remaining)
                 buffer.get(bytes)
                 out.write(bytes)
                 buffer.clear()
@@ -72,12 +96,12 @@ internal object PlatformStack {
             }
 
             override fun onSucceeded(request: UrlRequest, info: UrlResponseInfo) =
-                done(info.httpStatusCode, info.headers.asList.map { it.key to it.value }, out.toString(Charsets.UTF_8.name()), info.negotiatedProtocol, null)
+                finish(info.httpStatusCode, info.headers.asList.map { it.key to it.value }, out.toString(Charsets.UTF_8.name()), info.negotiatedProtocol, null)
 
             override fun onFailed(request: UrlRequest, info: UrlResponseInfo?, error: HttpException) =
-                done(0, emptyList(), "", "", error.message ?: "failed")
+                finish(0, emptyList(), "", "", error.message ?: "failed")
 
-            override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) = done(0, emptyList(), "", "", "canceled")
+            override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) = finish(0, emptyList(), "", "", "canceled")
         }
         runCatching {
             val builder = engine(context).newUrlRequestBuilder(url, executor, callback).setHttpMethod(method)
@@ -87,7 +111,13 @@ internal object PlatformStack {
                 if (headers["Content-Type"] == null) builder.addHeader("Content-Type", "text/plain;charset=UTF-8")
                 builder.setUploadDataProvider(BytesUpload((sent ?: "").toByteArray()), executor)
             }
-            builder.build().start()
-        }.onFailure { done(0, emptyList(), "", "", it.message ?: "not sent") }
+            val req = builder.build()
+            activeRequest.set(req)
+            timer.set(timeouts.schedule({
+                activeRequest.get()?.cancel()
+                finish(0, emptyList(), "", "", "timeout")
+            }, TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            req.start()
+        }.onFailure { finish(0, emptyList(), "", "", it.message ?: "not sent") }
     }
 }
