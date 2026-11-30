@@ -55,7 +55,7 @@ object NewReleaseNotifier {
     fun start(context: Context) {
         val app = context.applicationContext
         on = app.getSharedPreferences(PREFS, 0).getBoolean(KEY_ON, true)
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        com.music.spotui.data.AppHttp.appScope("NewReleaseNotifier", Dispatchers.IO).launch {
             MyspotiRuntime.api.ready.first { it }
             while (true) {
                 if (on && signedIn(app)) runCatching { checkIfDue(app) }.onFailure { Logbook.log("new releases: not read (${it.javaClass.simpleName})") }

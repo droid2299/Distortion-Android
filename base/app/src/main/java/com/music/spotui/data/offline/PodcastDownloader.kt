@@ -86,7 +86,7 @@ object PodcastDownloader {
     /** A refusal worth telling the user about; [messageRes] is the localized text. */
     private class Unavailable(val messageRes: Int, why: String) : Exception(why)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = com.music.spotui.data.AppHttp.appScope("PodcastDownloader", Dispatchers.IO)
     /** Episode keys queued, downloading, or whose last attempt was refused. */
     val requests: SnapshotStateMap<String, Request> = mutableStateMapOf()
     private val queue = Channel<Request>(Channel.UNLIMITED)
@@ -106,11 +106,14 @@ object PodcastDownloader {
 
     /** Re-queues the episodes that were waiting when the app last stopped. */
     fun resumePending() {
-        val saved = runCatching {
-            val a = JSONArray(OfflineStore.podcastPendingFile.readText())
-            (0 until a.length()).map { Request.fromJson(a.getJSONObject(it)) }
-        }.getOrDefault(emptyList())
-        if (saved.isNotEmpty()) enqueueAll(saved)
+        scope.launch {
+            OfflineStore.awaitLoaded()
+            val saved = runCatching {
+                val a = JSONArray(OfflineStore.podcastPendingFile.readText())
+                (0 until a.length()).map { Request.fromJson(a.getJSONObject(it)) }
+            }.getOrDefault(emptyList())
+            if (saved.isNotEmpty()) enqueueAll(saved)
+        }
     }
 
     /** Downloads [song], which must be an episode row (`url = "episode:<id>"`). */

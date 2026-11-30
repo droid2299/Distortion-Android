@@ -29,7 +29,7 @@ internal object OfflineFavorites {
     private const val REFRESH_MS = 6 * 60 * 60_000L
     private const val RECENT_MS = 30 * 24 * 60 * 60_000L
     private val limits = setOf(0, 128, 256, 512)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = com.music.spotui.data.AppHttp.appScope("OfflineFavorites", Dispatchers.IO)
     private val refreshLock = Mutex()
     val revision = mutableIntStateOf(0)
     private var lastRun: Pair<String, Long>? = null
