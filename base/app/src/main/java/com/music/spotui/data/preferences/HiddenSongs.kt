@@ -20,7 +20,7 @@ object HiddenSongs {
     private const val PREF = "HiddenSongs"
     private const val KEY = "songs"
 
-    var songs by mutableStateOf(load(com.music.spotui.di.Graph.app))
+    var songs by mutableStateOf(runCatching { load(com.music.spotui.di.Graph.app) }.getOrDefault(emptyList()))
         private set
     private var ids by mutableStateOf(songs.map { it.id }.toSet())
 

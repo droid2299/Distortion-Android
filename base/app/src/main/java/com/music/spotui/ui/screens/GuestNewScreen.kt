@@ -1,10 +1,25 @@
 package com.music.spotui.ui.screens
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
@@ -19,6 +34,14 @@ import com.music.spotui.data.catalogue.PublicCatalogueSession
 import com.music.spotui.data.catalogue.guestRecentReleases
 import com.music.spotui.data.local.GuestListening
 import com.music.spotui.di.LocalPlayer
+import com.music.spotui.ui.immersive.Immersive
+import com.music.spotui.ui.immersive.components.ImmersiveMessageState
+import com.music.spotui.ui.immersive.components.ImmersiveShelfCard
+import com.music.spotui.ui.immersive.components.ImmersiveSpotlightCard
+import com.music.spotui.ui.immersive.components.SectionHeader
+import com.music.spotui.ui.immersive.components.immersiveSongListSkeleton
+import com.music.spotui.ui.immersive.pages.ImmersivePage
+import com.music.spotui.ui.theme.AppSpacing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -84,30 +107,84 @@ private fun GuestNewFeed(trackIds: List<String>, onSearch: () -> Unit, onOpen: (
         finally { loading = false }
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Text(stringResource(R.string.bottom_tab_new), Modifier.padding(horizontal = 24.dp, vertical = 16.dp), style = MaterialTheme.typography.headlineLarge)
+    Box(Modifier.fillMaxSize()) {
         if (session != null) key(session) {
             AndroidView(factory = { session.view }, modifier = Modifier.size(1.dp).alpha(0f), onReset = null, onRelease = { session.close() })
         }
-        when {
-            trackIds.isEmpty() -> GuestNewMessage(R.string.guest_new_empty, R.string.navigationbar_musicappitems_search_title, onSearch)
-            loading -> CircularProgressIndicator(Modifier.padding(24.dp))
-            failed -> GuestNewMessage(R.string.guest_new_failed, R.string.catalogue_retry) { attempt++ }
-            releases.isEmpty() -> GuestNewMessage(R.string.guest_new_no_releases, R.string.navigationbar_musicappitems_search_title, onSearch)
-            else -> LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-                item { Text(stringResource(R.string.guest_new_from_listening), Modifier.padding(8.dp), style = MaterialTheme.typography.titleLarge) }
-                items(releases, key = { it.entry.uri }) { release ->
-                    CatalogueRow(release.entry.copy(subtitle = listOf(release.entry.subtitle, release.date).filter(String::isNotBlank).joinToString(" · "))) { onOpen(release.entry) }
+        ImmersivePage(
+            title = stringResource(R.string.bottom_tab_new),
+            onBack = null,
+            rootTab = true,
+        ) {
+            when {
+                trackIds.isEmpty() -> item(key = "guest-new:empty") {
+                    ImmersiveMessageState(
+                        message = stringResource(R.string.guest_new_empty),
+                        actionLabel = stringResource(R.string.navigationbar_musicappitems_search_title),
+                        onAction = onSearch,
+                    )
+                }
+                loading -> immersiveSongListSkeleton(count = 5, keyPrefix = "guest-new:skeleton")
+                failed -> item(key = "guest-new:failed") {
+                    ImmersiveMessageState(
+                        message = stringResource(R.string.guest_new_failed),
+                        actionLabel = stringResource(R.string.catalogue_retry),
+                        onAction = { attempt++ },
+                    )
+                }
+                releases.isEmpty() -> item(key = "guest-new:no-releases") {
+                    ImmersiveMessageState(
+                        message = stringResource(R.string.guest_new_no_releases),
+                        actionLabel = stringResource(R.string.navigationbar_musicappitems_search_title),
+                        onAction = onSearch,
+                    )
+                }
+                else -> {
+                    item(key = "guest-new:features") {
+                        BoxWithConstraints(Modifier.padding(bottom = AppSpacing.Section)) {
+                            val featureWidth = minOf(maxWidth * 0.82f, 360.dp)
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = Immersive.Gutter),
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.L),
+                            ) {
+                                itemsIndexed(releases.take(8), key = { i, r -> "feature:${r.entry.uri}:$i" }) { index, release ->
+                                    ImmersiveSpotlightCard(
+                                        title = release.entry.title,
+                                        subtitle = release.entry.subtitle,
+                                        imageUrl = release.entry.image,
+                                        tone = index,
+                                        onClick = { onOpen(release.entry) },
+                                        modifier = Modifier.width(featureWidth),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item(key = "guest-new:header") {
+                        SectionHeader(stringResource(R.string.guest_new_from_listening))
+                    }
+                    item(key = "guest-new:shelf") {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.L),
+                            contentPadding = PaddingValues(horizontal = Immersive.Gutter),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = AppSpacing.Section),
+                        ) {
+                            itemsIndexed(releases, key = { i, r -> "release:${r.entry.uri}:$i" }) { _, release ->
+                                val detail = listOf(release.entry.subtitle, release.date)
+                                    .filter(String::isNotBlank)
+                                    .joinToString(" • ")
+                                ImmersiveShelfCard(
+                                    title = release.entry.title,
+                                    subtitle = detail,
+                                    imageUrl = release.entry.image,
+                                    onClick = { onOpen(release.entry) },
+                                    modifier = Modifier.width(180.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun GuestNewMessage(message: Int, action: Int, onClick: () -> Unit) {
-    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(message), style = MaterialTheme.typography.bodyLarge)
-        FilledTonalButton(onClick = onClick) { Text(stringResource(action)) }
     }
 }

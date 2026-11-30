@@ -82,12 +82,12 @@ import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.likedByArtistRoute
 import com.music.spotui.ui.viewmodel.ArtistViewModel
 
-private const val MAX_ARTIST_SONGS = 10
-private const val SONGS_PER_COLUMN = 4
+internal const val MAX_ARTIST_SONGS = 10
+internal const val SONGS_PER_COLUMN = 4
 private const val ARTIST_ROW_MAX_ITEMS = 5
 
 /** The artist photo, very slightly taller than it is wide. */
-private const val ARTIST_PHOTO_RATIO = 0.95f
+internal const val ARTIST_PHOTO_RATIO = 0.95f
 
 /**
  * How far past the foot of the artist photo the name is allowed to hang: dropped clear of the
@@ -99,14 +99,14 @@ private val HeaderDrop = 44.dp
 private val ArtistHeaderLift = 64.dp
 
 /** The artist action row: a large Play flanked by two smaller circles. */
-private val PlayButton = 70.dp
-private const val PLAY_ICON_SCALE = 0.56f
-private val SideButton = 52.dp
-private val ActionGap = 24.dp
+internal val PlayButton = 70.dp
+internal const val PLAY_ICON_SCALE = 0.56f
+internal val SideButton = 52.dp
+internal val ActionGap = 24.dp
 
 /** A column of top songs is this share of the row, so the next one shows beside it. */
-private const val TRACK_COLUMN_FRACTION = 0.88f
-private val TrackColumnMaxWidth = 400.dp
+internal const val TRACK_COLUMN_FRACTION = 0.88f
+internal val TrackColumnMaxWidth = 400.dp
 
 private fun grouped(n: Long): String = "%,d".format(n)
 
@@ -179,7 +179,7 @@ private fun ArtistLoading(navController: NavController, artistName: String, artH
 
 /** The name, hung below where the photo ends, with [extra] (verified, listeners) under it. */
 @Composable
-private fun ArtistNameHeader(
+internal fun ArtistNameHeader(
     name: String,
     artHeight: Dp,
     extra: (@Composable () -> Unit)? = null,
