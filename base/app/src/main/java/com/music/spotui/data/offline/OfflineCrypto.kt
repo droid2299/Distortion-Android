@@ -40,11 +40,32 @@ object OfflineCrypto {
     private const val PREFS = "offline_crypto"
     private const val LOG = app.myspoti.host.android.WebPlayerHost.LOG
 
+    class OfflineKeyUnavailableException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
     @Volatile private var key: SecretKey? = null
 
-    /** The file key; made on first use. Null only when the Keystore lost its key. */
+    /** The file key; made on first use. Throws [OfflineKeyUnavailableException] rather than overwriting an existing wrapped key. */
     fun key(context: Context): SecretKey = key ?: synchronized(this) {
         key ?: loadOrCreate(context).also { key = it }
+    }
+
+    internal fun resolveFileKey(
+        wrapped: String?,
+        unwrap: (String) -> ByteArray,
+        create: () -> Pair<ByteArray, String>,
+    ): SecretKey {
+        if (wrapped != null) {
+            val raw = try {
+                unwrap(wrapped)
+            } catch (e: OfflineKeyUnavailableException) {
+                throw e
+            } catch (e: Exception) {
+                throw OfflineKeyUnavailableException("Stored offline file key could not be unwrapped; refusing to overwrite existing key", e)
+            }
+            return SecretKeySpec(raw, "AES")
+        }
+        val (fileKey, _) = create()
+        return SecretKeySpec(fileKey, "AES")
     }
 
     private fun loadOrCreate(context: Context): SecretKey {
@@ -52,26 +73,33 @@ object OfflineCrypto {
         val wrapped = prefs.getString("key", null)
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val master = (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey)
-        if (wrapped != null && master != null) {
-            runCatching {
-                val raw = android.util.Base64.decode(wrapped, android.util.Base64.NO_WRAP)
+        return resolveFileKey(
+            wrapped = wrapped,
+            unwrap = { encoded ->
+                val activeMaster = master ?: throw OfflineKeyUnavailableException(
+                    "Android Keystore master key missing while wrapped download key exists; refusing to overwrite",
+                )
+                val raw = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP)
+                if (raw.size <= 12) throw OfflineKeyUnavailableException("Stored wrapped download key is truncated")
                 val c = Cipher.getInstance("AES/GCM/NoPadding")
-                c.init(Cipher.DECRYPT_MODE, master, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
-                return SecretKeySpec(c.doFinal(raw, 12, raw.size - 12), "AES")
-            }
-        }
-        // No key yet (or the Keystore's is gone: older files can no longer be read).
-        val newMaster = master ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder(KEYSTORE_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256).build())
-        }.generateKey()
-        val fileKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, newMaster) }
-        val sealed = c.iv + c.doFinal(fileKey)
-        prefs.edit().putString("key", android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP)).commit()
-        return SecretKeySpec(fileKey, "AES")
+                c.init(Cipher.DECRYPT_MODE, activeMaster, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
+                c.doFinal(raw, 12, raw.size - 12)
+            },
+            create = {
+                val newMaster = master ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                    init(KeyGenParameterSpec.Builder(KEYSTORE_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256).build())
+                }.generateKey()
+                val fileKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
+                val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, newMaster) }
+                val sealed = c.iv + c.doFinal(fileKey)
+                val encoded = android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP)
+                check(prefs.edit().putString("key", encoded).commit()) { "Failed to persist wrapped offline file key" }
+                fileKey to encoded
+            },
+        )
     }
 
     fun isEncrypted(file: File): Boolean = runCatching {

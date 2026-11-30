@@ -46,16 +46,6 @@
 
 -dontwarn java.lang.instrument.**
 
--keep class * extends androidx.room.RoomDatabase {
-    <init>();
-}
--keep class androidx.work.** {
-    <init>(...);
-}
--keep class * extends androidx.glance.appwidget.action.ActionCallback {
-    <init>();
-}
-
 # Native UI (Spotui port) + Spotify data layer
 -keep class com.metrolist.spotify.models.** { *; }
 -keep class com.music.spotui.data.entity.** { *; }
@@ -66,9 +56,19 @@
 -dontwarn org.bouncycastle.jsse.**
 -dontwarn org.openjsse.**
 
-# NewPipeExtractor (YouTube music videos): reflection / Rhino JS engine, as in NewPipe.
+# NewPipeExtractor (YouTube music videos) + Rhino JS runtime.
+# Keep only the runtime entry points Rhino / NewPipe reflect on; never wildcard-keep
+# org.mozilla.javascript.** because its tools/java.beans classes break ART install verification.
 -keep class org.schabi.newpipe.extractor.** { *; }
--keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.javascript.Context { *; }
+-keep class org.mozilla.javascript.ContextFactory { *; }
+-keep class org.mozilla.javascript.Scriptable { *; }
+-keep class org.mozilla.javascript.ScriptableObject { *; }
+-keep class org.mozilla.javascript.BaseFunction { *; }
+-keep class org.mozilla.javascript.Function { *; }
+-keep class org.mozilla.javascript.NativeObject { *; }
+-keep class org.mozilla.javascript.NativeArray { *; }
+-keep class org.mozilla.javascript.ClassShutter { *; }
 -keep class org.mozilla.classfile.ClassFileWriter
 -dontwarn org.mozilla.javascript.tools.**
 -dontwarn javax.script.**
