@@ -7,6 +7,7 @@ import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.entity.ContextPageModel
 import com.music.spotui.data.entity.LibraryEntry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,12 +46,11 @@ object InviteLinks {
     val page = MutableStateFlow<String?>(null)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val http by lazy { okhttp3.OkHttpClient.Builder().followRedirects(true).build() }
 
     private val PLAYLIST = Regex("""(?:open|www|play)\.spotify\.com/(?:intl-[a-z-]+/)?playlist/([A-Za-z0-9]{22})([^\s"'<>]*)""")
     private val TOKEN = Regex("""[?&]pt=([A-Za-z0-9_-]+)""")
     private val BLEND = Regex("""spotify\.com/(?:intl-[a-z-]+/)?blend/(?:taste-match|invitation)/([A-Za-z0-9]+)""")
-    private val SHORT = Regex("""https?://(?:spotify\.link|spoti\.fi)/[^\s"'<>]+""")
+    private val SHORT = Regex("""https://(?:spotify\.link|spoti\.fi)/[^\s"'<>]+""")
 
     /** The invitation inside [link] (a playlist link carrying `pt`), or null. */
     fun parse(link: String): Invite? {
@@ -75,26 +75,34 @@ object InviteLinks {
             BLEND.find(target)?.let { blend.value = BlendLink(it.groupValues[1]); return@launch }
             // Not an invitation: the item the short link leads to is played, as a direct link is.
             val m = Regex("""spotify\.com/(?:intl-[a-z-]+/)?(track|album|playlist|artist|show|episode)/([A-Za-z0-9]{22})""").find(target) ?: return@launch
-            runCatching {
+            try {
                 MyspotiRuntime.api.ready.first { it }
                 Graph.playback.play("spotify:${m.groupValues[1]}:${m.groupValues[2]}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "short link playback failed: ${e.message}")
             }
         }
         return true
     }
 
-    /** Where a short link leads: its final URL, or the playlist link inside the page it answers with. */
+    /** Where a validated short link leads: its final URL, or the playlist link inside the bounded body. */
     private suspend fun resolve(link: String): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            http.newCall(okhttp3.Request.Builder().url(link).header("user-agent", "Mozilla/5.0").build()).execute().use { r ->
-                val final = r.request.url.toString()
-                if (PLAYLIST.containsMatchIn(final) && TOKEN.containsMatchIn(final) || BLEND.containsMatchIn(final)) final
-                else {
-                    val body = r.body.string().replace("\\/", "/")
-                    PLAYLIST.find(body.replace("&amp;", "&").replace("\\u0026", "&"))?.value?.let { "https://$it" } ?: final
-                }
+        try {
+            val resolved = SpotifyShortLinks.resolve(link) ?: return@withContext null
+            val final = resolved.finalUrl
+            if (PLAYLIST.containsMatchIn(final) && TOKEN.containsMatchIn(final) || BLEND.containsMatchIn(final)) final
+            else {
+                val body = resolved.bodySnippet.replace("\\/", "/")
+                PLAYLIST.find(body.replace("&amp;", "&").replace("\\u0026", "&"))?.value?.let { "https://$it" } ?: final
             }
-        }.onFailure { Log.w(TAG, "short link not resolved: ${it.message}") }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "short link not resolved: ${e.message}")
+            null
+        }
     }
 
     /**
