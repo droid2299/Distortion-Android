@@ -509,6 +509,8 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
          */
         private val http: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .pingInterval(15, TimeUnit.SECONDS)

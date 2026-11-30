@@ -17,6 +17,8 @@ import kotlin.math.min
  */
 class BeatThis(model: ByteArray, private val defaultThreads: Int = 4) : AutoCloseable {
     private val env = OrtEnvironment.getEnvironment()
+    private val lifecycleLock = java.util.concurrent.locks.ReentrantReadWriteLock()
+    @Volatile private var closed = false
     // One thread per run: the song's chunks run side by side instead (a run uses a core badly on its own).
     private val session = OrtSession.SessionOptions().use { o ->
         o.setIntraOpNumThreads(1)
@@ -31,40 +33,57 @@ class BeatThis(model: ByteArray, private val defaultThreads: Int = 4) : AutoClos
     }
 
     fun run(mono: FloatArray, from: Int, to: Int, cancelled: () -> Boolean = { false }, threads: Int = defaultThreads): Activations {
-        val mel = MelFrontend.spectrogram(mono, from, to, threads, cancelled)
-        val n = mel.size
-        val beat = FloatArray(n); val down = FloatArray(n)
-        // Chunks of 768 frames that overlap by 12; each keeps all but its 6 edge frames.
-        val starts = ArrayList<Int>()
-        var start = -EDGE
-        while (true) {
-            starts.add(start)
-            val frames = max(2 * EDGE + 1, min(CHUNK, n + EDGE - start))
-            if (start + frames - EDGE >= n) break
-            start += CHUNK - 2 * EDGE
-        }
-        parallel(starts.size, threads) { c ->
-            if (cancelled()) throw InterruptedException("analysis cancelled")
-            val st = starts[c]
-            val frames = max(2 * EDGE + 1, min(CHUNK, n + EDGE - st))
-            val flat = FloatArray(frames * MelFrontend.MELS)
-            for (i in 0 until frames) if (st + i in 0 until n) mel[st + i].copyInto(flat, i * MelFrontend.MELS)
-            OnnxTensor.createTensor(env, FloatBuffer.wrap(flat), longArrayOf(1, frames.toLong(), MelFrontend.MELS.toLong())).use { input ->
-                session.run(mapOf("spect" to input)).use { out ->
-                    val b = (out.get("beat").get() as OnnxTensor).floatBuffer
-                    val d = (out.get("downbeat").get() as OnnxTensor).floatBuffer
-                    // Each chunk writes its own frames (the kept ranges do not overlap).
-                    for (i in EDGE until frames - EDGE) {
-                        val at = st + i
-                        if (at in 0 until n) { beat[at] = b.get(i); down[at] = d.get(i) }
+        val readLock = lifecycleLock.readLock()
+        readLock.lock()
+        try {
+            if (closed) throw IllegalStateException("BeatThis session closed")
+            val mel = MelFrontend.spectrogram(mono, from, to, threads, cancelled)
+            val n = mel.size
+            val beat = FloatArray(n); val down = FloatArray(n)
+            // Chunks of 768 frames that overlap by 12; each keeps all but its 6 edge frames.
+            val starts = ArrayList<Int>()
+            var start = -EDGE
+            while (true) {
+                starts.add(start)
+                val frames = max(2 * EDGE + 1, min(CHUNK, n + EDGE - start))
+                if (start + frames - EDGE >= n) break
+                start += CHUNK - 2 * EDGE
+            }
+            parallel(starts.size, threads) { c ->
+                if (closed || cancelled()) throw InterruptedException("analysis cancelled")
+                val st = starts[c]
+                val frames = max(2 * EDGE + 1, min(CHUNK, n + EDGE - st))
+                val flat = FloatArray(frames * MelFrontend.MELS)
+                for (i in 0 until frames) if (st + i in 0 until n) mel[st + i].copyInto(flat, i * MelFrontend.MELS)
+                OnnxTensor.createTensor(env, FloatBuffer.wrap(flat), longArrayOf(1, frames.toLong(), MelFrontend.MELS.toLong())).use { input ->
+                    session.run(mapOf("spect" to input)).use { out ->
+                        val b = (out.get("beat").get() as OnnxTensor).floatBuffer
+                        val d = (out.get("downbeat").get() as OnnxTensor).floatBuffer
+                        // Each chunk writes its own frames (the kept ranges do not overlap).
+                        for (i in EDGE until frames - EDGE) {
+                            val at = st + i
+                            if (at in 0 until n) { beat[at] = b.get(i); down[at] = d.get(i) }
+                        }
                     }
                 }
             }
+            return Activations(from.toDouble() / RATE, beat, down)
+        } finally {
+            readLock.unlock()
         }
-        return Activations(from.toDouble() / RATE, beat, down)
     }
 
-    override fun close() = session.close()
+    override fun close() {
+        val writeLock = lifecycleLock.writeLock()
+        writeLock.lock()
+        try {
+            if (closed) return
+            closed = true
+            session.close()
+        } finally {
+            writeLock.unlock()
+        }
+    }
 
     companion object {
         const val RATE = MelFrontend.RATE
@@ -159,12 +178,35 @@ internal fun parallel(count: Int, threads: Int, task: (Int) -> Unit) {
     if (threads <= 1 || count <= 1) { for (i in 0 until count) task(i); return }
     val next = java.util.concurrent.atomic.AtomicInteger()
     val error = java.util.concurrent.atomic.AtomicReference<Throwable?>()
-    val workers = List(min(threads, count) - 1) {
-        Thread {
-            while (error.get() == null) { val i = next.getAndIncrement(); if (i >= count) break; try { task(i) } catch (t: Throwable) { error.compareAndSet(null, t) } }
-        }.apply { priority = Thread.currentThread().priority; isDaemon = true; start() }
+    val caller = Thread.currentThread()
+    lateinit var workers: List<Thread>
+    fun fail(t: Throwable) {
+        if (error.compareAndSet(null, t)) {
+            for (w in workers) if (w !== Thread.currentThread()) w.interrupt()
+            if (caller !== Thread.currentThread()) caller.interrupt()
+        }
     }
-    while (error.get() == null) { val i = next.getAndIncrement(); if (i >= count) break; try { task(i) } catch (t: Throwable) { error.compareAndSet(null, t) } }
-    workers.forEach { it.join() }
+    workers = List(min(threads, count) - 1) {
+        Thread {
+            while (error.get() == null && !Thread.currentThread().isInterrupted) {
+                val i = next.getAndIncrement()
+                if (i >= count) break
+                try { task(i) } catch (t: Throwable) { fail(t) }
+            }
+        }.apply { priority = caller.priority; isDaemon = true }
+    }
+    workers.forEach { it.start() }
+    while (error.get() == null && !caller.isInterrupted) {
+        val i = next.getAndIncrement()
+        if (i >= count) break
+        try { task(i) } catch (t: Throwable) { fail(t) }
+    }
+    var interrupted = false
+    for (w in workers) {
+        while (true) {
+            try { w.join(); break } catch (_: InterruptedException) { interrupted = true }
+        }
+    }
+    if (interrupted && error.get() == null) caller.interrupt()
     error.get()?.let { throw it }
 }

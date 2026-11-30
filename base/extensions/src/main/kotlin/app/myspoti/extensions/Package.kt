@@ -21,12 +21,15 @@ class ExtensionPackage(val manifest: Manifest, val script: String, val icon: Byt
         const val MAX_ZIP = 2 * 1024 * 1024
         const val MAX_SCRIPT = 1024 * 1024
         const val MAX_ICON = 256 * 1024
+        const val MAX_META = 256 * 1024
+        internal const val MAX_TOTAL_DECOMPRESSED = 4 * 1024 * 1024
         private val KEPT = setOf("manifest.json", "icon.png", "LICENSE", "LICENSE.txt", "README.md")
 
         /** Reads and checks a package. Throws [ExtensionException] with the reason it is refused. */
         fun read(zip: ByteArray): ExtensionPackage {
             if (zip.size > MAX_ZIP) throw ExtensionException("package larger than ${MAX_ZIP / 1024 / 1024} MB")
             val files = HashMap<String, ByteArray>()
+            var totalBytes = 0L
             ZipInputStream(ByteArrayInputStream(zip)).use { z ->
                 var count = 0
                 while (true) {
@@ -35,10 +38,20 @@ class ExtensionPackage(val manifest: Manifest, val script: String, val icon: Byt
                     if (e.isDirectory) continue
                     val name = e.name
                     if (name.contains("..") || name.startsWith("/") || name.contains('\\')) throw ExtensionException("package path not allowed: $name")
-                    files[name] = z.readLimited(MAX_SCRIPT + 1)
+                    if (name in files) throw ExtensionException("package has duplicate entry: $name")
+                    val remaining = (MAX_TOTAL_DECOMPRESSED - totalBytes).coerceAtMost((MAX_SCRIPT + 1).toLong()).toInt()
+                    if (remaining <= 0) throw ExtensionException("package expands past ${MAX_TOTAL_DECOMPRESSED / 1024 / 1024} MB")
+                    val data = z.readLimited(remaining)
+                    totalBytes += data.size
+                    if (totalBytes > MAX_TOTAL_DECOMPRESSED) throw ExtensionException("package expands past ${MAX_TOTAL_DECOMPRESSED / 1024 / 1024} MB")
+                    files[name] = data
                 }
             }
             val manifestBytes = files["manifest.json"] ?: throw ExtensionException("no manifest.json at the root of the package")
+            if (manifestBytes.size > MAX_META) throw ExtensionException("manifest.json larger than 256 KB")
+            for (meta in listOf("LICENSE", "LICENSE.txt", "README.md")) {
+                files[meta]?.let { if (it.size > MAX_META) throw ExtensionException("$meta larger than 256 KB") }
+            }
             val manifest = runCatching { Manifest.parse(manifestBytes.decodeToString()) }
                 .getOrElse { throw ExtensionException("manifest.json: ${it.message?.lineSequence()?.firstOrNull()}") }
             manifest.problems().takeIf { it.isNotEmpty() }?.let { throw ExtensionException("manifest.json: " + it.joinToString("; ")) }
@@ -57,8 +70,14 @@ class ExtensionPackage(val manifest: Manifest, val script: String, val icon: Byt
          */
         fun pack(dir: File): ByteArray {
             val manifest = Manifest.parse(File(dir, "manifest.json").readText())
+            manifest.problems().takeIf { it.isNotEmpty() }?.let { throw ExtensionException("manifest.json: " + it.joinToString("; ")) }
+            val root = dir.canonicalFile
             val names = (listOf("manifest.json", manifest.main) + listOfNotNull(manifest.icon) + KEPT.filter { File(dir, it).isFile }).distinct()
-            return zip(names.associateWith { name -> File(dir, name).takeIf { it.isFile }?.readBytes() ?: throw ExtensionException("$name is missing in ${dir.path}") })
+            return zip(names.associateWith { name ->
+                val target = File(dir, name).canonicalFile
+                if (target.parentFile != root) throw ExtensionException("package path escapes directory: $name")
+                target.takeIf { it.isFile }?.readBytes() ?: throw ExtensionException("$name is missing in ${dir.path}")
+            })
         }
 
         /**

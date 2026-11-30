@@ -185,6 +185,7 @@ object GitHub {
  */
 object Archive {
     private const val MAX_ENTRIES = 3000
+    internal const val MAX_TOTAL_DECOMPRESSED = 12 * 1024 * 1024
 
     /** A downloaded zip as a package: as is when it is one (manifest at its root), else cut from an archive. */
     fun toPackage(zip: ByteArray): ByteArray = if (rootNames(zip).contains("manifest.json")) zip else fromArchive(zip)
@@ -194,6 +195,7 @@ object Archive {
         if (zip.size > GitHub.MAX_ARCHIVE) throw ExtensionException("repository archive larger than ${GitHub.MAX_ARCHIVE / 1024 / 1024} MB")
         val files = HashMap<String, ByteArray>()
         var top: String? = null
+        var totalBytes = 0L
         ZipInputStream(ByteArrayInputStream(zip)).use { z ->
             var count = 0
             while (true) {
@@ -205,7 +207,13 @@ object Archive {
                 if (top == null) top = first else if (top != first) throw ExtensionException("not a GitHub archive (several top folders)")
                 val rest = name.substringAfter('/', "")
                 if (e.isDirectory || rest.isEmpty() || rest.contains('/')) continue
-                files[rest] = z.readUpTo(ExtensionPackage.MAX_SCRIPT + 1)
+                if (rest in files) throw ExtensionException("archive has duplicate entry: $rest")
+                val remaining = (MAX_TOTAL_DECOMPRESSED - totalBytes).coerceAtMost((ExtensionPackage.MAX_SCRIPT + 1).toLong()).toInt()
+                if (remaining <= 0) throw ExtensionException("repository archive expands past ${MAX_TOTAL_DECOMPRESSED / 1024 / 1024} MB")
+                val data = z.readUpTo(remaining)
+                totalBytes += data.size
+                if (totalBytes > MAX_TOTAL_DECOMPRESSED) throw ExtensionException("repository archive expands past ${MAX_TOTAL_DECOMPRESSED / 1024 / 1024} MB")
+                files[rest] = data
             }
         }
         return ExtensionPackage.packFiles(files)

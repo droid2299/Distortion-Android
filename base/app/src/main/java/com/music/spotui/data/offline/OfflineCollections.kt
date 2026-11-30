@@ -43,6 +43,11 @@ object OfflineCollections {
     private const val SYNC_EVERY_MS = 6 * 3_600_000L
     private lateinit var file: File
     private val lock = Any()
+    private val diskLock = Any()
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "offline-lists-io").apply { isDaemon = true }
+    }
+    @Volatile private var initFuture: java.util.concurrent.Future<*>? = null
     // A refresh that fails (no network, a page that cannot be read) is logged, never a crash of the app.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.w(TAG, "refresh failed: ${e.javaClass.simpleName}: ${e.message}") })
 
@@ -52,16 +57,28 @@ object OfflineCollections {
 
     fun init(context: Context) {
         if (::file.isInitialized) return
-        file = File(context.filesDir, "offline/collections.json")
-        // Songs downloaded before lists existed belong to nothing: they stay until a list
-        // that held them is downloaded again and drops them (e.g. a renewed Blend).
-        runCatching { read(file.readText()) }
+        file = File(context.applicationContext.filesDir, "offline/collections.json")
+        // Read off the main thread so Application.onCreate() never blocks on disk I/O.
+        initFuture = io.submit {
+            synchronized(diskLock) {
+                runCatching { read(file.readText()) }
+            }
+        }
     }
 
-    /** Reads the downloaded lists again (main thread): another account's downloads were put in place. */
+    suspend fun awaitLoaded() {
+        val f = initFuture ?: return
+        withContext(Dispatchers.IO) { runCatching { f.get() } }
+    }
+
+    /** Reads the downloaded lists again: another account's downloads were put in place. */
     fun reopen() {
         synchronized(lock) { collections.clear(); singles.clear() }
-        runCatching { read(file.readText()) }
+        if (com.music.spotui.data.AppHttp.isMainThread()) {
+            initFuture = io.submit { synchronized(diskLock) { runCatching { read(file.readText()) } } }
+        } else {
+            synchronized(diskLock) { runCatching { read(file.readText()) } }
+        }
     }
 
     fun isDownloaded(uri: String) = collections.containsKey(uri)
@@ -182,6 +199,8 @@ object OfflineCollections {
     fun refreshAll(context: Context, force: Boolean = false) {
         scope.launch {
             delay(15_000)
+            awaitLoaded()
+            OfflineStore.awaitLoaded()
             if (!OfflineStore.isOnline(context)) return@launch
             // On mobile data the lists are not even read: the sync waits for Wi-Fi.
             if (com.music.spotui.data.DataSaver.metered) { waitForWifi(); return@launch }
@@ -229,6 +248,7 @@ object OfflineCollections {
 
     private fun save() {
         if (!::file.isInitialized) return
+        val target = file
         val text = synchronized(lock) {
             val lists = JSONArray()
             collections.values.forEach { c ->
@@ -237,8 +257,13 @@ object OfflineCollections {
             }
             JSONObject().put("version", 1).put("lists", lists).put("singles", JSONArray(singles.toList())).toString()
         }
-        runCatching { com.music.spotui.data.writeTextSafely(file, text) }
-            .onFailure { app.myspoti.host.android.Logbook.log("offline: downloaded lists not saved: ${it.message}") }
+        val persist: () -> Unit = {
+            synchronized(diskLock) {
+                runCatching { com.music.spotui.data.writeTextSafely(target, text) }
+                    .onFailure { app.myspoti.host.android.Logbook.log("offline: downloaded lists not saved: ${it.message}") }
+            }
+        }
+        if (com.music.spotui.data.AppHttp.isMainThread()) io.execute(persist) else persist()
     }
 
     private fun read(text: String) {

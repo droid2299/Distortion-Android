@@ -102,7 +102,8 @@ class SegueDeck(
             holdMix = if (hold) min(1.0, holdMix + holdStep) else max(0.0, holdMix - holdStep)
             for (c in 0 until channels) {
                 val k = (from + i) * channels + c
-                val dry = x[k].toDouble()
+                val raw = x[k].toDouble()
+                val dry = if (raw.isFinite()) raw else 0.0
                 // Run even at 0 dB, where they return the input exactly, so a band's cut starts from a settled state.
                 var y = shelfTop[c].run(bellCore[c].run(shelfBass[c].run(dry)))
                 if (sweep != null) {
@@ -120,7 +121,8 @@ class SegueDeck(
                     echoes?.let { out += it[c].run(send * (echoSend0 + (echoSend1 - echoSend0) * p), tuning.echoFeedback) }
                     rooms?.let { out += it[c].run(send * (roomSend0 + (roomSend1 - roomSend0) * p)) }
                 }
-                x[k] = (if (holdMix > 0) dry * holdMix + out * (1 - holdMix) else if (gain == 1.0 && eqNeutral && mix == 0.0 && riseNow == 0.0 && !usesSends) dry else out).toFloat()
+                val rendered = if (holdMix > 0) dry * holdMix + out * (1 - holdMix) else if (gain == 1.0 && eqNeutral && mix == 0.0 && riseNow == 0.0 && !usesSends) dry else out
+                x[k] = (if (rendered.isFinite()) rendered else 0.0).toFloat()
             }
         }
         lastGain = g1; filterMix = wantFilter; riseMix = wantRise
@@ -197,7 +199,9 @@ class SegueDeck(
         private val feedback = t.roomCombFeedback; private val pass = t.roomAllPassGain
         private val scale = 1.0 / max(1, combs.size)
         fun run(x: Double): Double {
-            var y = combs.sumOf { it.run(x, feedback) } * scale
+            var sum = 0.0
+            for (i in combs.indices) sum += combs[i].run(x, feedback)
+            var y = sum * scale
             for (j in passes.indices) {
                 val line = passes[j]; val d = line[at[j]]
                 val out = d - pass * y

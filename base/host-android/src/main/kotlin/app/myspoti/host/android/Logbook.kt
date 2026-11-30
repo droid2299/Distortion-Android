@@ -3,8 +3,8 @@ package app.myspoti.host.android
 import android.content.Context
 import app.myspoti.spotify.bridge.LogMask
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -27,10 +27,12 @@ object Logbook {
     /** The longest line kept; the longest ones written on purpose (devices, identity) stay under it. */
     private const val MAX_LINE = 2000
 
+    private const val MAX_EVERY_KEYS = 256
+
     /** Guarded by its own monitor: [log] is called from the main thread, OkHttp threads and coroutines. */
     private val lines = ArrayDeque<String>(MAX_LINES)
-    private val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
-    private val fileStamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+    private val stamp = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
+    private val fileStamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
 
     /**
      * Records [line] and mirrors it to Logcat with the same message, so the exported report
@@ -41,7 +43,7 @@ object Logbook {
         val line = LogMask.shown(raw, MAX_LINE)
         android.util.Log.d(WebPlayerHost.LOG, line)
         synchronized(lines) {
-            lines.addLast("${stamp.format(Date())} $line")
+            lines.addLast("${LocalDateTime.now().format(stamp)} $line")
             while (lines.size > MAX_LINES) lines.removeFirst()
         }
     }
@@ -52,8 +54,10 @@ object Logbook {
      */
     fun noQuery(url: String): String = url.substringBefore('#').substringBefore('?')
 
-    /** When each [logEvery] key last wrote, and how many lines it held back since. */
-    private val every = HashMap<String, LongArray>()
+    /** When each [logEvery] key last wrote, and how many lines it held back since. Bounded to avoid unbounded growth. */
+    private val every = object : LinkedHashMap<String, LongArray>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LongArray>?): Boolean = size > MAX_EVERY_KEYS
+    }
 
     /**
      * [line] at most once per [intervalMs] for [key]: a steady stream (play reports, state PUTs
@@ -95,7 +99,7 @@ object Logbook {
         // The external dir is what a FileProvider can expose; the internal one is the
         // fallback for a device with no external storage.
         val dir = context.getExternalFilesDir(null) ?: context.filesDir
-        val file = File(dir, "diagnostic-${fileStamp.format(Date())}.txt")
+        val file = File(dir, "diagnostic-${LocalDateTime.now().format(fileStamp)}.txt")
         file.writeText(report(context))
         return file
     }
@@ -201,7 +205,7 @@ object Logbook {
             add("device" to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
             add("webview" to (webView?.let { "${it.packageName} ${it.versionName}" } ?: "?"))
             add("locale" to Locale.getDefault().toLanguageTag())
-            if (!pageUrl.isNullOrEmpty()) add("page" to pageUrl)
+            if (!pageUrl.isNullOrEmpty()) add("page" to noQuery(pageUrl))
             for (key in FACT_ORDER) facts[key]?.let { add(key to it) }
             facts.keys.filter { it !in FACT_ORDER }.sorted().forEach { add(it to facts.getValue(it)) }
             add("widevine" to (widevine ?: facts["widevine"] ?: "not reported missing"))

@@ -1,5 +1,7 @@
 package app.myspoti.extensions
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -163,7 +165,8 @@ class ExtensionRuntime(
         val allowed = manifest.hosts() + manifest.mediaHosts().orEmpty()
         val any = Action.NETWORK_ANY in granted && "*" in manifest.hosts() && Action.NETWORK in declared
         fun verify(url: String) {
-            val h = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return
+            val h = okhttp3.HttpUrl.run { url.toHttpUrlOrNull() }?.host?.lowercase()
+                ?: fail("${hook.key}: invalid media URL", null)
             if (any || allowed.any { it != "*" && hostMatches(it, h) }) return
             fail("${hook.key}: $h is not one of the hosts this extension declared (network hosts, or media.hosts in the manifest)", null)
         }
@@ -175,7 +178,7 @@ class ExtensionRuntime(
                     key == "url" || key == "image" -> if (e.content.startsWith("http", ignoreCase = true)) verify(e.content)
                     key == "manifest" && sources -> runCatching { String(java.util.Base64.getMimeDecoder().decode(e.content)) }.getOrNull()
                         ?.takeIf { it.contains("<MPD") }
-                        ?.let { mpd -> Regex("(?:initialization|media)=\"([^\"]+)\"").findAll(mpd).forEach { verify(it.groupValues[1].replace("&amp;", "&")) } }
+                        ?.let { mpd -> extractMpdUrls(mpd).forEach(::verify) }
                 }
             }
         }
@@ -223,6 +226,7 @@ class ExtensionRuntime(
             began.set(System.nanoTime())
             activePause = pause
             deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            RUNNING.set(this)
             try {
                 FACTORY.call { cx -> block(cx) }
             } catch (e: TimeLimit) {
@@ -238,6 +242,7 @@ class ExtensionRuntime(
                     }, e,
                 )
             } finally {
+                RUNNING.remove()
                 deadline = Long.MAX_VALUE
                 activePause = null
             }
@@ -754,10 +759,5 @@ class ExtensionRuntime(
 
         /** Whether [host] is a local address in any spelling (see [SafeNet]); the real check is made again when connecting. */
         internal fun isPrivate(host: String): Boolean = SafeNet.isPrivateHost(host)
-    }
-
-    init {
-        // The instruction observer finds the runtime through its thread.
-        thread.submit { RUNNING.set(this) }
     }
 }
