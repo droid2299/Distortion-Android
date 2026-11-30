@@ -155,6 +155,8 @@ class MainActivity : AppCompatActivity() {
                         com.music.spotui.extensions.ExtensionConfirmHost()
                         // An extension's sign-in page, in a web view of its own.
                         com.music.spotui.extensions.ExtensionAuthHost()
+                        // In-app update check & prompt across signed-in, guest, welcome, and TV sessions.
+                        com.music.spotui.UpdatePrompt(showingLogin = showingLogin, inPip = inPip)
                         // Beta and dev builds only: hold the faint dot to copy the recent logs.
                         if (com.music.spotui.data.api.UpdateChecker.isBeta || app.myspoti.engine.BuildConfig.DEBUG)
                             com.music.spotui.ui.components.BetaLogButton(

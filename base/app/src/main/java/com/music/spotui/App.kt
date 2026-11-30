@@ -48,7 +48,6 @@ fun App() {
     // "See the extensions" in the dialog a download shows when no download extension is installed.
     LaunchedEffect(Unit) { com.music.spotui.ui.components.DownloadAsk.openRoute.collect { r -> runCatching { navController.navigateSingleTop(r) } } }
 
-    UpdatePrompt()
     // The playlists at the top of the library, fetched ahead on Wi-Fi (see PagePrefetch).
     LaunchedEffect(Unit) { com.music.spotui.data.api.PagePrefetch.start() }
 
@@ -153,12 +152,16 @@ private fun ImmersiveShell(navController: androidx.navigation.NavHostController)
  */
 internal val updateRelease = mutableStateOf<com.music.spotui.data.api.UpdateChecker.Release?>(null)
 
+internal fun shouldShowUpdatePrompt(showingLogin: Boolean, inPip: Boolean, hasRelease: Boolean): Boolean =
+    !showingLogin && !inPip && hasRelease
+
 /**
  * "New version" dialog: checked at launch and on every return to the app (off the UI thread), shown as soon as the answer is
- * known. "Later" hides it; Settings > About offers the update again.
+ * known. Hosted at the activity root so signed-in, guest, welcome, and TV users all receive update prompts.
+ * "Later" hides it; Settings > About offers the update again.
  */
 @Composable
-private fun UpdatePrompt() {
+internal fun UpdatePrompt(showingLogin: Boolean = false, inPip: Boolean = false) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var release by updateRelease
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -176,6 +179,7 @@ private fun UpdatePrompt() {
             }
         }
     }
+    if (!shouldShowUpdatePrompt(showingLogin, inPip, release != null)) return
     val r = release ?: return
     com.music.spotui.extensions.ProtectedSurfaceEffect(app.myspoti.extensions.ProtectedSurface.UPDATE)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
