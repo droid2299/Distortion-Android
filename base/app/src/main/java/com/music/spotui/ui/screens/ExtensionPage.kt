@@ -75,28 +75,11 @@ fun ExtensionPageScreen(navController: NavController, id: String) {
     val network = Action.NETWORK.key in granted
     val any = Action.NETWORK_ANY in granted
 
-    if (com.music.spotui.ui.navigation.isImmersive()) {
-        com.music.spotui.ui.immersive.pages.ImmersiveExtensionPageFrame(
-            title = loaded?.getOrNull()?.title ?: e?.name ?: id,
-            subtitle = stringResource(R.string.ext_from, e?.name ?: id),
-            onBack = { navController.popBackStack() },
-        ) { ExtensionPageBody(id, loaded, hosts, network, any, shield.isNotEmpty()) }
-        return
-    }
-    Column(Modifier.fillMaxSize().background(AppBackground).statusBarsPadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(4.dp)) {
-            IconButton(onClick = { navController.popBackStack() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.accessibility_navigate_back), tint = AppText)
-            }
-            Column {
-                Text(loaded?.getOrNull()?.title ?: e?.name ?: id, color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(stringResource(R.string.ext_from, e?.name ?: id), color = AppMuted, fontSize = 12.sp, maxLines = 1)
-            }
-        }
-        Box(Modifier.fillMaxWidth().weight(1f).navigationBarsPadding()) {
-            ExtensionPageBody(id, loaded, hosts, network, any, shield.isNotEmpty())
-        }
-    }
+    com.music.spotui.ui.immersive.pages.ImmersiveExtensionPageFrame(
+        title = loaded?.getOrNull()?.title ?: e?.name ?: id,
+        subtitle = stringResource(R.string.ext_from, e?.name ?: id),
+        onBack = { navController.popBackStack() },
+    ) { ExtensionPageBody(id, loaded, hosts, network, any, shield.isNotEmpty()) }
 }
 
 /**

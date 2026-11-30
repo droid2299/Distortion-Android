@@ -45,15 +45,10 @@ object DynamicColorPref {
     fun refresh() { cached = null }
 
     /**
-     * The wallpaper's accent for the Classic look, or null (off, Immersive, before Android 12). The
-     * same tone Material's dynamic dark scheme gives its primary colour (system_accent1_200).
+     * Legacy Classic dynamic accent helper; always null now that Classic UI is retired
+     * (the Immersive look derives its colours from the playing cover and Material You theme).
      */
-    fun accent(): Color? {
-        if (!on || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S || LookPref.look != Look.CLASSIC) return null
-        cached?.let { return it }
-        return runCatching { Color(com.music.spotui.di.Graph.app.getColor(android.R.color.system_accent1_200)) }
-            .getOrNull()?.also { cached = it }
-    }
+    fun accent(): Color? = null
 }
 
 /**

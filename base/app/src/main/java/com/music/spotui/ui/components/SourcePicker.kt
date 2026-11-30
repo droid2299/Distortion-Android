@@ -97,8 +97,7 @@ fun SourcePicker(modifier: Modifier = Modifier) {
     }
     val reset = { Extensions.setSessionSource(null) }
     val c = SourceChoices(ids, names, playing, lead, asking)
-    if (com.music.spotui.ui.navigation.isImmersive()) ImmersiveSourcePicker(c, pick, reset, modifier)
-    else ClassicSourcePicker(c, pick, reset, modifier)
+    ImmersiveSourcePicker(c, pick, reset, modifier)
 }
 
 /** What a source's row says under its name: being asked, first for this session, playing now. */
@@ -110,7 +109,7 @@ private fun detailOf(c: SourceChoices, id: String): String? = when (id) {
     else -> null
 }
 
-/** Immersive: as its Settings pages and the streaming levels under it, a grouped card with a check on the source playing. */
+/** Grouped card with a check on the source playing. */
 @Composable
 private fun ImmersiveSourcePicker(c: SourceChoices, pick: (String) -> Unit, reset: () -> Unit, modifier: Modifier) {
     Column(modifier.fillMaxWidth().padding(horizontal = 20.dp).selectableGroup()) {
@@ -124,36 +123,6 @@ private fun ImmersiveSourcePicker(c: SourceChoices, pick: (String) -> Unit, rese
             }
             if (c.lead != null) ImmersiveGroupRow(stringResource(R.string.source_pick_reset), detail = stringResource(R.string.source_pick_reset_detail),
                 icon = Icons.Rounded.Restore, onClick = reset)
-        }
-    }
-}
-
-/** Classic: as the streaming levels under it, radio rows, the source playing selected. */
-@Composable
-private fun ClassicSourcePicker(c: SourceChoices, pick: (String) -> Unit, reset: () -> Unit, modifier: Modifier) {
-    Column(modifier.fillMaxWidth().selectableGroup()) {
-        Text(stringResource(R.string.source_pick_title), color = AppText, fontSize = 17.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-        Text(stringResource(R.string.source_pick_detail), color = AppMuted, fontSize = 13.sp,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp))
-        for (id in c.ids) {
-            val on = id == c.playing
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                    .selectable(selected = on, role = Role.RadioButton, onClick = { pick(id) })
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                RadioButton(selected = on, onClick = null, modifier = Modifier.padding(horizontal = 8.dp),
-                    colors = RadioButtonDefaults.colors(selectedColor = AppAccent, unselectedColor = AppMuted))
-                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(c.names[id] ?: id, color = if (on) AppAccent else AppText, fontSize = 16.sp)
-                    detailOf(c, id)?.let { Text(it, color = if (id == c.lead) AppAccent else AppMuted, fontSize = 12.sp) }
-                }
-            }
-        }
-        if (c.lead != null) TextButton(onClick = reset, modifier = Modifier.padding(horizontal = 8.dp)) {
-            Text(stringResource(R.string.source_pick_reset), color = AppAccent, fontSize = 14.sp)
         }
     }
 }

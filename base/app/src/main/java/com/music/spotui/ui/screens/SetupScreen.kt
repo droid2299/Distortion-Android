@@ -81,7 +81,6 @@ import app.myspoti.power.BatteryExemption
 import com.music.spotui.data.local.LocalMusic
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.immersive.Immersive
-import com.music.spotui.ui.navigation.isImmersive
 
 /**
  * Shown once after signing in: what Myspoti needs from the phone, each with its own button.
@@ -127,8 +126,7 @@ fun SetupScreen(onDone: () -> Unit) {
     val reduce = com.music.spotui.ui.look.rememberReduceMotion()
     // Back goes to the previous step (the look can be changed again from there).
     androidx.activity.compose.BackHandler(enabled = index > 0) { index-- }
-    val immersive = isImmersive()
-    Box(Modifier.fillMaxSize().background(if (immersive) Immersive.Page else AppBackground)) {
+    Box(Modifier.fillMaxSize().background(Immersive.Page)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             // Several steps to go through: dots say where the user is.
             if (steps > 1) StepDots(count = steps, current = index, Modifier.padding(start = 20.dp, top = 16.dp))
@@ -176,8 +174,7 @@ private fun StepDots(count: Int, current: Int, modifier: Modifier = Modifier) {
         for (i in 0 until count) {
             val reduce = com.music.spotui.ui.look.rememberReduceMotion()
             val w by animateDpAsState(if (i == current) 22.dp else 8.dp, if (reduce) snap() else tween(350), label = "dot")
-            val on = if (isImmersive()) Immersive.Accent else AppAccent
-            val c by animateColorAsState(if (i == current) on else AppText.copy(alpha = 0.25f), if (reduce) snap() else tween(350), label = "dotColor")
+            val c by animateColorAsState(if (i == current) Immersive.Accent else AppText.copy(alpha = 0.25f), if (reduce) snap() else tween(350), label = "dotColor")
             Box(Modifier.height(6.dp).width(w).clip(RoundedCornerShape(50)).background(c))
         }
     }
@@ -296,53 +293,47 @@ private fun ExtensionsStep(onBrowse: () -> Unit, onLater: () -> Unit) {
     }
 }
 
-/** The setup's title, drawn in the chosen look. */
+/** The setup's title. */
 @Composable
 private fun SetupTitle(text: String, modifier: Modifier = Modifier) {
-    if (isImmersive()) Text(text, style = Immersive.Title.copy(fontSize = 26.sp, fontWeight = FontWeight.SemiBold), modifier = modifier)
-    else Text(text, color = AppText, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = modifier)
+    Text(text, style = Immersive.Title.copy(fontSize = 26.sp, fontWeight = FontWeight.SemiBold), modifier = modifier)
 }
 
 @Composable
 private fun SetupSubtitle(text: String, modifier: Modifier = Modifier, size: androidx.compose.ui.unit.TextUnit = 14.sp) {
-    if (isImmersive()) Text(text, style = Immersive.Subhead.copy(fontSize = size, color = Immersive.TextSecondary), modifier = modifier)
-    else Text(text, color = AppMuted, fontSize = size, modifier = modifier)
+    Text(text, style = Immersive.Subhead.copy(fontSize = size, color = Immersive.TextSecondary), modifier = modifier)
 }
 
-/** The step's main button: green and square-ish in Classic, white and rounded in Immersive (as the look step's). */
+/** The step's main button. */
 @Composable
 private fun SetupButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier.fillMaxWidth().height(50.dp)) {
-    val immersive = isImmersive()
     Button(
         onClick = onClick,
-        shape = if (immersive) Immersive.Button else ButtonDefaults.shape,
+        shape = Immersive.Button,
         colors = ButtonDefaults.buttonColors(containerColor = Immersive.Accent, contentColor = Immersive.scheme.onPrimary),
         modifier = modifier,
     ) {
-        Text(text, fontFamily = if (immersive) com.music.spotui.ui.look.ImmersiveSans else null, fontSize = 16.sp,
-            fontWeight = if (immersive) FontWeight.SemiBold else FontWeight.Bold)
+        Text(text, fontFamily = com.music.spotui.ui.look.ImmersiveSans, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
 private fun SetupLinkButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     TextButton(onClick = onClick, modifier = modifier) {
-        Text(text, color = if (isImmersive()) Immersive.Text else AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-            fontFamily = if (isImmersive()) com.music.spotui.ui.look.ImmersiveSans else null)
+        Text(text, color = Immersive.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            fontFamily = com.music.spotui.ui.look.ImmersiveSans)
     }
 }
 
-/** A card of the setup: Classic's dark grey, Immersive's raised grouped-list fill. */
+/** A card of the setup: Immersive's raised grouped-list fill. */
 @Composable
 private fun Modifier.setupCard(): Modifier =
-    if (isImmersive()) this.fillMaxWidth().clip(Immersive.Card).background(Immersive.Raised.copy(alpha = 0.92f))
-    else this.fillMaxWidth().background(tone(0xFF1E1E1E), RoundedCornerShape(12.dp))
+    this.fillMaxWidth().clip(Immersive.Card).background(Immersive.Raised.copy(alpha = 0.92f))
 
 /** A card of the intro and extensions steps: an accent icon, a title and a line of detail. */
 @Composable
 private fun InfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, detail: String, modifier: Modifier = Modifier) {
-    val immersive = isImmersive()
-    val accent = if (immersive) Immersive.Accent else AppAccent
+    val accent = Immersive.Accent
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.setupCard().padding(16.dp),
@@ -360,7 +351,7 @@ private fun InfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title
 
 @Composable
 private fun SetupRow(title: String, detail: String, on: Boolean, modifier: Modifier = Modifier, onEnable: () -> Unit) {
-    val accent = if (isImmersive()) Immersive.Accent else AppAccent
+    val accent = Immersive.Accent
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.setupCard().padding(16.dp),
@@ -383,12 +374,10 @@ private fun SetupRow(title: String, detail: String, on: Boolean, modifier: Modif
 
 @Composable
 private fun CardTitle(text: String) {
-    if (isImmersive()) Text(text, style = Immersive.BodyStrong)
-    else Text(text, color = AppText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    Text(text, style = Immersive.BodyStrong)
 }
 
 @Composable
 private fun CardDetail(text: String, lineHeight: androidx.compose.ui.unit.TextUnit = 18.sp) {
-    if (isImmersive()) Text(text, style = Immersive.Caption.copy(fontSize = 13.sp, lineHeight = lineHeight))
-    else Text(text, color = AppMuted, fontSize = 13.sp, lineHeight = lineHeight)
+    Text(text, style = Immersive.Caption.copy(fontSize = 13.sp, lineHeight = lineHeight))
 }
