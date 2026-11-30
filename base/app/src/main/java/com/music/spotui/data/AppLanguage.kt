@@ -10,8 +10,16 @@ object AppLanguage {
     /** Follow the phone. */
     const val SYSTEM = ""
 
-    /** Languages the app has strings for, as BCP 47 tags, after "automatic". */
+    /**
+     * App UI languages with at least 80% string coverage in `res/values-*`, as BCP 47 tags,
+     * after "automatic" ([SYSTEM]). Verified by `AppLanguageCoverageTest`.
+     */
     val AVAILABLE: List<String> = listOf(SYSTEM) + listOf(
+        "de", "el", "en", "es", "fr", "it", "pl", "pt", "pt-BR", "pt-PT", "ru", "zh",
+    ).sortedBy { nativeName(it).lowercase() }
+
+    /** Broader BCP 47 tag list for lyrics translation targets (independent of app UI string coverage). */
+    val TRANSLATION_AVAILABLE: List<String> = listOf(SYSTEM) + listOf(
         "af", "am", "ar", "az", "bg", "bn", "bs", "ca", "cs", "da", "de", "el", "en", "en-GB", "es", "es-AR", "es-MX",
         "et", "eu", "fa", "fi", "fr", "fr-CA", "gl", "gu", "hi", "hr", "hu", "id", "is", "it", "he", "ja", "kn", "ko",
         "lt", "lv", "mk", "ml", "mr", "ms", "nb", "ne", "nl", "or", "pa", "pl", "pt", "pt-BR", "pt-PT", "ro", "ru", "sk", "sl",
