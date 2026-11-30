@@ -55,8 +55,11 @@ object TrackDecoder {
     }
 
     private fun run(extractor: MediaExtractor, format: MediaFormat, mime: String, durationUs: Long, cancelled: () -> Boolean): Pcm {
-        val out = Resampler(format.getInteger(MediaFormat.KEY_SAMPLE_RATE), durationUs)
+        val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        if (sampleRate !in 8000..384000) throw IOException("invalid sample rate: $sampleRate")
         var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        if (channels !in 1..8) throw IOException("invalid channel count: $channels")
+        val out = Resampler(sampleRate, durationUs)
         var encoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) format.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
         var shorts = ShortArray(0); var floats = FloatArray(0)
         var convertNs = 0L
@@ -99,11 +102,13 @@ object TrackDecoder {
             codec.start(); started = true
             var inputDone = false
             var ended = false
+            var lastProgressNs = System.nanoTime()
             val info = MediaCodec.BufferInfo()
             // Every free input slot filled, every ready output taken, without waiting on either while
             // the other has work (a fixed 5-ms wait per packet made a song take 10 s).
             while (!ended) {
                 if (cancelled()) throw InterruptedException("cancelled")
+                var progressed = false
                 while (!inputDone) {
                     val slot = codec.dequeueInputBuffer(0)
                     if (slot < 0) break
@@ -111,12 +116,16 @@ object TrackDecoder {
                     val size = extractor.readSampleData(input, 0)
                     if (size < 0) { codec.queueInputBuffer(slot, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
                     else { codec.queueInputBuffer(slot, 0, size, extractor.sampleTime, 0); extractor.advance() }
+                    progressed = true
                 }
                 var slot = codec.dequeueOutputBuffer(info, 2000)
                 while (slot >= 0 || slot == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED || slot == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
+                    progressed = true
                     if (slot == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         val f = codec.outputFormat
-                        channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        val nextChannels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        if (nextChannels !in 1..8) throw IOException("invalid channel count: $nextChannels")
+                        channels = nextChannels
                         encoding = if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) f.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
                         out.rate(f.getInteger(MediaFormat.KEY_SAMPLE_RATE))
                     } else if (slot >= 0) {
@@ -127,6 +136,9 @@ object TrackDecoder {
                     }
                     slot = codec.dequeueOutputBuffer(info, 0)
                 }
+                val nowNs = System.nanoTime()
+                if (progressed) lastProgressNs = nowNs
+                else if (nowNs - lastProgressNs > CODEC_STALL_NS) throw IOException("audio decoder stalled")
             }
         } finally {
             if (started) runCatching { codec.stop() }
@@ -135,19 +147,24 @@ object TrackDecoder {
         return out.result().also { it.convertMs = convertNs / 1_000_000 }
     }
 
+    private const val CODEC_STALL_NS = 15_000_000_000L
+
     /**
      * Down to 22.05 kHz: a box average over the source samples of each output sample (enough
      * against aliasing for onsets and the mel bands up to 11 kHz), linear between them.
      */
     private class Resampler(private var inRate: Int, durationUs: Long) {
-        private var mid = FloatArray(if (durationUs > 0) (durationUs * RATE / 1_000_000L).toInt() + RATE else RATE * 240)
+        private var mid = FloatArray(
+            if (durationUs > 0) ((durationUs * RATE / 1_000_000L).toInt() + RATE / 4).coerceIn(RATE * 5, MAX_SECONDS * RATE)
+            else RATE * 240
+        )
         private var side = FloatArray(mid.size)
         private var n = 0
         private var pos = 0.0
         private var accM = 0.0; private var accS = 0.0; private var cnt = 0
 
         private var step = RATE.toDouble() / inRate
-        fun rate(r: Int) { if (r in 8000..192000) { inRate = r; step = RATE.toDouble() / r } }
+        fun rate(r: Int) { if (r in 8000..384000) { inRate = r; step = RATE.toDouble() / r } }
 
         fun push(l: Float, r: Float) {
             accM += (l + r) * 0.5; accS += (l - r) * 0.5; cnt++
@@ -156,7 +173,8 @@ object TrackDecoder {
                 pos -= 1.0
                 if (n >= mid.size) {
                     if (n >= MAX_SECONDS * RATE) throw IOException("song too long to analyse")
-                    mid = mid.copyOf(mid.size * 3 / 2); side = side.copyOf(mid.size)
+                    val grown = minOf(MAX_SECONDS * RATE, maxOf(mid.size + RATE * 30, mid.size * 3 / 2))
+                    mid = mid.copyOf(grown); side = side.copyOf(grown)
                 }
                 mid[n] = (accM / cnt).toFloat(); side[n] = (accS / cnt).toFloat(); n++
                 if (pos < 1.0) { accM = 0.0; accS = 0.0; cnt = 0 }
@@ -165,7 +183,10 @@ object TrackDecoder {
 
         fun result(): Pcm {
             if (n < RATE * 5) throw IOException("decoded audio too short")
-            return Pcm(mid.copyOf(n), side.copyOf(n))
+            // Compact one channel at a time and release the old array first to avoid doubling peak RAM.
+            val outMid = if (n == mid.size) mid else mid.copyOf(n).also { mid = FloatArray(0) }
+            val outSide = if (n == side.size) side else side.copyOf(n).also { side = FloatArray(0) }
+            return Pcm(outMid, outSide)
         }
     }
 
@@ -178,11 +199,10 @@ object TrackDecoder {
     private class ByteSource(private val uri: Uri, private val cancelled: () -> Boolean) : MediaDataSource() {
         // Through the media cache for an extension's song: the bytes read for the analysis are the
         // ones the song then plays from, not asked a second time (see ExtStreamCache).
-        private val data = com.music.spotui.data.offline.ExtStreamCache.Factory(Graph.app).createDataSource()
+        private val factory = com.music.spotui.data.offline.ExtStreamCache.Factory(Graph.app)
+        private var initialData: androidx.media3.datasource.DataSource? = null
         private var size = -1L
         private var sizeKnown = false
-        /** [data] is open at 0 from [getSize], not read yet: the first read from 0 goes on from it. */
-        private var openAtStart = false
         private var ahead: Ahead? = null
 
         /** Time the decoder waited for bytes (ns), the bytes read, and the reads elsewhere (each starts again). */
@@ -232,8 +252,8 @@ object TrackDecoder {
                 if (a == null || a.pos != position) {
                     if (a != null) restarts++
                     a?.close()
-                    a = Ahead(position, openAtStart && position == 0L).also { ahead = it }
-                    openAtStart = false
+                    val reused = if (position == 0L) initialData.also { initialData = null } else null
+                    a = Ahead(position, reused).also { ahead = it }
                 }
                 val n = a.read(buffer, offset, length)
                 if (n > 0) readBytes += n
@@ -244,39 +264,43 @@ object TrackDecoder {
         @Synchronized override fun getSize(): Long {
             if (!sizeKnown) {
                 ahead?.close(); ahead = null
-                if (openAtStart) runCatching { data.close() }
-                val total = data.open(DataSpec.Builder().setUri(uri).build())
+                initialData?.let { runCatching { it.close() }; initialData = null }
+                val probe = factory.createDataSource()
+                val total = probe.open(DataSpec.Builder().setUri(uri).build())
                 size = if (total >= 0) total else -1
-                sizeKnown = true; openAtStart = true
+                sizeKnown = true
+                initialData = probe
             }
             return size
         }
 
         @Synchronized override fun close() {
             ahead?.close(); ahead = null
-            if (openAtStart) { runCatching { data.close() }; openAtStart = false }
+            initialData?.let { runCatching { it.close() }; initialData = null }
         }
 
         /** The bytes from [start] on, fetched by a thread of its own into a bounded queue of chunks. */
-        private inner class Ahead(start: Long, private val alreadyOpen: Boolean) {
+        private inner class Ahead(start: Long, private val preOpened: androidx.media3.datasource.DataSource?) {
             /** Where the next byte handed to the decoder is. */
             var pos = start
+            private val ds = preOpened ?: factory.createDataSource()
             private val chunks = java.util.concurrent.LinkedBlockingQueue<ByteArray>(AHEAD_BYTES / CHUNK)
             @Volatile private var stopped = false
+            @Volatile private var eof = false
             @Volatile private var failure: Throwable? = null
             private var chunk: ByteArray? = null
             private var at = 0
             private val thread = Thread {
                 try {
-                    if (!alreadyOpen) {
-                        val remaining = data.open(DataSpec.Builder().setUri(uri).setPosition(start).build())
+                    if (preOpened == null) {
+                        val remaining = ds.open(DataSpec.Builder().setUri(uri).setPosition(start).build())
                         if (!sizeKnown) { size = if (remaining >= 0) start + remaining else -1; sizeKnown = true }
                     }
                     while (!stopped) {
                         val buf = ByteArray(CHUNK)
                         var n = 0
                         while (n < CHUNK && !stopped) {
-                            val r = data.read(buf, n, CHUNK - n)
+                            val r = ds.read(buf, n, CHUNK - n)
                             if (r == C.RESULT_END_OF_INPUT) break
                             n += r
                         }
@@ -286,8 +310,9 @@ object TrackDecoder {
                 } catch (t: Throwable) {
                     if (!stopped) failure = t
                 } finally {
-                    runCatching { data.close() }
-                    // The end (or the failure) for the reader: an empty chunk.
+                    runCatching { ds.close() }
+                    // Guaranteed EOF visibility even if the bounded queue is momentarily full.
+                    eof = true
                     chunks.offer(END)
                 }
             }.apply { isDaemon = true; name = "automix-read"; start() }
@@ -299,10 +324,12 @@ object TrackDecoder {
                     while (next == null) {
                         if (cancelled()) throw IOException("cancelled")
                         next = chunks.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        if (next == null && eof) {
+                            next = chunks.poll() ?: END
+                        }
                     }
                     if (next.isEmpty()) {
                         chunk = END; at = 0
-                        // Put back for any later read of the end.
                         chunks.offer(END)
                         failure?.let { throw if (it is IOException) it else IOException(it) }
                         return -1
