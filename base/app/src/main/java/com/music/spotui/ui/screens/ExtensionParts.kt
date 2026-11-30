@@ -479,97 +479,10 @@ internal fun ActionIcons(asks: List<Ask>, max: Int = 6) {
     }
 }
 
-/** The one state button of a store row: Install, Update (tonal), Installed (outlined), or a spinner. */
-@Composable
-internal fun StateButton(action: StoreAction, busy: Boolean, large: Boolean = false, onInstall: () -> Unit, onOpen: () -> Unit) {
-    val h = if (large) 44.dp else 32.dp
-    val pad = PaddingValues(horizontal = if (large) 24.dp else 14.dp)
-    val mod = Modifier.height(h).let { if (large) it.fillMaxWidth() else it.widthIn(min = 92.dp) }
-    val text = @Composable { id: Int -> Text(stringResource(id), fontSize = if (large) 15.sp else 13.sp, maxLines = 1) }
-    when {
-        busy -> Box(mod, contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(20.dp), color = AppAccent, strokeWidth = 2.dp) }
-        action == StoreAction.INSTALL -> Button(onInstall, mod, contentPadding = pad,
-            colors = ButtonDefaults.buttonColors(containerColor = AppAccent, contentColor = Color.Black)) { text(R.string.extensions_install) }
-        action == StoreAction.UPDATE -> FilledTonalButton(onInstall, mod, contentPadding = pad,
-            colors = ButtonDefaults.filledTonalButtonColors(containerColor = AppAccent.copy(alpha = 0.22f), contentColor = AppAccent)) { text(R.string.extensions_update) }
-        action == StoreAction.INSTALLED -> OutlinedButton(onOpen, mod, contentPadding = pad,
-            border = BorderStroke(1.dp, AppMuted.copy(alpha = 0.6f)), colors = ButtonDefaults.outlinedButtonColors(contentColor = AppText)) { text(R.string.extensions_up_to_date) }
-        else -> OutlinedButton({}, mod, enabled = false, contentPadding = pad,
-            border = BorderStroke(1.dp, AppMuted.copy(alpha = 0.3f))) { text(R.string.extensions_install) }
-    }
-}
-
 /** A small dot, for "failed to load" on an icon or "update" on a tab. */
 @Composable
 internal fun Dot(color: Color, size: Dp = 10.dp) =
     Box(Modifier.size(size).clip(CircleShape).background(color).border(1.5.dp, AppBackground, CircleShape))
-
-// ── Small pieces, as on the settings page ──
-
-@Composable
-internal fun Page(titleRes: Int?, navController: NavController, title: String? = null, top: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
-    // Immersive look: the shared page scaffold (large title into the glass bar) around the same content.
-    if (com.music.spotui.ui.navigation.isImmersive()) {
-        com.music.spotui.ui.immersive.pages.ImmersivePage(title = title ?: stringResource(titleRes!!), onBack = { navController.popBackStack() }) {
-            item(key = "ext:top") { top() }
-            item(key = "ext:content") { Column(Modifier.fillMaxWidth()) { content() } }
-        }
-        return
-    }
-    Column(Modifier.fillMaxSize().background(AppBackground).statusBarsPadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(4.dp)) {
-            IconButton(onClick = { navController.popBackStack() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.accessibility_navigate_back), tint = AppText)
-            }
-            Text(title ?: stringResource(titleRes!!), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        top()
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding()) { content() }
-    }
-}
-
-@Composable
-internal fun ExtSection(title: Int) = ExtSection(stringResource(title))
-
-@Composable
-internal fun ExtSection(title: String) {
-    if (com.music.spotui.ui.navigation.isImmersive()) {
-        Text(title.uppercase(), style = com.music.spotui.ui.immersive.Immersive.Caption,
-            modifier = Modifier.padding(start = 36.dp, end = 20.dp, top = 18.dp, bottom = 6.dp))
-        return
-    }
-    Text(title.uppercase(), color = AppAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-        letterSpacing = 1.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp))
-}
-
-@Composable
-internal fun ExtDivider() {
-    if (com.music.spotui.ui.navigation.isImmersive()) Spacer(Modifier.height(8.dp))
-    else HorizontalDivider(color = tone(0xFF2A2A2A), modifier = Modifier.padding(top = 8.dp))
-}
-
-@Composable
-internal fun SwitchRow(label: String, detail: String, checked: Boolean, detailColor: Color = AppMuted, onChecked: (Boolean) -> Unit) {
-    if (com.music.spotui.ui.navigation.isImmersive()) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp).clip(com.music.spotui.ui.immersive.Immersive.Card)
-            .background(com.music.spotui.ui.immersive.Immersive.Raised)) {
-            com.music.spotui.ui.immersive.pages.ImmersiveSwitchRow(label, checked, onChecked, detail = detail, detailColor = detailColor)
-        }
-        return
-    }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)
-            .toggleable(checked, role = Role.Switch, onValueChange = onChecked)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(label, color = AppText, fontSize = 16.sp)
-            if (detail.isNotBlank()) Text(detail, color = detailColor, fontSize = 12.sp)
-        }
-        Switch(checked = checked, onCheckedChange = null)
-    }
-}
 
 /** An https address typed by the user. */
 @Composable

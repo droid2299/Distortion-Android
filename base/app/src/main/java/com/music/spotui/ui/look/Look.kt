@@ -11,12 +11,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import app.myspoti.engine.R
 import com.music.spotui.data.preferences.Look
-import com.music.spotui.data.preferences.LookPref
 
 /** The look the screens below are drawn in; see [Look]. */
 val LocalLook = compositionLocalOf { Look.IMMERSIVE }
 
-/** Hands the chosen look ([LookPref.look]) to everything inside. */
+/** Hands the Immersive look to everything inside. */
 @Composable
 fun ProvideLook(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalLook provides Look.IMMERSIVE, content = content)
