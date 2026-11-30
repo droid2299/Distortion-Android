@@ -38,7 +38,12 @@ class PublicCatalogueSession(context: Context) : BridgeHost, Closeable {
     private val incoming = MutableSharedFlow<String>(extraBufferCapacity = 16)
     override val messages: SharedFlow<String> = incoming
     private val bridge = Bridge.publicCatalogue(this, scope)
-    private val client = com.music.spotui.data.AppHttp.client.newBuilder().connectTimeout(10, TimeUnit.SECONDS)
+    // Dedicated dispatcher & connection pool so close() tears down only this session's sockets,
+    // never AppHttp's shared pool.
+    private val client = com.music.spotui.data.AppHttp.client.newBuilder()
+        .dispatcher(okhttp3.Dispatcher())
+        .connectionPool(okhttp3.ConnectionPool())
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS).callTimeout(25, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val response = chain.proceed(chain.request())
@@ -149,9 +154,11 @@ class PublicCatalogueSession(context: Context) : BridgeHost, Closeable {
         client.dispatcher.cancelAll()
         // Closing an idle TLS socket can perform network I/O. Keep disposal off
         // the UI thread and independent of the session scope we just cancelled.
-        client.dispatcher.executorService.execute {
-            try { client.connectionPool.evictAll() }
-            finally { client.dispatcher.executorService.shutdown() }
+        runCatching {
+            client.dispatcher.executorService.execute {
+                try { client.connectionPool.evictAll() }
+                finally { client.dispatcher.executorService.shutdown() }
+            }
         }
         runCatching { view.stopLoading() }
         (view.parent as? android.view.ViewGroup)?.removeView(view)
