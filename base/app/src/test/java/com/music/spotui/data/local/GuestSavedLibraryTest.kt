@@ -41,4 +41,32 @@ class GuestSavedLibraryTest {
         assertTrue(GuestSavedLibraryStore.decode("not json").isEmpty())
         assertTrue(store.entries.value.isEmpty())
     }
+
+    @Test fun persistsAtomicallyToFileAndMigratesLegacySharedPreferencesOnce() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val target = java.io.File(ctx.filesDir, "guest_saved_library_migration_test.json")
+        target.delete()
+        try {
+            val legacy = entry(CatalogueKind.TRACK)
+            val legacyStore = GuestSavedLibraryStore(prefs)
+            assertTrue(legacyStore.setSaved(legacy, true))
+            assertTrue(prefs.contains("entries"))
+
+            // First load with file target migrates legacy prefs atomically and clears the legacy key.
+            val migrated = GuestSavedLibraryStore(file = target, legacyPreferences = prefs)
+            migrated.load()
+            assertEquals(listOf(legacy), migrated.entries.value)
+            assertTrue(target.isFile)
+            assertFalse(prefs.contains("entries"))
+
+            // Subsequent writes persist to file and survive reload in a new instance.
+            val album = entry(CatalogueKind.ALBUM)
+            assertTrue(migrated.setSaved(album, true))
+            val reloaded = GuestSavedLibraryStore(file = target, legacyPreferences = prefs)
+            reloaded.load()
+            assertEquals(listOf(album, legacy), reloaded.entries.value)
+        } finally {
+            target.delete()
+        }
+    }
 }
