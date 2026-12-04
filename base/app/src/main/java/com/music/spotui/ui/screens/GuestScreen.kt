@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -138,7 +139,11 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onRadio = { nav.openGuestTab(Routes.LiveRadio.route) },
                                 onBrowse = { nav.openGuestTab(Routes.Search.route) },
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
+                                onAiDj = { nav.navigate(Routes.AiDj.route) },
                             )
+                        }
+                        composable(Routes.AiDj.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveAiDjScreen(nav, isGuest = true)
                         }
                         composable(Routes.LocalFiles.route) { ImmersiveLocalFilesScreen(nav, allowPlaylistEdits = true) }
                         composable(Routes.LiveRadio.route) { com.music.spotui.radio.ui.ImmersiveLiveRadioScreen(nav) }
@@ -156,6 +161,7 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onExtensions = { nav.navigate(Routes.Extensions.route) },
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
                                 onSaved = { nav.navigate("guest-saved") },
+                                onAiDj = { nav.navigate(Routes.AiDj.route) },
                             )
                         }
                         composable("guest-saved") {
@@ -208,6 +214,7 @@ internal fun GuestLibrary(
     onExtensions: () -> Unit,
     onPlaylist: (String) -> Unit,
     onSaved: () -> Unit = {},
+    onAiDj: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
@@ -254,6 +261,7 @@ internal fun GuestLibrary(
                     scope.launch { listState.animateScrollToItem(1) }
                 }
                 GuestLibraryCategory(Icons.Rounded.LibraryMusic, R.string.guest_saved_title, onSaved)
+                GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.ai_dj_title, onAiDj)
                 GuestLibraryCategory(Icons.Rounded.MusicNote, R.string.local_files_title, onLocal)
                 GuestLibraryCategory(Icons.Rounded.Extension, R.string.extensions_title, onExtensions)
             }
@@ -407,6 +415,7 @@ internal fun GuestHome(
     onRadio: () -> Unit,
     onBrowse: () -> Unit = {},
     onPlaylist: (String) -> Unit = {},
+    onAiDj: () -> Unit = {},
 ) {
     val recent by GuestListening.recent.collectAsState()
     val mixTitle = stringResource(R.string.home_your_mix)
@@ -596,6 +605,9 @@ internal fun GuestHome(
         }
         item(key = "guest-home:quick-header") {
             SectionHeader(stringResource(R.string.browse_all))
+        }
+        item(key = "guest-home:ai-dj") {
+            GuestCard(Icons.Rounded.AutoAwesome, R.string.ai_dj_title, R.string.ai_dj_card_description, onAiDj)
         }
         item(key = "guest-home:local") {
             GuestCard(Icons.Rounded.MusicNote, R.string.local_files_title, R.string.guest_local_description, onLocal)

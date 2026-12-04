@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_dj_title">AI DJ</string>
+    <string name="ai_dj_card_description">Beschreibe Stimmung, Tempo oder Szene — 100 % lokal auf deinem Gerät</string>
+    <string name="ai_dj_composer_title">Beschreibe deinen Vibe</string>
+    <string name="ai_dj_prompt_hint">z. B. Nächtliche Regenfahrt 100 bpm</string>
+    <string name="ai_dj_build_button">Set lokal erstellen</string>
+    <string name="ai_dj_set_eyebrow">LOKALES KI-SET</string>
+    <string name="ai_dj_play_set">Set abspielen</string>
+    <string name="ai_dj_shuffle_set">Set mischen</string>
+    <string name="ai_dj_remix_set">Set remixen</string>
+    <string name="ai_dj_save_local_cd">Als lokale Playlist speichern</string>
+    <string name="ai_dj_tracks_header">Sequenzierte Titel (%1$d)</string>
+    <string name="ai_dj_empty">Höre zuerst ein paar Titel oder füge lokale Musik hinzu — dein lokaler AI DJ erstellt Sets direkt aus deiner Bibliothek.</string>
+    <string name="ai_dj_play_failed">Wiedergabe dieses Sets konnte nicht gestartet werden</string>
+    <string name="ai_dj_save_no_local">Keine lokalen oder heruntergeladenen Titel zum Speichern in diesem Set</string>
+    <string name="ai_dj_saved_local">„%1$s“ als lokale Playlist gespeichert</string>
+    <string name="ai_dj_preset_late_night">Nächtliche Regenfahrt</string>
+    <string name="ai_dj_preset_workout">High-BPM-Workout</string>
+    <string name="ai_dj_preset_focus">Tiefer instrumentaler Fokus</string>
+    <string name="ai_dj_preset_morning">Entspannter Akustik-Sonntag</string>
+    <string name="ai_dj_preset_throwbacks">Mitreißende Klassiker</string>
+    <string name="ai_dj_preset_dark_bass">Dunkler Elektronik-Bass</string>
+</resources>
