@@ -1,0 +1,99 @@
+package com.music.spotui.data.ai
+
+import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import com.music.spotui.data.GuestSession
+import com.music.spotui.data.local.GuestListening
+import com.music.spotui.data.local.ListenHistory
+import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.di.SessionActions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+/**
+ * In-memory cache of the current on-device [DailyMixSnapshot] for both Signed-In and Guest modes.
+ * Recomputes off the main thread whenever the date, time slot, account/guest mode, or listen count changes.
+ */
+object DailyMixStore {
+    private data class CacheKey(
+        val isGuest: Boolean,
+        val sessionGen: Long,
+        val date: LocalDate,
+        val slot: DaySlot,
+        val listenBucket: Int,
+        val guestRecentCount: Int,
+    )
+
+    private val mutableSnapshot = MutableStateFlow<DailyMixSnapshot?>(null)
+    val snapshot: StateFlow<DailyMixSnapshot?> = mutableSnapshot
+    @Volatile private var lastKey: CacheKey? = null
+
+    suspend fun ensureLoaded(context: Context, isGuest: Boolean = GuestSession.active, force: Boolean = false): DailyMixSnapshot {
+        val nowMs = System.currentTimeMillis()
+        val zoned = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault())
+        val today = zoned.toLocalDate()
+        val slot = DaySlot.ofHour(zoned.hour)
+        val listens = withContext(Dispatchers.IO) {
+            if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
+        }
+        val guestRecent = if (isGuest) GuestListening.recent.value else emptyList()
+        val key = CacheKey(
+            isGuest = isGuest,
+            sessionGen = SessionActions.generation,
+            date = today,
+            slot = slot,
+            listenBucket = listens.size / 5,
+            guestRecentCount = guestRecent.size,
+        )
+        val cached = mutableSnapshot.value
+        if (!force && cached != null && lastKey == key) return cached
+
+        val localTracks = withContext(Dispatchers.IO) {
+            val fromDevice = if (LocalMusic.hasPermission(context)) {
+                runCatching { LocalMusic.tracks(context) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            (guestRecent + fromDevice).distinctBy { it.id }
+        }
+        val computed = withContext(Dispatchers.Default) {
+            DailyMixEngine.generate(
+                listens = listens,
+                isGuest = isGuest,
+                nowMs = nowMs,
+                featureLookup = LocalAudioFeatureIndex::lookup,
+                guestSupplement = localTracks,
+            )
+        }
+        lastKey = key
+        mutableSnapshot.value = computed
+        return computed
+    }
+
+    fun find(id: String): GeneratedMix? = mutableSnapshot.value?.find(id)
+
+    fun invalidate() {
+        lastKey = null
+        mutableSnapshot.value = null
+    }
+}
+
+@Composable
+fun rememberDailyMixes(isGuest: Boolean = GuestSession.active): DailyMixSnapshot? {
+    val context = LocalContext.current
+    val guestRecent by GuestListening.recent.collectAsState()
+    val snapshot by DailyMixStore.snapshot.collectAsState()
+    LaunchedEffect(isGuest, SessionActions.generation, guestRecent.size) {
+        DailyMixStore.ensureLoaded(context, isGuest = isGuest)
+    }
+    return snapshot?.takeIf { it.isGuest == isGuest }
+}

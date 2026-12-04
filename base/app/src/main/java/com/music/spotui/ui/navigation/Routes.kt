@@ -35,6 +35,7 @@ sealed class Routes(
     object Episodes : Routes(0, "Episodes", "episodes")
     object NewEpisodes : Routes(0, "NewEpisodes", "newepisodes")
     object MixBuilder : Routes(0, "Build a Mix", "mix-builder")
+    object DailyMix : Routes(0, "Daily Mix", "daily-mix")
     object OfflineFavorites : Routes(0, "Offline Favorites", "offline-favorites")
     object MonthlyRecap : Routes(0, "Monthly Recap", "monthly-recap")
     object Recap : Routes(0, "Recap", "recap")
@@ -73,6 +74,9 @@ fun folderRoute(uri: String, name: String): String =
 
 /** A playlist kept on this phone (LocalPlaylists id). */
 fun localPlaylistRoute(id: String): String = "${Routes.LocalPlaylist.route}/${android.net.Uri.encode(id)}"
+
+/** An on-device generated Daylist or Daily Mix (DailyMixStore id). */
+fun dailyMixRoute(id: String): String = "${Routes.DailyMix.route}/${android.net.Uri.encode(id)}"
 
 /** Builds a podcast-show route carrying the Spotify show id (and a display name). */
 fun showRoute(id: String, name: String = ""): String =
