@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
@@ -141,6 +142,7 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
                                 onDailyMix = { nav.navigate(com.music.spotui.ui.navigation.dailyMixRoute(it)) },
                                 onWrapped = { nav.navigate(Routes.Wrapped.route) },
+                                onVibeFlow = { nav.navigate(Routes.VibeFlow.route) },
                             )
                         }
                         composable("${Routes.DailyMix.route}/{id}") { entry ->
@@ -149,6 +151,9 @@ fun GuestScreen(onLogin: () -> Unit) {
                         }
                         composable(Routes.Wrapped.route) {
                             com.music.spotui.ui.immersive.pages.ImmersiveWrappedScreen(nav, isGuest = true)
+                        }
+                        composable(Routes.VibeFlow.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveVibeFlowScreen(nav, isGuest = true)
                         }
                         composable(Routes.LocalFiles.route) { ImmersiveLocalFilesScreen(nav, allowPlaylistEdits = true) }
                         composable(Routes.LiveRadio.route) { com.music.spotui.radio.ui.ImmersiveLiveRadioScreen(nav) }
@@ -167,6 +172,7 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
                                 onSaved = { nav.navigate("guest-saved") },
                                 onWrapped = { nav.navigate(Routes.Wrapped.route) },
+                                onVibeFlow = { nav.navigate(Routes.VibeFlow.route) },
                             )
                         }
                         composable("guest-saved") {
@@ -220,6 +226,7 @@ internal fun GuestLibrary(
     onPlaylist: (String) -> Unit,
     onSaved: () -> Unit = {},
     onWrapped: () -> Unit = {},
+    onVibeFlow: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
@@ -267,6 +274,7 @@ internal fun GuestLibrary(
                 }
                 GuestLibraryCategory(Icons.Rounded.LibraryMusic, R.string.guest_saved_title, onSaved)
                 GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.wrapped_title, onWrapped)
+                GuestLibraryCategory(Icons.Rounded.Waves, R.string.vibe_flow_title, onVibeFlow)
                 GuestLibraryCategory(Icons.Rounded.MusicNote, R.string.local_files_title, onLocal)
                 GuestLibraryCategory(Icons.Rounded.Extension, R.string.extensions_title, onExtensions)
             }
@@ -422,6 +430,7 @@ internal fun GuestHome(
     onPlaylist: (String) -> Unit = {},
     onDailyMix: (String) -> Unit = {},
     onWrapped: () -> Unit = {},
+    onVibeFlow: () -> Unit = {},
 ) {
     val recent by GuestListening.recent.collectAsState()
     val dailyMixes = com.music.spotui.data.ai.rememberDailyMixes(isGuest = true)
@@ -455,6 +464,11 @@ internal fun GuestHome(
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.wrapped_short_title))
+                }
+                androidx.compose.material3.FilledTonalButton(onClick = onVibeFlow) {
+                    Icon(Icons.Rounded.Waves, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.vibe_flow_title))
                 }
                 Spacer(Modifier.weight(1f))
                 FilledTonalIconButton(onClick = onBrowse) {

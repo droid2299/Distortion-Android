@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vibe_flow_title">Vibe Flow</string>
+    <string name="vibe_flow_subtitle">Lokaler Harmonie- &amp; Energie-DJ</string>
+    <string name="vibe_flow_mode_arc">Energiekurve</string>
+    <string name="vibe_flow_mode_match">Vibe matchen</string>
+    <string name="vibe_flow_pick_seed">Start-Song wählen</string>
+    <string name="vibe_flow_play_set">Flow starten</string>
+    <string name="vibe_flow_save_local">Auf Gerät speichern</string>
+    <string name="vibe_flow_saved_local">Vibe Flow als lokale Playlist gespeichert</string>
+    <string name="vibe_flow_save_failed">Vibe Flow konnte nicht gespeichert werden</string>
+    <string name="vibe_flow_play_failed">Keine spielbare Quelle verfügbar</string>
+    <string name="vibe_flow_skip_aware">Skip-sensitiver Smart-Shuffle</string>
+    <string name="vibe_flow_smoothness">%1$d%% harmonischer Flow</string>
+    <string name="vibe_flow_up_next">Sequenz · %1$d Songs</string>
+    <string name="vibe_flow_empty">Höre ein paar Songs oder scanne Lokale Dateien für Vibe Flow.</string>
+</resources>
