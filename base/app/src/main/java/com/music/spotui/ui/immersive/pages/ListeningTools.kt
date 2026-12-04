@@ -23,6 +23,11 @@ internal fun ListeningTools(nav: NavController) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
+            FilledTonalButton(onClick = { nav.navigate(Routes.Wrapped.route) }) {
+                Text(stringResource(R.string.wrapped_short_title))
+            }
+        }
+        item {
             FilledTonalButton(onClick = { nav.navigate(Routes.MixBuilder.route) }) {
                 Text(stringResource(R.string.app_mix_title))
             }
