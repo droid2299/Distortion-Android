@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -156,7 +157,11 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onExtensions = { nav.navigate(Routes.Extensions.route) },
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
                                 onSaved = { nav.navigate("guest-saved") },
+                                onMoods = { nav.navigate(Routes.Moods.route) },
                             )
+                        }
+                        composable(Routes.Moods.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveMoodsScreen(nav, isGuest = true)
                         }
                         composable("guest-saved") {
                             GuestSavedScreen(onBack = { nav.popBackStack() }) { uri ->
@@ -208,6 +213,7 @@ internal fun GuestLibrary(
     onExtensions: () -> Unit,
     onPlaylist: (String) -> Unit,
     onSaved: () -> Unit = {},
+    onMoods: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
@@ -254,6 +260,7 @@ internal fun GuestLibrary(
                     scope.launch { listState.animateScrollToItem(1) }
                 }
                 GuestLibraryCategory(Icons.Rounded.LibraryMusic, R.string.guest_saved_title, onSaved)
+                GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.moods_title, onMoods)
                 GuestLibraryCategory(Icons.Rounded.MusicNote, R.string.local_files_title, onLocal)
                 GuestLibraryCategory(Icons.Rounded.Extension, R.string.extensions_title, onExtensions)
             }

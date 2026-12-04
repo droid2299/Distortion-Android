@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Climas</string>
+    <string name="moods_subtitle">Classificação de clima no dispositivo</string>
+    <string name="moods_summary_badge">%1$d músicas classificadas · %2$d perfis acústicos</string>
+    <string name="moods_play_label">Tocar %1$s</string>
+    <string name="moods_play_failed">Nenhuma fonte disponível para este clima</string>
+    <string name="moods_empty">Ouça algumas músicas ou escaneie Arquivos Locais para classificar climas.</string>
+    <string name="moods_filter_empty">Nenhuma música encontrada em %1$s ainda.</string>
+</resources>
