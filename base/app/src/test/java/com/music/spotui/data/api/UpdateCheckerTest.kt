@@ -90,4 +90,11 @@ class UpdateCheckerTest {
         assertEquals("https://x/b8.apk", UpdateChecker.apkAsset(b, beta = true, abis = listOf("arm64-v8a")))
         assertEquals("", UpdateChecker.apkAsset(b, beta = false, abis = listOf("arm64-v8a")))
     }
+    @Test fun updatePromptOnlyShowsOutsideLoginAndPipWhenReleaseExists() {
+        assertTrue(com.music.spotui.shouldShowUpdatePrompt(showingLogin = false, inPip = false, hasRelease = true))
+        assertFalse(com.music.spotui.shouldShowUpdatePrompt(showingLogin = false, inPip = false, hasRelease = false))
+        assertFalse(com.music.spotui.shouldShowUpdatePrompt(showingLogin = true, inPip = false, hasRelease = true))
+        assertFalse(com.music.spotui.shouldShowUpdatePrompt(showingLogin = false, inPip = true, hasRelease = true))
+        assertFalse(com.music.spotui.shouldShowUpdatePrompt(showingLogin = true, inPip = true, hasRelease = true))
+    }
 }
