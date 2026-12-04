@@ -28,6 +28,11 @@ internal fun ListeningTools(nav: NavController) {
             }
         }
         item {
+            FilledTonalButton(onClick = { nav.navigate(Routes.AiDj.route) }) {
+                Text(stringResource(R.string.ai_dj_title))
+            }
+        }
+        item {
             FilledTonalButton(onClick = { nav.navigate(Routes.OfflineFavorites.route) }) {
                 Text(stringResource(R.string.app_offline_favorites))
             }
