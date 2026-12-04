@@ -228,6 +228,12 @@ fun ImmersiveRecapScreen(navController: NavController) {
         immersiveGroup("monthly-recap") {
             row {
                 ImmersiveGroupRow(
+                    title = stringResource(R.string.wrapped_open_story), chevron = true,
+                    onClick = { navController.navigate(com.music.spotui.ui.navigation.Routes.Wrapped.route) },
+                )
+            }
+            row {
+                ImmersiveGroupRow(
                     title = stringResource(R.string.app_recap_monthly), chevron = true,
                     onClick = { navController.navigate(com.music.spotui.ui.navigation.Routes.MonthlyRecap.route) },
                 )

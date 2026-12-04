@@ -116,6 +116,9 @@ fun MyNavHost(
         page(Routes.MonthlyRecap.route) {
             com.music.spotui.ui.immersive.pages.MonthlyRecapScreen(navHostController)
         }
+        page(Routes.Wrapped.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveWrappedScreen(navHostController, isGuest = false)
+        }
         page(Routes.Recap.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveRecapScreen(navHostController)
         }
