@@ -49,9 +49,11 @@ object ListenHistory {
     private var guestFile: File? = null
     private val lock = Any()
 
-    fun init(context: Context) {
+    fun init(context: Context) = synchronized(lock) {
         file = File(context.filesDir, "listen_history.jsonl")
         guestFile = File(context.filesDir, "guest_listen_history.jsonl")
+        loaded = null
+        loadedGuest = null
     }
 
     internal fun serialize(listen: Listen): String = JSONObject()
@@ -77,11 +79,15 @@ object ListenHistory {
         val line = serialize(listen)
         synchronized(lock) {
             f.appendText(line + "\n")
-            if (!guest) loaded?.let { loaded = it + listen }
-            val needsCompact = f.length() > MAX_BYTES || (!guest && (loaded?.size ?: 0) > MAX_ENTRIES)
+            if (guest) loadedGuest?.let { loadedGuest = it + listen }
+            else loaded?.let { loaded = it + listen }
+            val currentSize = if (guest) loadedGuest?.size ?: 0 else loaded?.size ?: 0
+            val needsCompact = f.length() > MAX_BYTES || currentSize > MAX_ENTRIES
             if (needsCompact) {
                 val kept = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
-                if (!guest && kept != null) loaded = kept
+                if (kept != null) {
+                    if (guest) loadedGuest = kept else loaded = kept
+                }
             }
         }
     }
@@ -121,6 +127,7 @@ object ListenHistory {
 
     /** The history as last read, kept while the file only grows by [record]: not read again for every screen. */
     private var loaded: List<Listen>? = null
+    private var loadedGuest: List<Listen>? = null
 
     fun all(): List<Listen> = synchronized(lock) {
         loaded?.let { return it }
@@ -133,8 +140,12 @@ object ListenHistory {
 
     /** Guest analytics are separate from account history and are never claimed by Spotify. */
     fun allGuest(): List<Listen> = synchronized(lock) {
+        loadedGuest?.let { return it }
         val f = guestFile?.takeIf { it.exists() } ?: return emptyList()
-        compactFileLocked(f, MAX_ENTRIES, MAX_BYTES) ?: read(f)
+        val compacted = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
+        val list = compacted ?: read(f)
+        loadedGuest = list
+        list
     }
 
     private fun read(f: File): List<Listen> = f.readLines().mapNotNull(::parseLine)
