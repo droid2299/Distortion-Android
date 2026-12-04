@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wrapped_title">Distortion Wrapped</string>
+    <string name="wrapped_short_title">Wrapped</string>
+    <string name="wrapped_open_story">Open Wrapped Story</string>
+    <string name="wrapped_empty_title">Your story is just starting</string>
+    <string name="wrapped_empty_body">Play a few songs on this phone to unlock your 100% on-device Wrapped story, listening clock, and sound aura.</string>
+    <string name="wrapped_slide_intro_kicker">ON-DEVICE WRAPPED</string>
+    <string name="wrapped_slide_minutes_label">minutes listened</string>
+    <string name="wrapped_slide_top_artist_kicker">YOUR #1 ARTIST</string>
+    <string name="wrapped_slide_top_tracks_kicker">ON REPEAT</string>
+    <string name="wrapped_slide_top_tracks_title">Your Top Tracks</string>
+    <string name="wrapped_slide_clock_kicker">LISTENING CLOCK</string>
+    <string name="wrapped_slide_clock_title">When You Tune In</string>
+    <string name="wrapped_slide_aura_kicker">YOUR SOUND AURA</string>
+    <string name="wrapped_slide_persona_kicker">LISTENING PERSONA</string>
+    <string name="wrapped_slide_summary_kicker">THAT\'S A WRAP</string>
+    <string name="wrapped_share_card">Share Story Card</string>
+    <string name="wrapped_save_playlist">Save Top Tracks Playlist</string>
+    <string name="wrapped_saved_local">Saved top tracks as a local playlist</string>
+    <string name="wrapped_save_failed">Could not save playlist</string>
+    <string name="wrapped_share_failed">Could not create Wrapped card</string>
+    <string name="wrapped_tap_hint">Tap or swipe to explore</string>
+    <string name="wrapped_private_footer">100% on-device · Zero cloud or API keys</string>
+</resources>

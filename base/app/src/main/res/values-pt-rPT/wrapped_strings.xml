@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wrapped_title">Distortion Wrapped</string>
+    <string name="wrapped_short_title">Wrapped</string>
+    <string name="wrapped_open_story">Abrir história do Wrapped</string>
+    <string name="wrapped_empty_title">A tua história está a começar</string>
+    <string name="wrapped_empty_body">Ouve algumas músicas neste telemóvel para desbloquear a tua história Wrapped 100% local, relógio de escuta e aura sonora.</string>
+    <string name="wrapped_slide_intro_kicker">WRAPPED LOCAL</string>
+    <string name="wrapped_slide_minutes_label">minutos ouvidos</string>
+    <string name="wrapped_slide_top_artist_kicker">O TEU ARTISTA #1</string>
+    <string name="wrapped_slide_top_tracks_kicker">EM REPETIÇÃO</string>
+    <string name="wrapped_slide_top_tracks_title">As tuas músicas de topo</string>
+    <string name="wrapped_slide_clock_kicker">RELÓGIO DE ESCUTA</string>
+    <string name="wrapped_slide_clock_title">Quando mais ouves</string>
+    <string name="wrapped_slide_aura_kicker">A TUA AURA SONORA</string>
+    <string name="wrapped_slide_persona_kicker">PERFIL DE ESCUTA</string>
+    <string name="wrapped_slide_summary_kicker">RESUMO FINAL</string>
+    <string name="wrapped_share_card">Partilhar cartão</string>
+    <string name="wrapped_save_playlist">Guardar lista de topo</string>
+    <string name="wrapped_saved_local">Músicas de topo guardadas numa lista local</string>
+    <string name="wrapped_save_failed">Não foi possível guardar a lista</string>
+    <string name="wrapped_share_failed">Não foi possível criar o cartão Wrapped</string>
+    <string name="wrapped_tap_hint">Toca ou desliza para explorar</string>
+    <string name="wrapped_private_footer">100% no dispositivo · Sem nuvem nem chaves de API</string>
+</resources>

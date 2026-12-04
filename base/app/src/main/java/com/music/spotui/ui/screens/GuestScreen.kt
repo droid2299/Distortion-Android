@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -138,7 +139,11 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onRadio = { nav.openGuestTab(Routes.LiveRadio.route) },
                                 onBrowse = { nav.openGuestTab(Routes.Search.route) },
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
+                                onWrapped = { nav.navigate(Routes.Wrapped.route) },
                             )
+                        }
+                        composable(Routes.Wrapped.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveWrappedScreen(nav, isGuest = true)
                         }
                         composable(Routes.LocalFiles.route) { ImmersiveLocalFilesScreen(nav, allowPlaylistEdits = true) }
                         composable(Routes.LiveRadio.route) { com.music.spotui.radio.ui.ImmersiveLiveRadioScreen(nav) }
@@ -156,6 +161,7 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onExtensions = { nav.navigate(Routes.Extensions.route) },
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
                                 onSaved = { nav.navigate("guest-saved") },
+                                onWrapped = { nav.navigate(Routes.Wrapped.route) },
                             )
                         }
                         composable("guest-saved") {
@@ -208,6 +214,7 @@ internal fun GuestLibrary(
     onExtensions: () -> Unit,
     onPlaylist: (String) -> Unit,
     onSaved: () -> Unit = {},
+    onWrapped: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
@@ -254,6 +261,7 @@ internal fun GuestLibrary(
                     scope.launch { listState.animateScrollToItem(1) }
                 }
                 GuestLibraryCategory(Icons.Rounded.LibraryMusic, R.string.guest_saved_title, onSaved)
+                GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.wrapped_title, onWrapped)
                 GuestLibraryCategory(Icons.Rounded.MusicNote, R.string.local_files_title, onLocal)
                 GuestLibraryCategory(Icons.Rounded.Extension, R.string.extensions_title, onExtensions)
             }
@@ -407,6 +415,7 @@ internal fun GuestHome(
     onRadio: () -> Unit,
     onBrowse: () -> Unit = {},
     onPlaylist: (String) -> Unit = {},
+    onWrapped: () -> Unit = {},
 ) {
     val recent by GuestListening.recent.collectAsState()
     val mixTitle = stringResource(R.string.home_your_mix)
@@ -435,6 +444,12 @@ internal fun GuestHome(
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                androidx.compose.material3.FilledTonalButton(onClick = onWrapped) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.wrapped_short_title))
+                }
+                Spacer(Modifier.weight(1f))
                 FilledTonalIconButton(onClick = onBrowse) {
                     Icon(Icons.Rounded.Search, stringResource(R.string.navigationbar_musicappitems_search_title))
                 }

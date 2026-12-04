@@ -37,6 +37,7 @@ sealed class Routes(
     object MixBuilder : Routes(0, "Build a Mix", "mix-builder")
     object OfflineFavorites : Routes(0, "Offline Favorites", "offline-favorites")
     object MonthlyRecap : Routes(0, "Monthly Recap", "monthly-recap")
+    object Wrapped : Routes(0, "Wrapped", "wrapped")
     object Recap : Routes(0, "Recap", "recap")
     object Recent : Routes(0, "Recent", "recent")
     /** The "What's New" feed behind the bell on Home. */
