@@ -143,16 +143,16 @@ import com.music.spotui.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.launch
 
 /** The framed sleeve on a release page, as a fraction of the page width. */
-private const val SLEEVE_FRACTION = 0.76f
+internal const val SLEEVE_FRACTION = 0.76f
 
 /** ...and of its height, so a landscape window still shows the title under it. */
-private const val SLEEVE_MAX_HEIGHT = 0.5f
+internal const val SLEEVE_MAX_HEIGHT = 0.5f
 
-private val SleeveShape = RoundedCornerShape(12.dp)
-private val SleeveShadow = 18.dp
+internal val SleeveShape = RoundedCornerShape(12.dp)
+internal val SleeveShadow = 18.dp
 
 /** The inset the header text shares. */
-private val HeaderGutter = Immersive.Gutter + 8.dp
+internal val HeaderGutter = Immersive.Gutter + 8.dp
 
 /** Where the divider of a numbered row starts: clear of the track number. */
 private val NumberedDividerInset = Immersive.Gutter + 24.dp + Immersive.Gutter

@@ -402,7 +402,7 @@ private fun LazyListScope.recentSearches(
 
 /** The mic button beside the search field: opens the device's voice search for music. */
 @Composable
-private fun ImmersiveVoiceSearchButton(onClick: () -> Unit) {
+internal fun ImmersiveVoiceSearchButton(onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
