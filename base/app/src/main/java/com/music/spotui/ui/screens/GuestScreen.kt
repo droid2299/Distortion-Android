@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
@@ -138,7 +139,11 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onRadio = { nav.openGuestTab(Routes.LiveRadio.route) },
                                 onBrowse = { nav.openGuestTab(Routes.Search.route) },
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
+                                onVibeFlow = { nav.navigate(Routes.VibeFlow.route) },
                             )
+                        }
+                        composable(Routes.VibeFlow.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveVibeFlowScreen(nav, isGuest = true)
                         }
                         composable(Routes.LocalFiles.route) { ImmersiveLocalFilesScreen(nav, allowPlaylistEdits = true) }
                         composable(Routes.LiveRadio.route) { com.music.spotui.radio.ui.ImmersiveLiveRadioScreen(nav) }
@@ -156,6 +161,7 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onExtensions = { nav.navigate(Routes.Extensions.route) },
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
                                 onSaved = { nav.navigate("guest-saved") },
+                                onVibeFlow = { nav.navigate(Routes.VibeFlow.route) },
                             )
                         }
                         composable("guest-saved") {
@@ -208,6 +214,7 @@ internal fun GuestLibrary(
     onExtensions: () -> Unit,
     onPlaylist: (String) -> Unit,
     onSaved: () -> Unit = {},
+    onVibeFlow: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
@@ -254,6 +261,7 @@ internal fun GuestLibrary(
                     scope.launch { listState.animateScrollToItem(1) }
                 }
                 GuestLibraryCategory(Icons.Rounded.LibraryMusic, R.string.guest_saved_title, onSaved)
+                GuestLibraryCategory(Icons.Rounded.Waves, R.string.vibe_flow_title, onVibeFlow)
                 GuestLibraryCategory(Icons.Rounded.MusicNote, R.string.local_files_title, onLocal)
                 GuestLibraryCategory(Icons.Rounded.Extension, R.string.extensions_title, onExtensions)
             }
@@ -407,6 +415,7 @@ internal fun GuestHome(
     onRadio: () -> Unit,
     onBrowse: () -> Unit = {},
     onPlaylist: (String) -> Unit = {},
+    onVibeFlow: () -> Unit = {},
 ) {
     val recent by GuestListening.recent.collectAsState()
     val mixTitle = stringResource(R.string.home_your_mix)
@@ -435,6 +444,12 @@ internal fun GuestHome(
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                androidx.compose.material3.FilledTonalButton(onClick = onVibeFlow) {
+                    Icon(Icons.Rounded.Waves, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.vibe_flow_title))
+                }
+                Spacer(Modifier.weight(1f))
                 FilledTonalIconButton(onClick = onBrowse) {
                     Icon(Icons.Rounded.Search, stringResource(R.string.navigationbar_musicappitems_search_title))
                 }
