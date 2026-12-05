@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sleep_extend_5m">+5m</string>
+    <string name="sleep_extend_10m">+10m</string>
+    <string name="sleep_winddown_title">Desaceleração Acústica</string>
+    <string name="sleep_winddown_subtitle">Enfileira faixas cada vez mais calmas e lentas da sua biblioteca com fade-out suave.</string>
+    <string name="sleep_winddown_cta">Iniciar %1$d min de Desaceleração</string>
+    <string name="sleep_winddown_mix_title">Desaceleração Noturna</string>
+    <string name="sleep_winddown_empty">Ouça algumas músicas ou adicione arquivos locais primeiro para montar uma fila calma.</string>
+    <string name="sleep_shake_title">Agitar para estender (+10 min)</string>
+    <string name="sleep_shake_subtitle">Agite levemente o celular com o timer ativo para adicionar 10 minutos sem desbloquear.</string>
+</resources>
