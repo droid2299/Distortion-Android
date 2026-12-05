@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_title">Sauvegarde chiffrée</string>
+    <string name="backup_settings_subtitle">Exporter ou restaurer votre historique local et vos playlists</string>
+    <string name="backup_scope_account">DONNÉES LOCALES DU COMPTE</string>
+    <string name="backup_scope_guest">DONNÉES LOCALES INVITÉ</string>
+    <string name="backup_hero_title">Votre mémoire musicale, à vous</string>
+    <string name="backup_hero_subtitle">Exportez un fichier AES-256 protégé par phrase secrète — aucun serveur cloud, aucun compte requis.</string>
+    <string name="backup_summary_header">Stocké sur ce téléphone</string>
+    <string name="backup_stat_listens">Écoutes</string>
+    <string name="backup_stat_playlists">Playlists locales</string>
+    <string name="backup_stat_saved">Favoris</string>
+    <string name="backup_actions_header">Sauvegarde et restauration</string>
+    <string name="backup_export_title">Exporter une sauvegarde chiffrée</string>
+    <string name="backup_export_description">Verrouille votre historique, vos playlists locales et vos tags d\'ambiance dans un seul fichier .distortion-backup.</string>
+    <string name="backup_export_button">Exporter le fichier chiffré</string>
+    <string name="backup_import_title">Restaurer depuis une sauvegarde</string>
+    <string name="backup_import_description">Déchiffrez un fichier .distortion-backup créé sur ce téléphone ou un autre.</string>
+    <string name="backup_import_button">Choisir un fichier</string>
+    <string name="backup_mode_merge">Fusionner</string>
+    <string name="backup_mode_merge_detail">Conserver vos données et ajouter les éléments manquants</string>
+    <string name="backup_mode_replace">Remplacer</string>
+    <string name="backup_mode_replace_detail">Écraser les données locales de ce mode</string>
+    <string name="backup_privacy_title">Chiffrement sans cloud</string>
+    <string name="backup_privacy_body">Chiffré localement avec PBKDF2-SHA256 et AES-256-GCM. Votre phrase secrète ne quitte jamais l\'appareil et les modes Compte et Invité restent séparés.</string>
+    <string name="backup_export_dialog_title">Définir la phrase secrète</string>
+    <string name="backup_export_dialog_subtitle">Vous en aurez besoin pour déchiffrer ce fichier plus tard. Aucune récupération possible.</string>
+    <string name="backup_import_dialog_title">Saisir la phrase secrète</string>
+    <string name="backup_import_dialog_subtitle">Déverrouillez cette sauvegarde chiffrée pour restaurer vos données.</string>
+    <string name="backup_passphrase_label">Phrase secrète</string>
+    <string name="backup_passphrase_confirm_label">Confirmer la phrase secrète</string>
+    <string name="backup_toggle_passphrase_visibility">Afficher ou masquer la phrase secrète</string>
+    <string name="backup_export_success">Sauvegarde chiffrée enregistrée (%1$d écoutes, %2$d playlists locales).</string>
+    <string name="backup_import_success">Sauvegarde restaurée (%1$d écoutes, %2$d playlists locales sur ce téléphone).</string>
+    <string name="backup_error_passphrase_short">La phrase secrète doit contenir au moins %1$d caractères.</string>
+    <string name="backup_error_passphrase_mismatch">Les phrases secrètes ne correspondent pas.</string>
+    <string name="backup_error_wrong_passphrase">Phrase secrète incorrecte ou fichier endommagé.</string>
+    <string name="backup_error_invalid_file">Ce fichier n\'est pas une sauvegarde Distortion valide.</string>
+    <string name="backup_error_too_large">Le fichier dépasse la limite de sécurité de 16 Mo.</string>
+    <string name="backup_error_io">Impossible de lire ou d\'écrire le fichier sélectionné.</string>
+</resources>

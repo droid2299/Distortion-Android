@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
@@ -156,7 +157,11 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onExtensions = { nav.navigate(Routes.Extensions.route) },
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
                                 onSaved = { nav.navigate("guest-saved") },
+                                onBackup = { nav.navigate(Routes.ListeningBackup.route) },
                             )
+                        }
+                        composable(Routes.ListeningBackup.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveBackupScreen(nav, isGuest = true)
                         }
                         composable("guest-saved") {
                             GuestSavedScreen(onBack = { nav.popBackStack() }) { uri ->
@@ -208,6 +213,7 @@ internal fun GuestLibrary(
     onExtensions: () -> Unit,
     onPlaylist: (String) -> Unit,
     onSaved: () -> Unit = {},
+    onBackup: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
@@ -256,6 +262,7 @@ internal fun GuestLibrary(
                 GuestLibraryCategory(Icons.Rounded.LibraryMusic, R.string.guest_saved_title, onSaved)
                 GuestLibraryCategory(Icons.Rounded.MusicNote, R.string.local_files_title, onLocal)
                 GuestLibraryCategory(Icons.Rounded.Extension, R.string.extensions_title, onExtensions)
+                GuestLibraryCategory(Icons.Rounded.Lock, R.string.backup_title, onBackup)
             }
             item(key = "library:recent-header") { SectionHeader(stringResource(R.string.library_sort_recently_added)) }
             if (playlists.isEmpty()) {
