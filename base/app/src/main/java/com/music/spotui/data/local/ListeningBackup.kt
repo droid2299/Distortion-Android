@@ -1,0 +1,446 @@
+package com.music.spotui.data.local
+
+import android.content.Context
+import android.net.Uri
+import com.music.spotui.data.writeTextSafely
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.security.SecureRandom
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+enum class BackupErrorCode {
+    PASSPHRASE_TOO_SHORT,
+    INVALID_FORMAT,
+    FILE_TOO_LARGE,
+    WRONG_PASSPHRASE_OR_CORRUPTED,
+    IO_ERROR,
+}
+
+class BackupException(val code: BackupErrorCode, message: String, cause: Throwable? = null) :
+    Exception(message, cause)
+
+enum class BackupRestoreMode { MERGE, REPLACE }
+
+data class LocalBackupSummary(
+    val listenCount: Int,
+    val localPlaylistCount: Int,
+    val savedBookmarkCount: Int,
+    val searchHistoryCount: Int,
+    val hasMoodTags: Boolean,
+    val isGuest: Boolean,
+)
+
+data class BackupPayload(
+    val version: Int = PAYLOAD_VERSION,
+    val exportedAtMs: Long = System.currentTimeMillis(),
+    val isGuestScope: Boolean = false,
+    val accountListens: List<String> = emptyList(),
+    val guestListens: List<String> = emptyList(),
+    val localPlaylistsJson: String = "",
+    val guestSavedJson: String = "",
+    val guestSearches: List<String> = emptyList(),
+    val moodTagsJson: String = "",
+) {
+    fun toJson(): String = JSONObject()
+        .put("version", version)
+        .put("exportedAtMs", exportedAtMs)
+        .put("isGuestScope", isGuestScope)
+        .put("accountListens", JSONArray(accountListens))
+        .put("guestListens", JSONArray(guestListens))
+        .put("localPlaylistsJson", localPlaylistsJson)
+        .put("guestSavedJson", guestSavedJson)
+        .put("guestSearches", JSONArray(guestSearches))
+        .put("moodTagsJson", moodTagsJson)
+        .toString()
+
+    companion object {
+        const val PAYLOAD_VERSION = 1
+
+        fun fromJson(raw: String): BackupPayload {
+            val o = runCatching { JSONObject(raw) }.getOrElse {
+                throw BackupException(BackupErrorCode.INVALID_FORMAT, "Backup JSON is malformed", it)
+            }
+            val version = o.optInt("version", -1)
+            if (version != PAYLOAD_VERSION) {
+                throw BackupException(BackupErrorCode.INVALID_FORMAT, "Unsupported backup version: $version")
+            }
+            fun stringList(key: String): List<String> {
+                val arr = o.optJSONArray(key) ?: return emptyList()
+                return (0 until arr.length()).mapNotNull { i -> (arr.opt(i) as? String)?.takeIf { it.isNotBlank() } }
+            }
+            return BackupPayload(
+                version = version,
+                exportedAtMs = o.optLong("exportedAtMs", 0L),
+                isGuestScope = o.optBoolean("isGuestScope", false),
+                accountListens = stringList("accountListens"),
+                guestListens = stringList("guestListens"),
+                localPlaylistsJson = o.optString("localPlaylistsJson", ""),
+                guestSavedJson = o.optString("guestSavedJson", ""),
+                guestSearches = stringList("guestSearches"),
+                moodTagsJson = o.optString("moodTagsJson", ""),
+            )
+        }
+    }
+}
+
+data class BackupRestoreResult(
+    val listensInStore: Int,
+    val playlistsInStore: Int,
+    val savedBookmarksInStore: Int,
+    val searchesInStore: Int,
+    val moodTagsRestored: Boolean,
+    val exportedAtMs: Long,
+)
+
+/**
+ * Zero-cloud passphrase-encrypted local backup & restore for Distortion listening data.
+ *
+ * Envelope format (`.distortion-backup`):
+ * - 5-byte ASCII magic: `DSTB1`
+ * - 4-byte big-endian PBKDF2 iteration count (default 120,000)
+ * - 16-byte random salt
+ * - 12-byte random AES-GCM IV
+ * - AES-256-GCM ciphertext + 128-bit tag over GZIP-compressed UTF-8 JSON, with the 37-byte header
+ *   authenticated as GCM AAD so any header tampering is rejected.
+ *
+ * Strictly preserves Signed-In vs. Guest history isolation on both export and restore.
+ */
+object ListeningBackup {
+    private val MAGIC = byteArrayOf('D'.code.toByte(), 'S'.code.toByte(), 'T'.code.toByte(), 'B'.code.toByte(), '1'.code.toByte())
+    private const val SALT_BYTES = 16
+    private const val IV_BYTES = 12
+    private const val HEADER_BYTES = 5 + 4 + SALT_BYTES + IV_BYTES
+    private const val GCM_TAG_BITS = 128
+    private const val KEY_BITS = 256
+    private const val DEFAULT_ITERATIONS = 120_000
+    private const val MIN_ITERATIONS = 10_000
+    private const val MAX_ITERATIONS = 1_000_000
+    const val MIN_PASSPHRASE_LENGTH = 6
+    private const val MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
+    private const val MAX_PLAINTEXT_BYTES = 16 * 1024 * 1024
+    private const val MOOD_TAGS_FILE = "mood_tags.json"
+
+    private val secureRandom = SecureRandom()
+
+    fun encrypt(
+        payload: BackupPayload,
+        passphrase: String,
+        iterations: Int = DEFAULT_ITERATIONS,
+    ): ByteArray {
+        val trimmed = passphrase.trim()
+        if (trimmed.length < MIN_PASSPHRASE_LENGTH) {
+            throw BackupException(
+                BackupErrorCode.PASSPHRASE_TOO_SHORT,
+                "Passphrase must be at least $MIN_PASSPHRASE_LENGTH characters",
+            )
+        }
+        val salt = ByteArray(SALT_BYTES).also(secureRandom::nextBytes)
+        val iv = ByteArray(IV_BYTES).also(secureRandom::nextBytes)
+        val header = ByteBuffer.allocate(HEADER_BYTES)
+            .put(MAGIC)
+            .putInt(iterations)
+            .put(salt)
+            .put(iv)
+            .array()
+
+        val compressed = gzip(payload.toJson().toByteArray(Charsets.UTF_8))
+        val keyBytes = deriveKey(trimmed, salt, iterations)
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD(header)
+            val ciphertext = cipher.doFinal(compressed)
+            ByteArray(header.size + ciphertext.size).also { out ->
+                System.arraycopy(header, 0, out, 0, header.size)
+                System.arraycopy(ciphertext, 0, out, header.size, ciphertext.size)
+            }
+        } finally {
+            keyBytes.fill(0)
+        }
+    }
+
+    fun decrypt(archive: ByteArray, passphrase: String): BackupPayload {
+        if (archive.size > MAX_ARCHIVE_BYTES) {
+            throw BackupException(BackupErrorCode.FILE_TOO_LARGE, "Backup file exceeds maximum size")
+        }
+        if (archive.size <= HEADER_BYTES + 16) {
+            throw BackupException(BackupErrorCode.INVALID_FORMAT, "Not a valid Distortion backup file")
+        }
+        for (i in MAGIC.indices) {
+            if (archive[i] != MAGIC[i]) {
+                throw BackupException(BackupErrorCode.INVALID_FORMAT, "Unrecognized backup file header")
+            }
+        }
+        val header = archive.copyOfRange(0, HEADER_BYTES)
+        val buf = ByteBuffer.wrap(header)
+        buf.position(MAGIC.size)
+        val iterations = buf.int
+        if (iterations !in MIN_ITERATIONS..MAX_ITERATIONS) {
+            throw BackupException(BackupErrorCode.INVALID_FORMAT, "Invalid key derivation parameters")
+        }
+        val salt = ByteArray(SALT_BYTES).also { buf.get(it) }
+        val iv = ByteArray(IV_BYTES).also { buf.get(it) }
+        val ciphertext = archive.copyOfRange(HEADER_BYTES, archive.size)
+
+        val trimmed = passphrase.trim()
+        if (trimmed.isEmpty()) {
+            throw BackupException(BackupErrorCode.WRONG_PASSPHRASE_OR_CORRUPTED, "Passphrase is required")
+        }
+        val keyBytes = deriveKey(trimmed, salt, iterations)
+        val plainGzip = try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD(header)
+            cipher.doFinal(ciphertext)
+        } catch (e: AEADBadTagException) {
+            throw BackupException(
+                BackupErrorCode.WRONG_PASSPHRASE_OR_CORRUPTED,
+                "Wrong passphrase or corrupted backup file",
+                e,
+            )
+        } catch (e: Exception) {
+            throw BackupException(
+                BackupErrorCode.WRONG_PASSPHRASE_OR_CORRUPTED,
+                "Unable to decrypt backup file",
+                e,
+            )
+        } finally {
+            keyBytes.fill(0)
+        }
+
+        val jsonText = String(gunzipBounded(plainGzip, MAX_PLAINTEXT_BYTES), Charsets.UTF_8)
+        return BackupPayload.fromJson(jsonText)
+    }
+
+    private fun deriveKey(passphrase: String, salt: ByteArray, iterations: Int): ByteArray {
+        val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, KEY_BITS)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun gzip(input: ByteArray): ByteArray {
+        val baos = ByteArrayOutputStream()
+        GZIPOutputStream(baos).use { it.write(input) }
+        return baos.toByteArray()
+    }
+
+    private fun gunzipBounded(input: ByteArray, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        var total = 0
+        runCatching {
+            GZIPInputStream(ByteArrayInputStream(input)).use { gis ->
+                while (true) {
+                    val read = gis.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) {
+                        throw BackupException(BackupErrorCode.FILE_TOO_LARGE, "Decompressed backup exceeds safety limit")
+                    }
+                    out.write(chunk, 0, read)
+                }
+            }
+        }.onFailure { err ->
+            if (err is BackupException) throw err
+            throw BackupException(BackupErrorCode.INVALID_FORMAT, "Backup archive stream is damaged", err)
+        }
+        return out.toByteArray()
+    }
+
+    suspend fun inspectLocalCounts(context: Context, isGuest: Boolean): LocalBackupSummary {
+        LocalPlaylists.init(context)
+        LocalPlaylists.awaitLoaded()
+        ListenHistory.init(context)
+        val listens = if (isGuest) ListenHistory.allGuest().size else ListenHistory.all().size
+        val playlists = LocalPlaylists.list().size
+        var saved = 0
+        var searches = 0
+        if (isGuest) {
+            GuestSavedLibrary.init(context)
+            GuestSavedLibrary.store.load()
+            saved = GuestSavedLibrary.store.entries.value.size
+            searches = GuestSearchHistory(context).read().size
+        }
+        val hasMoods = File(context.applicationContext.filesDir, MOOD_TAGS_FILE).isFile
+        return LocalBackupSummary(
+            listenCount = listens,
+            localPlaylistCount = playlists,
+            savedBookmarkCount = saved,
+            searchHistoryCount = searches,
+            hasMoodTags = hasMoods,
+            isGuest = isGuest,
+        )
+    }
+
+    suspend fun createSnapshot(context: Context, isGuest: Boolean): BackupPayload {
+        val app = context.applicationContext
+        ListenHistory.init(app)
+        LocalPlaylists.init(app)
+        LocalPlaylists.awaitLoaded()
+
+        val accountLines = if (!isGuest) ListenHistory.all().map(ListenHistory::serialize) else emptyList()
+        val guestLines = if (isGuest) ListenHistory.allGuest().map(ListenHistory::serialize) else emptyList()
+        val playlistsJson = LocalPlaylists.exportJson()
+
+        var savedJson = ""
+        var searches = emptyList<String>()
+        if (isGuest) {
+            GuestSavedLibrary.init(app)
+            GuestSavedLibrary.store.load()
+            savedJson = GuestSavedLibraryStore.encode(GuestSavedLibrary.store.entries.value)
+            searches = GuestSearchHistory(app).read()
+        }
+
+        val moodFile = File(app.filesDir, MOOD_TAGS_FILE)
+        val moodJson = if (moodFile.isFile) runCatching { moodFile.readText() }.getOrDefault("") else ""
+
+        return BackupPayload(
+            exportedAtMs = System.currentTimeMillis(),
+            isGuestScope = isGuest,
+            accountListens = accountLines,
+            guestListens = guestLines,
+            localPlaylistsJson = playlistsJson,
+            guestSavedJson = savedJson,
+            guestSearches = searches,
+            moodTagsJson = moodJson,
+        )
+    }
+
+    suspend fun restoreSnapshot(
+        context: Context,
+        payload: BackupPayload,
+        isGuest: Boolean,
+        mode: BackupRestoreMode,
+    ): BackupRestoreResult {
+        val app = context.applicationContext
+        val replace = mode == BackupRestoreMode.REPLACE
+        ListenHistory.init(app)
+        LocalPlaylists.init(app)
+        LocalPlaylists.awaitLoaded()
+
+        // Strictly isolate account history vs. guest history.
+        val scopedLines = if (isGuest) payload.guestListens else payload.accountListens
+        val parsedListens = scopedLines.mapNotNull(ListenHistory::parseLine)
+        val listensCount = ListenHistory.importListens(parsedListens, guest = isGuest, replace = replace)
+
+        val playlistsCount = if (payload.localPlaylistsJson.isNotBlank()) {
+            LocalPlaylists.importJson(payload.localPlaylistsJson, replace = replace)
+        } else {
+            LocalPlaylists.list().size
+        }
+
+        var savedCount = 0
+        var searchesCount = 0
+        if (isGuest) {
+            GuestSavedLibrary.init(app)
+            val entries = if (payload.guestSavedJson.isNotBlank()) {
+                GuestSavedLibraryStore.decode(payload.guestSavedJson)
+            } else {
+                emptyList()
+            }
+            savedCount = GuestSavedLibrary.store.importEntries(entries, replace = replace)
+
+            val searchStore = GuestSearchHistory(app)
+            if (replace) searchStore.clear()
+            for (term in payload.guestSearches.asReversed()) {
+                searchStore.add(term)
+            }
+            searchesCount = searchStore.read().size
+        }
+
+        var moodRestored = false
+        if (payload.moodTagsJson.isNotBlank()) {
+            val validJson = runCatching { JSONObject(payload.moodTagsJson) }.isSuccess
+            if (validJson) {
+                val target = File(app.filesDir, MOOD_TAGS_FILE)
+                if (replace || !target.exists()) {
+                    writeTextSafely(target, payload.moodTagsJson, sync = false)
+                    moodRestored = true
+                } else {
+                    // Merge JSON keys gently without clobbering newer user pins on this device.
+                    val existing = runCatching { JSONObject(target.readText()) }.getOrNull()
+                    val incoming = runCatching { JSONObject(payload.moodTagsJson) }.getOrNull()
+                    if (existing != null && incoming != null) {
+                        val it = incoming.keys()
+                        while (it.hasNext()) {
+                            val k = it.next()
+                            if (!existing.has(k)) existing.put(k, incoming.get(k))
+                        }
+                        writeTextSafely(target, existing.toString(), sync = false)
+                        moodRestored = true
+                    }
+                }
+            }
+        }
+
+        return BackupRestoreResult(
+            listensInStore = listensCount,
+            playlistsInStore = playlistsCount,
+            savedBookmarksInStore = savedCount,
+            searchesInStore = searchesCount,
+            moodTagsRestored = moodRestored,
+            exportedAtMs = payload.exportedAtMs,
+        )
+    }
+
+    suspend fun exportToUri(context: Context, uri: Uri, passphrase: String, isGuest: Boolean): LocalBackupSummary {
+        val snapshot = createSnapshot(context, isGuest)
+        val encrypted = encrypt(snapshot, passphrase)
+        runCatching {
+            val out = context.contentResolver.openOutputStream(uri)
+                ?: throw BackupException(BackupErrorCode.IO_ERROR, "Could not open destination file")
+            out.use { it.write(encrypted) }
+        }.onFailure { err ->
+            if (err is BackupException) throw err
+            throw BackupException(BackupErrorCode.IO_ERROR, "Failed writing encrypted backup", err)
+        }
+        return inspectLocalCounts(context, isGuest)
+    }
+
+    suspend fun restoreFromUri(
+        context: Context,
+        uri: Uri,
+        passphrase: String,
+        isGuest: Boolean,
+        mode: BackupRestoreMode,
+    ): BackupRestoreResult {
+        val bytes = runCatching {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw BackupException(BackupErrorCode.IO_ERROR, "Could not read selected backup file")
+            input.use { stream ->
+                val buffer = ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = stream.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_ARCHIVE_BYTES) {
+                        throw BackupException(BackupErrorCode.FILE_TOO_LARGE, "Backup file exceeds 16 MB safety limit")
+                    }
+                    buffer.write(chunk, 0, read)
+                }
+                buffer.toByteArray()
+            }
+        }.getOrElse { err ->
+            if (err is BackupException) throw err
+            throw BackupException(BackupErrorCode.IO_ERROR, "Failed reading backup file", err)
+        }
+        val payload = decrypt(bytes, passphrase)
+        return restoreSnapshot(context, payload, isGuest, mode)
+    }
+}

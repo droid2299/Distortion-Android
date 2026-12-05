@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_title">Cópia de Segurança Encriptada</string>
+    <string name="backup_settings_subtitle">Exportar ou restaurar o histórico local e listas de reprodução</string>
+    <string name="backup_scope_account">DADOS LOCAIS DA CONTA</string>
+    <string name="backup_scope_guest">DADOS LOCAIS DE CONVIDADO</string>
+    <string name="backup_hero_title">A tua memória musical, sempre tua</string>
+    <string name="backup_hero_subtitle">Exporta um ficheiro AES-256 protegido por palavra-passe para guardar onde quiseres — sem nuvem nem contas.</string>
+    <string name="backup_summary_header">Guardado neste telemóvel</string>
+    <string name="backup_stat_listens">Reproduções</string>
+    <string name="backup_stat_playlists">Listas locais</string>
+    <string name="backup_stat_saved">Guardados</string>
+    <string name="backup_actions_header">Cópia de segurança e restauro</string>
+    <string name="backup_export_title">Exportar cópia encriptada</string>
+    <string name="backup_export_description">Protege o teu histórico de escutas, listas locais e etiquetas de ambiente num único ficheiro .distortion-backup.</string>
+    <string name="backup_export_button">Exportar Ficheiro Encriptado</string>
+    <string name="backup_import_title">Restaurar cópia de segurança</string>
+    <string name="backup_import_description">Desencripta um ficheiro .distortion-backup criado neste ou noutro telemóvel.</string>
+    <string name="backup_import_button">Escolher Ficheiro de Cópia</string>
+    <string name="backup_mode_merge">Combinar</string>
+    <string name="backup_mode_merge_detail">Manter dados atuais e adicionar os em falta</string>
+    <string name="backup_mode_replace">Substituir</string>
+    <string name="backup_mode_replace_detail">Substituir os dados locais deste modo</string>
+    <string name="backup_privacy_title">Encriptação sem nuvem</string>
+    <string name="backup_privacy_body">Encriptado no dispositivo com PBKDF2-SHA256 e AES-256-GCM. A palavra-passe nunca sai deste telemóvel e os dados de Conta e Convidado ficam estritamente separados.</string>
+    <string name="backup_export_dialog_title">Definir palavra-passe da cópia</string>
+    <string name="backup_export_dialog_subtitle">Vais precisar desta palavra-passe para desencriptar o ficheiro mais tarde. Não existe recuperação.</string>
+    <string name="backup_import_dialog_title">Introduzir palavra-passe</string>
+    <string name="backup_import_dialog_subtitle">Desbloqueia esta cópia encriptada para restaurar os teus dados.</string>
+    <string name="backup_passphrase_label">Palavra-passe</string>
+    <string name="backup_passphrase_confirm_label">Confirmar palavra-passe</string>
+    <string name="backup_toggle_passphrase_visibility">Mostrar ou ocultar palavra-passe</string>
+    <string name="backup_export_success">Cópia encriptada guardada (%1$d reproduções, %2$d listas locais).</string>
+    <string name="backup_import_success">Cópia restaurada (%1$d reproduções, %2$d listas locais neste telemóvel).</string>
+    <string name="backup_error_passphrase_short">A palavra-passe deve ter pelo menos %1$d caracteres.</string>
+    <string name="backup_error_passphrase_mismatch">As palavras-passe não coincidem.</string>
+    <string name="backup_error_wrong_passphrase">Palavra-passe incorreta ou ficheiro danificado.</string>
+    <string name="backup_error_invalid_file">O ficheiro selecionado não é uma cópia válida do Distortion.</string>
+    <string name="backup_error_too_large">O ficheiro excede o limite de segurança de 16 MB.</string>
+    <string name="backup_error_io">Não foi possível ler ou gravar o ficheiro selecionado.</string>
+</resources>

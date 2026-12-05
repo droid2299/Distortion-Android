@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_title">Backup Criptografado</string>
+    <string name="backup_settings_subtitle">Exporte ou restaure seu histórico local e playlists</string>
+    <string name="backup_scope_account">DADOS LOCAIS DA CONTA</string>
+    <string name="backup_scope_guest">DADOS LOCAIS DE CONVIDADO</string>
+    <string name="backup_hero_title">Sua memória musical, sempre sua</string>
+    <string name="backup_hero_subtitle">Exporte um arquivo AES-256 protegido por senha para guardar onde quiser — zero servidores na nuvem.</string>
+    <string name="backup_summary_header">Salvo neste aparelho</string>
+    <string name="backup_stat_listens">Reproduções</string>
+    <string name="backup_stat_playlists">Playlists locais</string>
+    <string name="backup_stat_saved">Itens salvos</string>
+    <string name="backup_actions_header">Backup e restauração</string>
+    <string name="backup_export_title">Exportar backup criptografado</string>
+    <string name="backup_export_description">Protege seu histórico, playlists locais e tags de humor em um único arquivo .distortion-backup.</string>
+    <string name="backup_export_button">Exportar Arquivo Criptografado</string>
+    <string name="backup_import_title">Restaurar de backup</string>
+    <string name="backup_import_description">Descriptografe um arquivo .distortion-backup criado neste ou em outro aparelho.</string>
+    <string name="backup_import_button">Escolher Arquivo de Backup</string>
+    <string name="backup_mode_merge">Mesclar</string>
+    <string name="backup_mode_merge_detail">Manter dados atuais e adicionar itens novos</string>
+    <string name="backup_mode_replace">Substituir</string>
+    <string name="backup_mode_replace_detail">Sobrescrever os dados locais deste modo</string>
+    <string name="backup_privacy_title">Criptografia sem nuvem</string>
+    <string name="backup_privacy_body">Criptografado no aparelho com PBKDF2-SHA256 e AES-256-GCM. Sua senha nunca sai do aparelho e os modos Conta e Convidado ficam separados.</string>
+    <string name="backup_export_dialog_title">Definir senha do backup</string>
+    <string name="backup_export_dialog_subtitle">Você precisará desta senha para abrir o backup depois. Não há recuperação de senha.</string>
+    <string name="backup_import_dialog_title">Digite a senha do backup</string>
+    <string name="backup_import_dialog_subtitle">Desbloqueie este backup criptografado para restaurar seus dados.</string>
+    <string name="backup_passphrase_label">Senha</string>
+    <string name="backup_passphrase_confirm_label">Confirmar senha</string>
+    <string name="backup_toggle_passphrase_visibility">Mostrar ou ocultar senha</string>
+    <string name="backup_export_success">Backup salvo (%1$d reproduções, %2$d playlists locais).</string>
+    <string name="backup_import_success">Backup restaurado (%1$d reproduções, %2$d playlists locais no aparelho).</string>
+    <string name="backup_error_passphrase_short">A senha precisa ter pelo menos %1$d caracteres.</string>
+    <string name="backup_error_passphrase_mismatch">As senhas não conferem.</string>
+    <string name="backup_error_wrong_passphrase">Senha incorreta ou arquivo corrompido.</string>
+    <string name="backup_error_invalid_file">O arquivo selecionado não é um backup válido do Distortion.</string>
+    <string name="backup_error_too_large">O arquivo ultrapassa o limite de segurança de 16 MB.</string>
+    <string name="backup_error_io">Não foi possível ler ou gravar o arquivo selecionado.</string>
+</resources>

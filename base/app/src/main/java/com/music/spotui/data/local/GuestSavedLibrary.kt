@@ -51,6 +51,18 @@ class GuestSavedLibraryStore(
         }
     }
 
+    /** Merges or replaces saved catalogue entries from a local encrypted backup. */
+    suspend fun importEntries(incoming: List<CatalogueEntry>, replace: Boolean): Int = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            ensureLoadedLocked()
+            val validIncoming = incoming.filter(::valid)
+            val base = if (replace) emptyList() else state.value
+            val merged = (validIncoming + base).distinctBy { it.uri }.take(LIMIT)
+            if (writeLocked(merged)) state.value = merged
+            state.value.size
+        }
+    }
+
     private fun ensureLoadedLocked() {
         if (loaded) return
         val target = file
