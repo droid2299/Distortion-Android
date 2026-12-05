@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autoeq_connected_eyebrow">CONNECTED OUTPUT</string>
+    <string name="autoeq_pinned_badge">Profile Saved</string>
+    <string name="autoeq_save_button">Save Curve for This Device</string>
+    <string name="autoeq_update_button">Update Device Profile</string>
+    <string name="autoeq_saved_toast">Saved EQ profile for %1$s</string>
+    <string name="autoeq_delete_profile_cd">Remove saved device profile</string>
+    <string name="autoeq_section_header">Auto-EQ &amp; Adaptive Audio</string>
+    <string name="autoeq_auto_switch_title">Auto-switch per headphone</string>
+    <string name="autoeq_auto_switch_detail">Automatically loads each Bluetooth, USB, or wired device\'s saved EQ &amp; spatial curve when connected.</string>
+    <string name="autoeq_adaptive_title">Adaptive acoustic EQ</string>
+    <string name="autoeq_adaptive_detail">Gently balances bass and treble (±2.5 dB) on-device from track acoustics and speech detection.</string>
+</resources>
