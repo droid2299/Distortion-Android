@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sleep_extend_5m">+5m</string>
+    <string name="sleep_extend_10m">+10m</string>
+    <string name="sleep_winddown_title">Transition douce</string>
+    <string name="sleep_winddown_subtitle">Enchaîne des titres de plus en plus calmes de votre bibliothèque avec un fondu progressif.</string>
+    <string name="sleep_winddown_cta">Lancer %1$d min de détente</string>
+    <string name="sleep_winddown_mix_title">Transition nocturne</string>
+    <string name="sleep_winddown_empty">Écoutez quelques titres ou ajoutez des fichiers locaux pour sélectionner des morceaux calmes.</string>
+    <string name="sleep_shake_title">Secouer pour prolonger (+10 min)</string>
+    <string name="sleep_shake_subtitle">Secouez légèrement le téléphone pendant le minuteur pour ajouter 10 minutes sans le déverrouiller.</string>
+</resources>

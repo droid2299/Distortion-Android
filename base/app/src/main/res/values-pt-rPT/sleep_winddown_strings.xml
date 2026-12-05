@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sleep_extend_5m">+5m</string>
+    <string name="sleep_extend_10m">+10m</string>
+    <string name="sleep_winddown_title">Desaceleração Acústica</string>
+    <string name="sleep_winddown_subtitle">Coloca em fila faixas progressivamente mais calmas e lentas da tua biblioteca e reduz o volume suavemente.</string>
+    <string name="sleep_winddown_cta">Iniciar %1$d min de Desaceleração</string>
+    <string name="sleep_winddown_mix_title">Desaceleração Noturna</string>
+    <string name="sleep_winddown_empty">Ouve algumas músicas ou adiciona ficheiros locais primeiro para escolher faixas calmas.</string>
+    <string name="sleep_shake_title">Agitar para prolongar (+10 min)</string>
+    <string name="sleep_shake_subtitle">Agita suavemente o telemóvel enquanto o temporizador decorre para adicionar 10 minutos sem desbloquear.</string>
+</resources>
