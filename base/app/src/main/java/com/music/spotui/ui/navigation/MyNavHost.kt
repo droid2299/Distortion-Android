@@ -142,6 +142,9 @@ fun MyNavHost(
         page(Routes.Settings.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveSettingsScreen(navHostController)
         }
+        page(Routes.ListeningBackup.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveBackupScreen(navHostController, isGuest = false)
+        }
 
         // Extensions: the Store and Installed tabs; one installed extension's page; a repository's extension before install.
         page(Routes.Extensions.route) {
