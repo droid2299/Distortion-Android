@@ -62,12 +62,51 @@ object EqualizerPref {
         private set
     var spatialWidth by mutableStateOf(p.getFloat("spatial_width", Spatial.DEFAULT_WIDTH).coerceIn(Spatial.MIN_WIDTH, Spatial.MAX_WIDTH))
         private set
+    @Volatile private var adaptiveOffset: FloatArray? = null
 
     /** The gains shown and heard: the preset's, or the user's own. */
     val gains: FloatArray get() = if (preset == EqPreset.CUSTOM) customGains else preset.gains
     val preamp: Float get() = if (preset == EqPreset.CUSTOM) customPreamp else preset.preamp
 
     init { push() }
+
+    /** Snapshots the current EQ + spatial curve for per-device Auto-EQ persistence. */
+    fun snapshotProfile(output: ConnectedAudioOutput): DeviceEqProfile = DeviceEqProfile(
+        deviceKey = output.key,
+        displayName = output.name,
+        kind = output.kind,
+        enabled = enabled,
+        preset = preset,
+        customGains = gains.copyOf(),
+        customPreamp = preamp,
+        spatial = spatial,
+        spatialWidth = spatialWidth,
+    )
+
+    /** Applies a saved per-device EQ + spatial profile immediately and persists it as active. */
+    fun applyDeviceProfile(c: Context, profile: DeviceEqProfile) {
+        enabled = profile.enabled
+        preset = profile.preset
+        customGains = profile.customGains.copyOf()
+        customPreamp = profile.customPreamp
+        spatial = profile.spatial
+        spatialWidth = profile.spatialWidth.coerceIn(Spatial.MIN_WIDTH, Spatial.MAX_WIDTH)
+        prefs(c).edit().apply {
+            putBoolean("enabled", enabled)
+            putString("preset", preset.name)
+            customGains.forEachIndexed { i, v -> putFloat("gain$i", v) }
+            putFloat("preamp", customPreamp)
+            putBoolean("spatial", spatial)
+            putFloat("spatial_width", spatialWidth)
+        }.apply()
+        push()
+    }
+
+    /** Applies or clears bounded adaptive acoustic offsets without overwriting the user's saved curve. */
+    fun setAdaptiveOffset(offset: FloatArray?) {
+        adaptiveOffset = offset?.copyOf()
+        push()
+    }
 
     fun setEnabled(c: Context, on: Boolean) {
         enabled = on
@@ -138,7 +177,15 @@ object EqualizerPref {
 
     /** Hands the curve and the width to the players' audio stages (read on their audio threads). */
     private fun push() {
-        Equalizer.current = if (enabled) EqTuning(gains, preamp) else null
+        val offset = adaptiveOffset
+        val effectiveGains = if (offset != null && offset.size == EqBands.COUNT) {
+            FloatArray(EqBands.COUNT) { i ->
+                (gains[i] + offset[i]).coerceIn(EqBands.MIN_DB, EqBands.MAX_DB)
+            }
+        } else {
+            gains
+        }
+        Equalizer.current = if (enabled) EqTuning(effectiveGains, preamp) else null
         Spatial.current = if (spatial) spatialWidth else null
     }
 }
