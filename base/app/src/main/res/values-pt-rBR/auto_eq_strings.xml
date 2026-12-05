@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autoeq_connected_eyebrow">SAÍDA CONECTADA</string>
+    <string name="autoeq_pinned_badge">Perfil Salvo</string>
+    <string name="autoeq_save_button">Salvar Curva para Este Dispositivo</string>
+    <string name="autoeq_update_button">Atualizar Perfil do Dispositivo</string>
+    <string name="autoeq_saved_toast">Perfil de EQ salvo para %1$s</string>
+    <string name="autoeq_delete_profile_cd">Remover perfil do dispositivo</string>
+    <string name="autoeq_section_header">Auto-EQ e Áudio Adaptativo</string>
+    <string name="autoeq_auto_switch_title">Troca automática por fone</string>
+    <string name="autoeq_auto_switch_detail">Carrega automaticamente a curva de EQ e áudio espacial salva para cada dispositivo Bluetooth, USB ou com fio.</string>
+    <string name="autoeq_adaptive_title">EQ acústico adaptativo</string>
+    <string name="autoeq_adaptive_detail">Equilibra suavemente graves e agudos (±2,5 dB) no aparelho conforme a acústica da faixa.</string>
+</resources>
