@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wrapped_title">Distortion Wrapped</string>
+    <string name="wrapped_short_title">Wrapped</string>
+    <string name="wrapped_open_story">Wrapped-Story öffnen</string>
+    <string name="wrapped_empty_title">Deine Story fängt gerade erst an</string>
+    <string name="wrapped_empty_body">Höre ein paar Songs auf diesem Gerät, um deine 100 % lokale Wrapped-Story, Höruhr und Klang-Aura freizuschalten.</string>
+    <string name="wrapped_slide_intro_kicker">LOKALES WRAPPED</string>
+    <string name="wrapped_slide_minutes_label">Minuten gehört</string>
+    <string name="wrapped_slide_top_artist_kicker">DEIN #1 KÜNSTLER</string>
+    <string name="wrapped_slide_top_tracks_kicker">IN DAUERSCHLEIFE</string>
+    <string name="wrapped_slide_top_tracks_title">Deine Top-Songs</string>
+    <string name="wrapped_slide_clock_kicker">HÖRUHR</string>
+    <string name="wrapped_slide_clock_title">Wann du hörst</string>
+    <string name="wrapped_slide_aura_kicker">DEINE KLANG-AURA</string>
+    <string name="wrapped_slide_persona_kicker">HÖR-PERSONA</string>
+    <string name="wrapped_slide_summary_kicker">DEIN RÜCKBLICK</string>
+    <string name="wrapped_share_card">Story-Karte teilen</string>
+    <string name="wrapped_save_playlist">Top-Songs als Playlist speichern</string>
+    <string name="wrapped_saved_local">Top-Songs als lokale Playlist gespeichert</string>
+    <string name="wrapped_save_failed">Playlist konnte nicht gespeichert werden</string>
+    <string name="wrapped_share_failed">Wrapped-Karte konnte nicht erstellt werden</string>
+    <string name="wrapped_tap_hint">Tippen oder wischen zum Entdecken</string>
+    <string name="wrapped_private_footer">100 % lokal · Keine Cloud, kein API-Key</string>
+</resources>
