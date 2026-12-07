@@ -138,7 +138,12 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onRadio = { nav.openGuestTab(Routes.LiveRadio.route) },
                                 onBrowse = { nav.openGuestTab(Routes.Search.route) },
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
+                                onDailyMix = { nav.navigate(com.music.spotui.ui.navigation.dailyMixRoute(it)) },
                             )
+                        }
+                        composable("${Routes.DailyMix.route}/{id}") { entry ->
+                            val id = entry.arguments?.getString("id").orEmpty()
+                            com.music.spotui.ui.immersive.pages.ImmersiveDailyMixScreen(nav, id, isGuest = true)
                         }
                         composable(Routes.LocalFiles.route) { ImmersiveLocalFilesScreen(nav, allowPlaylistEdits = true) }
                         composable(Routes.LiveRadio.route) { com.music.spotui.radio.ui.ImmersiveLiveRadioScreen(nav) }
@@ -407,8 +412,10 @@ internal fun GuestHome(
     onRadio: () -> Unit,
     onBrowse: () -> Unit = {},
     onPlaylist: (String) -> Unit = {},
+    onDailyMix: (String) -> Unit = {},
 ) {
     val recent by GuestListening.recent.collectAsState()
+    val dailyMixes = com.music.spotui.data.ai.rememberDailyMixes(isGuest = true)
     val mixTitle = stringResource(R.string.home_your_mix)
     val playlists = com.music.spotui.data.local.LocalPlaylists.list()
     val listState = rememberLazyListState()
@@ -578,6 +585,14 @@ internal fun GuestHome(
                         }
                     }
                 }
+            }
+        }
+        if (dailyMixes != null && dailyMixes.allMixes.isNotEmpty()) {
+            item(key = "guest-home:daily-mixes") {
+                com.music.spotui.ui.immersive.pages.DailyMixHomeSection(
+                    snapshot = dailyMixes,
+                    onOpenMix = onDailyMix,
+                )
             }
         }
         if (playlists.isNotEmpty()) {
