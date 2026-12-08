@@ -152,6 +152,29 @@ object ListenHistory {
 
     fun clear() = synchronized(lock) { loaded = null; file?.delete(); owner()?.delete() }
 
+    /**
+     * Imports [incoming] listens into either the account history (`guest = false`) or guest
+     * history (`guest = true`). When [replace] is false, merges and deduplicates by `(atMs, key)`
+     * while preserving chronological order and bounding file size to [MAX_ENTRIES]/[MAX_BYTES].
+     * Returns the number of entries in the resulting store.
+     */
+    fun importListens(incoming: List<Listen>, guest: Boolean, replace: Boolean): Int = synchronized(lock) {
+        val target = (if (guest) guestFile else file) ?: return@synchronized 0
+        val valid = incoming.filter { it.playedMs >= MIN_PLAYED_MS && it.title.isNotBlank() }
+        val base = if (replace) emptyList() else {
+            if (target.isFile) read(target) else emptyList()
+        }
+        val combined = (base + valid)
+            .distinctBy { "${it.atMs}|${it.key}" }
+            .sortedBy { it.atMs }
+            .takeLast(MAX_ENTRIES)
+        val payload = if (combined.isEmpty()) "" else combined.joinToString("\n", postfix = "\n", transform = ::serialize)
+        writeTextSafely(target, payload, sync = false)
+        val kept = compactFileLocked(target, MAX_ENTRIES, MAX_BYTES) ?: combined
+        if (guest) loadedGuest = kept else loaded = kept
+        kept.size
+    }
+
     /*
      * The history belongs to the account it was heard on, as the downloads do (OfflineAccounts): on an
      * account switch it is put aside under that account's key (`listen-history/<key>.jsonl`) and the

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
@@ -179,10 +180,14 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onVibeFlow = { nav.navigate(Routes.VibeFlow.route) },
                                 onMoods = { nav.navigate(Routes.Moods.route) },
                                 onAiDj = { nav.navigate(Routes.AiDj.route) },
+                                onBackup = { nav.navigate(Routes.ListeningBackup.route) },
                             )
                         }
                         composable(Routes.Moods.route) {
                             com.music.spotui.ui.immersive.pages.ImmersiveMoodsScreen(nav, isGuest = true)
+                        }
+                        composable(Routes.ListeningBackup.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveBackupScreen(nav, isGuest = true)
                         }
                         composable("guest-saved") {
                             GuestSavedScreen(onBack = { nav.popBackStack() }) { uri ->
@@ -238,6 +243,7 @@ internal fun GuestLibrary(
     onVibeFlow: () -> Unit = {},
     onMoods: () -> Unit = {},
     onAiDj: () -> Unit = {},
+    onBackup: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
@@ -290,6 +296,7 @@ internal fun GuestLibrary(
                 GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.ai_dj_title, onAiDj)
                 GuestLibraryCategory(Icons.Rounded.MusicNote, R.string.local_files_title, onLocal)
                 GuestLibraryCategory(Icons.Rounded.Extension, R.string.extensions_title, onExtensions)
+                GuestLibraryCategory(Icons.Rounded.Lock, R.string.backup_title, onBackup)
             }
             item(key = "library:recent-header") { SectionHeader(stringResource(R.string.library_sort_recently_added)) }
             if (playlists.isEmpty()) {
