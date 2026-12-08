@@ -26,9 +26,12 @@ class MyspotiApplication : Application() {
         app.myspoti.power.EnergySettings.init(this)
         // Spotify session (hidden Web Player + API), caches, downloads, data saver.
         Graph.init(this)
+        com.music.spotui.data.ai.SleepTimerPref.init(this)
         SongPlayer.attachEngine(Graph.currentSongState)
         // Headphones or Bluetooth gone: pause rather than play on the speaker.
         com.music.spotui.di.NoisyAudio.register(this)
+        // Per-headphone Auto-EQ profiles (Bluetooth / USB / Wired / Speaker).
+        com.music.spotui.data.preferences.DeviceAudioProfiles.start(this)
         // Downloaded songs are no longer reported to Spotify: drop the old report queue,
         // whose replays sent play commands that took over the Web Player.
         runCatching { java.io.File(filesDir, "wrapped_queue.json").delete() }

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_title">Verschlüsseltes Backup</string>
+    <string name="backup_settings_subtitle">Lokalen Hörverlauf und Playlists exportieren oder wiederherstellen</string>
+    <string name="backup_scope_account">LOKALE KONTODATEN</string>
+    <string name="backup_scope_guest">LOKALE GASTDATEN</string>
+    <string name="backup_hero_title">Dein Musikgedächtnis gehört dir</string>
+    <string name="backup_hero_subtitle">Exportiere eine passwortgeschützte AES-256-Datei für jeden Speicherort — ohne Cloud-Server und ohne Konto.</string>
+    <string name="backup_summary_header">Auf diesem Gerät gespeichert</string>
+    <string name="backup_stat_listens">Wiedergaben</string>
+    <string name="backup_stat_playlists">Lokale Playlists</string>
+    <string name="backup_stat_saved">Gespeichert</string>
+    <string name="backup_actions_header">Sichern &amp; wiederherstellen</string>
+    <string name="backup_export_title">Verschlüsseltes Backup exportieren</string>
+    <string name="backup_export_description">Speichert deinen Verlauf, lokale Playlists und Mood-Tags in einer einzigen .distortion-backup-Datei.</string>
+    <string name="backup_export_button">Verschlüsselte Datei exportieren</string>
+    <string name="backup_import_title">Aus Backup wiederherstellen</string>
+    <string name="backup_import_description">Entschlüssle eine .distortion-backup-Datei von diesem oder einem anderen Gerät.</string>
+    <string name="backup_import_button">Backup-Datei auswählen</string>
+    <string name="backup_mode_merge">Zusammenführen</string>
+    <string name="backup_mode_merge_detail">Vorhandene Daten behalten &amp; fehlende ergänzen</string>
+    <string name="backup_mode_replace">Ersetzen</string>
+    <string name="backup_mode_replace_detail">Lokale Daten dieses Modus überschreiben</string>
+    <string name="backup_privacy_title">Zero-Cloud-Verschlüsselung</string>
+    <string name="backup_privacy_body">Lokal verschlüsselt mit PBKDF2-SHA256 und AES-256-GCM. Dein Passwort verlässt das Gerät nie, und Konto- sowie Gastdaten bleiben strikt getrennt.</string>
+    <string name="backup_export_dialog_title">Backup-Passwort festlegen</string>
+    <string name="backup_export_dialog_subtitle">Du brauchst dieses Passwort später zum Entschlüsseln. Es gibt keine Wiederherstellung.</string>
+    <string name="backup_import_dialog_title">Backup-Passwort eingeben</string>
+    <string name="backup_import_dialog_subtitle">Entsperre dieses verschlüsselte Backup, um deine Daten wiederherzustellen.</string>
+    <string name="backup_passphrase_label">Passwort</string>
+    <string name="backup_passphrase_confirm_label">Passwort bestätigen</string>
+    <string name="backup_toggle_passphrase_visibility">Passwort anzeigen oder verbergen</string>
+    <string name="backup_export_success">Verschlüsseltes Backup gespeichert (%1$d Wiedergaben, %2$d lokale Playlists).</string>
+    <string name="backup_import_success">Backup wiederhergestellt (%1$d Wiedergaben, %2$d lokale Playlists auf dem Gerät).</string>
+    <string name="backup_error_passphrase_short">Das Passwort muss mindestens %1$d Zeichen lang sein.</string>
+    <string name="backup_error_passphrase_mismatch">Passwörter stimmen nicht überein.</string>
+    <string name="backup_error_wrong_passphrase">Falsches Passwort oder beschädigte Backup-Datei.</string>
+    <string name="backup_error_invalid_file">Die ausgewählte Datei ist kein gültiges Distortion-Backup.</string>
+    <string name="backup_error_too_large">Die Backup-Datei überschreitet das 16-MB-Sicherheitslimit.</string>
+    <string name="backup_error_io">Ausgewählte Datei konnte nicht gelesen oder geschrieben werden.</string>
+</resources>

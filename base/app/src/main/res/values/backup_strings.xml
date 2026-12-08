@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_title">Encrypted Backup</string>
+    <string name="backup_settings_subtitle">Export or restore your local listening history &amp; playlists</string>
+    <string name="backup_scope_account">SIGNED-IN LOCAL DATA</string>
+    <string name="backup_scope_guest">GUEST LOCAL DATA</string>
+    <string name="backup_hero_title">Your music memory, owned by you</string>
+    <string name="backup_hero_subtitle">Export a passphrase-locked AES-256 file you can keep anywhere — zero cloud servers, zero accounts required.</string>
+    <string name="backup_summary_header">Stored on this phone</string>
+    <string name="backup_stat_listens">Listens</string>
+    <string name="backup_stat_playlists">Local playlists</string>
+    <string name="backup_stat_saved">Saved items</string>
+    <string name="backup_actions_header">Backup &amp; restore</string>
+    <string name="backup_export_title">Export encrypted backup</string>
+    <string name="backup_export_description">Locks your listening history, local playlists, and mood tags into a single .distortion-backup file.</string>
+    <string name="backup_export_button">Export Encrypted File</string>
+    <string name="backup_import_title">Restore from backup</string>
+    <string name="backup_import_description">Decrypt a .distortion-backup file created on this or another phone.</string>
+    <string name="backup_import_button">Choose Backup File</string>
+    <string name="backup_mode_merge">Merge</string>
+    <string name="backup_mode_merge_detail">Keep current data &amp; add missing items</string>
+    <string name="backup_mode_replace">Replace</string>
+    <string name="backup_mode_replace_detail">Overwrite this mode\'s local data</string>
+    <string name="backup_privacy_title">Zero-cloud encryption</string>
+    <string name="backup_privacy_body">Encrypted on-device using PBKDF2-SHA256 and AES-256-GCM. Your passphrase never leaves this phone, and Signed-In and Guest backups stay strictly separated.</string>
+    <string name="backup_export_dialog_title">Set backup passphrase</string>
+    <string name="backup_export_dialog_subtitle">You\'ll need this passphrase to decrypt the file later. There is no password recovery.</string>
+    <string name="backup_import_dialog_title">Enter backup passphrase</string>
+    <string name="backup_import_dialog_subtitle">Unlock this encrypted backup to restore your listening data.</string>
+    <string name="backup_passphrase_label">Passphrase</string>
+    <string name="backup_passphrase_confirm_label">Confirm passphrase</string>
+    <string name="backup_toggle_passphrase_visibility">Toggle passphrase visibility</string>
+    <string name="backup_export_success">Encrypted backup saved (%1$d listens, %2$d local playlists).</string>
+    <string name="backup_import_success">Backup restored (%1$d listens, %2$d local playlists now on this phone).</string>
+    <string name="backup_error_passphrase_short">Passphrase must be at least %1$d characters.</string>
+    <string name="backup_error_passphrase_mismatch">Passphrases do not match.</string>
+    <string name="backup_error_wrong_passphrase">Wrong passphrase or damaged backup file.</string>
+    <string name="backup_error_invalid_file">Selected file is not a valid Distortion backup.</string>
+    <string name="backup_error_too_large">Backup file exceeds the 16 MB safety limit.</string>
+    <string name="backup_error_io">Couldn\'t read or write the selected file.</string>
+</resources>

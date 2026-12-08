@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wrapped_title">Distortion Wrapped</string>
+    <string name="wrapped_short_title">Wrapped</string>
+    <string name="wrapped_open_story">Ouvrir la story Wrapped</string>
+    <string name="wrapped_empty_title">Votre histoire ne fait que commencer</string>
+    <string name="wrapped_empty_body">Écoutez quelques titres sur cet appareil pour débloquer votre story Wrapped 100 % locale, votre horloge d\'écoute et votre aura sonore.</string>
+    <string name="wrapped_slide_intro_kicker">WRAPPED SUR L\'APPAREIL</string>
+    <string name="wrapped_slide_minutes_label">minutes d\'écoute</string>
+    <string name="wrapped_slide_top_artist_kicker">VOTRE ARTISTE #1</string>
+    <string name="wrapped_slide_top_tracks_kicker">EN BOUCLE</string>
+    <string name="wrapped_slide_top_tracks_title">Vos titres préférés</string>
+    <string name="wrapped_slide_clock_kicker">HORLOGE D\'ÉCOUTE</string>
+    <string name="wrapped_slide_clock_title">Quand vous écoutez</string>
+    <string name="wrapped_slide_aura_kicker">VOTRE AURA SONORE</string>
+    <string name="wrapped_slide_persona_kicker">PROFIL D\'ÉCOUTE</string>
+    <string name="wrapped_slide_summary_kicker">C\'EST DANS LA BOÎTE</string>
+    <string name="wrapped_share_card">Partager la carte</string>
+    <string name="wrapped_save_playlist">Enregistrer la playlist top</string>
+    <string name="wrapped_saved_local">Titres enregistrés dans une playlist locale</string>
+    <string name="wrapped_save_failed">Impossible d\'enregistrer la playlist</string>
+    <string name="wrapped_share_failed">Impossible de créer la carte Wrapped</string>
+    <string name="wrapped_tap_hint">Touchez ou glissez pour explorer</string>
+    <string name="wrapped_private_footer">100 % sur l\'appareil · Sans cloud ni clé API</string>
+</resources>

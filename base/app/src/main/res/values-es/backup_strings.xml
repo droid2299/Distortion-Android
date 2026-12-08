@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_title">Copia Cifrada</string>
+    <string name="backup_settings_subtitle">Exporta o restaura tu historial local y listas</string>
+    <string name="backup_scope_account">DATOS LOCALES DE LA CUENTA</string>
+    <string name="backup_scope_guest">DATOS LOCALES DE INVITADO</string>
+    <string name="backup_hero_title">Tu memoria musical, solo tuya</string>
+    <string name="backup_hero_subtitle">Exporta un archivo AES-256 protegido con contraseña para guardarlo donde quieras — sin servidores en la nube.</string>
+    <string name="backup_summary_header">Guardado en este teléfono</string>
+    <string name="backup_stat_listens">Reproducciones</string>
+    <string name="backup_stat_playlists">Listas locales</string>
+    <string name="backup_stat_saved">Guardados</string>
+    <string name="backup_actions_header">Copia y restauración</string>
+    <string name="backup_export_title">Exportar copia cifrada</string>
+    <string name="backup_export_description">Guarda tu historial, listas locales y etiquetas de estado de ánimo en un solo archivo .distortion-backup.</string>
+    <string name="backup_export_button">Exportar archivo cifrado</string>
+    <string name="backup_import_title">Restaurar desde copia</string>
+    <string name="backup_import_description">Descifra un archivo .distortion-backup creado en este u otro teléfono.</string>
+    <string name="backup_import_button">Elegir archivo de copia</string>
+    <string name="backup_mode_merge">Combinar</string>
+    <string name="backup_mode_merge_detail">Mantener los datos actuales y añadir los faltantes</string>
+    <string name="backup_mode_replace">Reemplazar</string>
+    <string name="backup_mode_replace_detail">Sobrescribir los datos locales de este modo</string>
+    <string name="backup_privacy_title">Cifrado sin nube</string>
+    <string name="backup_privacy_body">Cifrado en el dispositivo con PBKDF2-SHA256 y AES-256-GCM. Tu contraseña nunca sale del teléfono y los datos de Cuenta e Invitado permanecen separados.</string>
+    <string name="backup_export_dialog_title">Establecer contraseña</string>
+    <string name="backup_export_dialog_subtitle">Necesitarás esta contraseña para descifrar el archivo más adelante. No hay recuperación.</string>
+    <string name="backup_import_dialog_title">Introducir contraseña</string>
+    <string name="backup_import_dialog_subtitle">Desbloquea esta copia cifrada para restaurar tus datos.</string>
+    <string name="backup_passphrase_label">Contraseña</string>
+    <string name="backup_passphrase_confirm_label">Confirmar contraseña</string>
+    <string name="backup_toggle_passphrase_visibility">Mostrar u ocultar contraseña</string>
+    <string name="backup_export_success">Copia cifrada guardada (%1$d reproducciones, %2$d listas locales).</string>
+    <string name="backup_import_success">Copia restaurada (%1$d reproducciones, %2$d listas locales en este teléfono).</string>
+    <string name="backup_error_passphrase_short">La contraseña debe tener al menos %1$d caracteres.</string>
+    <string name="backup_error_passphrase_mismatch">Las contraseñas no coinciden.</string>
+    <string name="backup_error_wrong_passphrase">Contraseña incorrecta o archivo dañado.</string>
+    <string name="backup_error_invalid_file">El archivo seleccionado no es una copia válida de Distortion.</string>
+    <string name="backup_error_too_large">El archivo supera el límite de seguridad de 16 MB.</string>
+    <string name="backup_error_io">No se pudo leer o escribir el archivo seleccionado.</string>
+</resources>

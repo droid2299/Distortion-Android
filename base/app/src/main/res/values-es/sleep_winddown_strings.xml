@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sleep_extend_5m">+5m</string>
+    <string name="sleep_extend_10m">+10m</string>
+    <string name="sleep_winddown_title">Relajación Acústica</string>
+    <string name="sleep_winddown_subtitle">Crea una cola con canciones cada vez más tranquilas de tu biblioteca y atenúa el volumen suavemente.</string>
+    <string name="sleep_winddown_cta">Iniciar %1$d min de Relajación</string>
+    <string name="sleep_winddown_mix_title">Relajación Nocturna</string>
+    <string name="sleep_winddown_empty">Escucha algunas canciones o añade música local primero para elegir pistas tranquilas.</string>
+    <string name="sleep_shake_title">Agitar para extender (+10 min)</string>
+    <string name="sleep_shake_subtitle">Agita suavemente el teléfono mientras el temporizador está activo para añadir 10 minutos sin desbloquear.</string>
+</resources>

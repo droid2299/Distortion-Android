@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_dj_title">AI DJ</string>
+    <string name="ai_dj_card_description">Décrivez une ambiance, un tempo ou une scène — 100 % sur votre téléphone</string>
+    <string name="ai_dj_composer_title">Décrivez votre ambiance</string>
+    <string name="ai_dj_prompt_hint">ex. Route nocturne sous la pluie 100 bpm</string>
+    <string name="ai_dj_build_button">Créer le set sur l\'appareil</string>
+    <string name="ai_dj_set_eyebrow">SET IA SUR L\'APPAREIL</string>
+    <string name="ai_dj_play_set">Lancer le set</string>
+    <string name="ai_dj_shuffle_set">Lecture aléatoire</string>
+    <string name="ai_dj_remix_set">Remixer le set</string>
+    <string name="ai_dj_save_local_cd">Enregistrer en playlist locale</string>
+    <string name="ai_dj_tracks_header">Titres enchaînés (%1$d)</string>
+    <string name="ai_dj_empty">Écoutez quelques titres ou ajoutez des fichiers locaux — votre AI DJ compose directement depuis cet appareil.</string>
+    <string name="ai_dj_play_failed">Impossible de lancer la lecture de ce set</string>
+    <string name="ai_dj_save_no_local">Aucun titre local ou téléchargé à enregistrer dans ce set</string>
+    <string name="ai_dj_saved_local">« %1$s » enregistrée dans les playlists locales</string>
+    <string name="ai_dj_preset_late_night">Route nocturne sous la pluie</string>
+    <string name="ai_dj_preset_workout">Entraînement BPM élevé</string>
+    <string name="ai_dj_preset_focus">Concentration instrumentale</string>
+    <string name="ai_dj_preset_morning">Dimanche matin acoustique calme</string>
+    <string name="ai_dj_preset_throwbacks">Classiques rythmés</string>
+    <string name="ai_dj_preset_dark_bass">Électro sombre et basses</string>
+</resources>

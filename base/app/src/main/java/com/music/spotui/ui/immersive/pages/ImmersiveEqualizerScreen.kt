@@ -1,31 +1,69 @@
 package com.music.spotui.ui.immersive.pages
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import app.myspoti.engine.R
+import com.music.spotui.data.preferences.AudioOutputKind
+import com.music.spotui.data.preferences.ConnectedAudioOutput
+import com.music.spotui.data.preferences.DeviceAudioProfiles
+import com.music.spotui.data.preferences.DeviceEqProfile
 import com.music.spotui.data.preferences.EqPreset
 import com.music.spotui.data.preferences.EqualizerPref
 import com.music.spotui.di.EqBands
 import com.music.spotui.di.Spatial
 import com.music.spotui.ui.immersive.Immersive
+import com.music.spotui.ui.immersive.components.expressivePress
 import com.music.spotui.ui.look.ThinSlider
 import com.music.spotui.ui.screens.dbText
 import com.music.spotui.ui.screens.eqBandLabel
@@ -35,14 +73,20 @@ import com.music.spotui.ui.screens.widthStep
 import com.music.spotui.ui.screens.widthText
 
 /**
- * Settings > Playback > Equalizer (Immersive): the Classic page's settings (see EqualizerScreen)
- * in grouped cards; the preset opens its list as a page of its own.
+ * Settings > Playback > Equalizer (Immersive): includes Material 3 Expressive Per-Headphone
+ * Auto-EQ profiles, Adaptive Acoustic EQ, 10-band curve preview, spatial width, speed, and
+ * silence skipping — identical in Signed-In and Guest modes.
  */
 @Composable
 fun ImmersiveEqualizerScreen(navController: NavController) {
     val ctx = LocalContext.current
     val pref = EqualizerPref
     var presets by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        DeviceAudioProfiles.refreshActiveOutput(ctx, applyIfAuto = false)
+    }
+
     if (presets) {
         BackHandler { presets = false }
         ImmersivePage(title = stringResource(R.string.equalizer_preset), onBack = { presets = false }) {
@@ -55,7 +99,53 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
         }
         return
     }
+
+    val activeOutput = DeviceAudioProfiles.activeOutput
+    val savedProfiles = DeviceAudioProfiles.profiles.values.toList()
+    val hasProfileForActive = DeviceAudioProfiles.profiles.containsKey(activeOutput.key)
+
     ImmersivePage(title = stringResource(R.string.equalizer_title), onBack = { navController.popBackStack() }) {
+        item(key = "autoeq:hero") {
+            DeviceAutoEqHeroCard(
+                output = activeOutput,
+                gains = pref.gains,
+                enabled = pref.enabled,
+                hasSavedProfile = hasProfileForActive,
+                savedProfiles = savedProfiles,
+                onSaveCurrent = {
+                    val saved = DeviceAudioProfiles.saveCurrentForActiveDevice(ctx)
+                    Toast.makeText(
+                        ctx,
+                        ctx.getString(R.string.autoeq_saved_toast, saved.displayName),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                onApplyProfile = { profile ->
+                    EqualizerPref.applyDeviceProfile(ctx, profile)
+                },
+                onDeleteProfile = { key ->
+                    DeviceAudioProfiles.deleteProfile(key)
+                },
+            )
+        }
+        immersiveGroup("autoeq-settings", headerRes = R.string.autoeq_section_header) {
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.autoeq_auto_switch_title),
+                    checked = DeviceAudioProfiles.autoSwitch,
+                    onChecked = { DeviceAudioProfiles.setAutoSwitch(ctx, it) },
+                    detail = stringResource(R.string.autoeq_auto_switch_detail),
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.autoeq_adaptive_title),
+                    checked = DeviceAudioProfiles.adaptiveEq,
+                    onChecked = { DeviceAudioProfiles.setAdaptiveEq(ctx, it) },
+                    detail = stringResource(R.string.autoeq_adaptive_detail),
+                )
+            }
+        }
         immersiveBlock("scope") {
             Text(stringResource(R.string.equalizer_scope), style = Immersive.Caption, textAlign = TextAlign.Start)
         }
@@ -117,6 +207,218 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
                     onChecked = { pref.setSkipSilence(ctx, it) }, detail = stringResource(R.string.equalizer_skip_silence_detail))
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun DeviceAutoEqHeroCard(
+    output: ConnectedAudioOutput,
+    gains: FloatArray,
+    enabled: Boolean,
+    hasSavedProfile: Boolean,
+    savedProfiles: List<DeviceEqProfile>,
+    onSaveCurrent: () -> Unit,
+    onApplyProfile: (DeviceEqProfile) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val saveInteraction = remember { MutableInteractionSource() }
+    val icon = when (output.kind) {
+        AudioOutputKind.BLUETOOTH -> Icons.Rounded.BluetoothAudio
+        AudioOutputKind.USB -> Icons.Rounded.Usb
+        AudioOutputKind.WIRED -> Icons.Rounded.Headphones
+        AudioOutputKind.SPEAKER -> Icons.Rounded.Speaker
+    }
+
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = scheme.primaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Immersive.Gutter, vertical = 10.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = scheme.onPrimaryContainer.copy(alpha = 0.14f),
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = scheme.onPrimaryContainer,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.autoeq_connected_eyebrow),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.onPrimaryContainer.copy(alpha = 0.78f),
+                    )
+                    Text(
+                        text = output.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = scheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (hasSavedProfile) {
+                    Surface(
+                        shape = CircleShape,
+                        color = scheme.onPrimaryContainer.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.autoeq_pinned_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = scheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            EqCurveCanvas(
+                gains = gains,
+                active = enabled,
+                lineColor = scheme.onPrimaryContainer,
+                fillColor = scheme.onPrimaryContainer.copy(alpha = 0.18f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp),
+            )
+
+            Button(
+                onClick = onSaveCurrent,
+                shape = CircleShape,
+                interactionSource = saveInteraction,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .expressivePress(saveInteraction),
+            ) {
+                Icon(Icons.Rounded.BookmarkAdded, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = stringResource(
+                        if (hasSavedProfile) R.string.autoeq_update_button else R.string.autoeq_save_button,
+                    ),
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            if (savedProfiles.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    savedProfiles.forEach { profile ->
+                        Surface(
+                            onClick = { onApplyProfile(profile) },
+                            shape = CircleShape,
+                            color = scheme.surfaceContainerLowest.copy(alpha = 0.85f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = profile.displayName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                IconButton(
+                                    onClick = { onDeleteProfile(profile.deviceKey) },
+                                    modifier = Modifier.size(24.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.autoeq_delete_profile_cd),
+                                        modifier = Modifier.size(14.dp),
+                                        tint = scheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EqCurveCanvas(
+    gains: FloatArray,
+    active: Boolean,
+    lineColor: androidx.compose.ui.graphics.Color,
+    fillColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val count = gains.size
+        if (count < 2) return@Canvas
+        val w = size.width
+        val h = size.height
+        val midY = h / 2f
+        val range = (EqBands.MAX_DB - EqBands.MIN_DB).coerceAtLeast(1f)
+
+        // Subtle 0 dB reference line.
+        drawLine(
+            color = lineColor.copy(alpha = 0.22f),
+            start = Offset(0f, midY),
+            end = Offset(w, midY),
+            strokeWidth = 1.5f,
+        )
+
+        val points = List(count) { i ->
+            val x = w * (i.toFloat() / (count - 1))
+            val norm = ((gains[i] - EqBands.MIN_DB) / range).coerceIn(0f, 1f)
+            val y = h - norm * h
+            Offset(x, y)
+        }
+        val path = Path().apply {
+            moveTo(points.first().x, points.first().y)
+            for (i in 0 until points.lastIndex) {
+                val p0 = points[i]
+                val p1 = points[i + 1]
+                val cx = (p0.x + p1.x) / 2f
+                cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+            }
+        }
+        val fill = Path().apply {
+            addPath(path)
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+        drawPath(
+            path = fill,
+            brush = Brush.verticalGradient(
+                listOf(fillColor.copy(alpha = if (active) 0.30f else 0.10f), fillColor.copy(alpha = 0f)),
+            ),
+        )
+        drawPath(
+            path = path,
+            color = lineColor.copy(alpha = if (active) 1f else 0.4f),
+            style = Stroke(width = 4.5f, cap = StrokeCap.Round),
+        )
     }
 }
 

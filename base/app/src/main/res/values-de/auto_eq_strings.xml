@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autoeq_connected_eyebrow">VERBUNDENE AUSGABE</string>
+    <string name="autoeq_pinned_badge">Profil gespeichert</string>
+    <string name="autoeq_save_button">Kurve für dieses Gerät speichern</string>
+    <string name="autoeq_update_button">Geräteprofil aktualisieren</string>
+    <string name="autoeq_saved_toast">EQ-Profil für %1$s gespeichert</string>
+    <string name="autoeq_delete_profile_cd">Gespeichertes Geräteprofil entfernen</string>
+    <string name="autoeq_section_header">Auto-EQ &amp; Adaptives Audio</string>
+    <string name="autoeq_auto_switch_title">Automatischer Wechsel pro Kopfhörer</string>
+    <string name="autoeq_auto_switch_detail">Lädt beim Verbinden automatisch die gespeicherte EQ- und Spatial-Kurve für jedes Bluetooth-, USB- oder Kabelgerät.</string>
+    <string name="autoeq_adaptive_title">Adaptiver Akustik-EQ</string>
+    <string name="autoeq_adaptive_detail">Balanciert Bässe und Höhen (±2,5 dB) lokal anhand der Titelakustik und Spracherkennung.</string>
+</resources>
