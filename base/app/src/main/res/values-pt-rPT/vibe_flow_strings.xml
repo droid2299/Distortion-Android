@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vibe_flow_title">Vibe Flow</string>
+    <string name="vibe_flow_subtitle">DJ harmónico e de energia no dispositivo</string>
+    <string name="vibe_flow_mode_arc">Curva de Energia</string>
+    <string name="vibe_flow_mode_match">Combinar Vibe</string>
+    <string name="vibe_flow_pick_seed">Escolhe uma música base</string>
+    <string name="vibe_flow_play_set">Reproduzir Flow</string>
+    <string name="vibe_flow_save_local">Guardar no dispositivo</string>
+    <string name="vibe_flow_saved_local">Vibe Flow guardado como lista local</string>
+    <string name="vibe_flow_save_failed">Não foi possível guardar o Vibe Flow</string>
+    <string name="vibe_flow_play_failed">Nenhuma fonte disponível para este conjunto</string>
+    <string name="vibe_flow_skip_aware">Aleatório inteligente por saltos</string>
+    <string name="vibe_flow_smoothness">%1$d%% fluidez harmónica</string>
+    <string name="vibe_flow_up_next">Sequência · %1$d músicas</string>
+    <string name="vibe_flow_empty">Ouve algumas músicas ou adiciona Ficheiros Locais para desbloquear o Vibe Flow.</string>
+</resources>
