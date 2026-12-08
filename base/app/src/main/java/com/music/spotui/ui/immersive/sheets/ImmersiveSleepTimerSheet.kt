@@ -163,6 +163,7 @@ internal fun ImmersiveSleepTimerContent(
                 text = stringResource(R.string.context_menu_sleep_timer),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.ExtraBold,
+                color = scheme.onSurface,
             )
         }
 
@@ -336,6 +337,7 @@ internal fun ImmersiveSleepTimerContent(
                         text = stringResource(R.string.sleep_shake_title),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
                     )
                     Text(
                         text = stringResource(R.string.sleep_shake_subtitle),
