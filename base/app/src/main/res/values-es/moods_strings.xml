@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Ambientes</string>
+    <string name="moods_subtitle">Etiquetado de ánimo en el dispositivo</string>
+    <string name="moods_summary_badge">%1$d canciones etiquetadas · %2$d perfiles acústicos</string>
+    <string name="moods_play_label">Reproducir %1$s</string>
+    <string name="moods_play_failed">No hay fuente disponible para este ambiente</string>
+    <string name="moods_empty">Escucha algunas canciones o analiza Archivos Locales para etiquetar ambientes.</string>
+    <string name="moods_filter_empty">Aún no hay canciones en %1$s.</string>
+</resources>

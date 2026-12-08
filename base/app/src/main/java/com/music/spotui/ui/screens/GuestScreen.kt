@@ -173,7 +173,11 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onSaved = { nav.navigate("guest-saved") },
                                 onWrapped = { nav.navigate(Routes.Wrapped.route) },
                                 onVibeFlow = { nav.navigate(Routes.VibeFlow.route) },
+                                onMoods = { nav.navigate(Routes.Moods.route) },
                             )
+                        }
+                        composable(Routes.Moods.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveMoodsScreen(nav, isGuest = true)
                         }
                         composable("guest-saved") {
                             GuestSavedScreen(onBack = { nav.popBackStack() }) { uri ->
@@ -227,6 +231,7 @@ internal fun GuestLibrary(
     onSaved: () -> Unit = {},
     onWrapped: () -> Unit = {},
     onVibeFlow: () -> Unit = {},
+    onMoods: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
@@ -275,6 +280,7 @@ internal fun GuestLibrary(
                 GuestLibraryCategory(Icons.Rounded.LibraryMusic, R.string.guest_saved_title, onSaved)
                 GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.wrapped_title, onWrapped)
                 GuestLibraryCategory(Icons.Rounded.Waves, R.string.vibe_flow_title, onVibeFlow)
+                GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.moods_title, onMoods)
                 GuestLibraryCategory(Icons.Rounded.MusicNote, R.string.local_files_title, onLocal)
                 GuestLibraryCategory(Icons.Rounded.Extension, R.string.extensions_title, onExtensions)
             }

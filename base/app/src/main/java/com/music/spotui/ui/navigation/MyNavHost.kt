@@ -117,6 +117,9 @@ fun MyNavHost(
         page(Routes.VibeFlow.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveVibeFlowScreen(navHostController, isGuest = false)
         }
+        page(Routes.Moods.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveMoodsScreen(navHostController, isGuest = false)
+        }
         page(Routes.OfflineFavorites.route) {
             com.music.spotui.ui.immersive.pages.OfflineFavoritesScreen(navHostController)
         }

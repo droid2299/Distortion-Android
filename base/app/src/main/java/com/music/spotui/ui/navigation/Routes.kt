@@ -37,6 +37,7 @@ sealed class Routes(
     object MixBuilder : Routes(0, "Build a Mix", "mix-builder")
     object DailyMix : Routes(0, "Daily Mix", "daily-mix")
     object VibeFlow : Routes(0, "Vibe Flow", "vibe-flow")
+    object Moods : Routes(0, "Moods", "moods")
     object OfflineFavorites : Routes(0, "Offline Favorites", "offline-favorites")
     object MonthlyRecap : Routes(0, "Monthly Recap", "monthly-recap")
     object Wrapped : Routes(0, "Wrapped", "wrapped")
