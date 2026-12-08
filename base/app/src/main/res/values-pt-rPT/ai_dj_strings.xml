@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_dj_title">AI DJ</string>
+    <string name="ai_dj_card_description">Descreve qualquer ambiente, ritmo ou momento — criado 100% no telemóvel</string>
+    <string name="ai_dj_composer_title">Descreve o teu ambiente</string>
+    <string name="ai_dj_prompt_hint">ex.: Viagem noturna à chuva 100 bpm</string>
+    <string name="ai_dj_build_button">Criar Sessão no Dispositivo</string>
+    <string name="ai_dj_set_eyebrow">SESSÃO IA NO DISPOSITIVO</string>
+    <string name="ai_dj_play_set">Reproduzir Sessão</string>
+    <string name="ai_dj_shuffle_set">Baralhar sessão</string>
+    <string name="ai_dj_remix_set">Remisturar sessão</string>
+    <string name="ai_dj_save_local_cd">Guardar como lista local</string>
+    <string name="ai_dj_tracks_header">Faixas sequenciadas (%1$d)</string>
+    <string name="ai_dj_empty">Ouve algumas músicas ou adiciona ficheiros locais primeiro — o AI DJ cria sessões diretamente a partir das tuas escutas neste telemóvel.</string>
+    <string name="ai_dj_play_failed">Não foi possível iniciar a reprodução desta sessão</string>
+    <string name="ai_dj_save_no_local">Não há faixas locais ou transferidas nesta sessão para guardar</string>
+    <string name="ai_dj_saved_local">\"%1$s\" guardada nas listas locais</string>
+    <string name="ai_dj_preset_late_night">Viagem noturna à chuva</string>
+    <string name="ai_dj_preset_workout">Treino de alto BPM</string>
+    <string name="ai_dj_preset_focus">Foco instrumental profundo</string>
+    <string name="ai_dj_preset_morning">Manhã de domingo acústica e calma</string>
+    <string name="ai_dj_preset_throwbacks">Clássicos animados</string>
+    <string name="ai_dj_preset_dark_bass">Eletrónica escura com graves</string>
+</resources>

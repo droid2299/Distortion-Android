@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_dj_title">AI DJ</string>
+    <string name="ai_dj_card_description">Descreva qualquer clima, ritmo ou momento — criado 100% no celular</string>
+    <string name="ai_dj_composer_title">Descreva a sua vibe</string>
+    <string name="ai_dj_prompt_hint">ex.: Estrada à noite na chuva 100 bpm</string>
+    <string name="ai_dj_build_button">Montar Set no Aparelho</string>
+    <string name="ai_dj_set_eyebrow">SET DE IA NO APARELHO</string>
+    <string name="ai_dj_play_set">Tocar Set</string>
+    <string name="ai_dj_shuffle_set">Embaralhar set</string>
+    <string name="ai_dj_remix_set">Remix do set</string>
+    <string name="ai_dj_save_local_cd">Salvar como playlist local</string>
+    <string name="ai_dj_tracks_header">Faixas sequenciadas (%1$d)</string>
+    <string name="ai_dj_empty">Ouça algumas músicas ou adicione arquivos locais primeiro — o AI DJ monta sets direto do que você ouve neste aparelho.</string>
+    <string name="ai_dj_play_failed">Não foi possível iniciar a reprodução deste set</string>
+    <string name="ai_dj_save_no_local">Não há faixas locais ou baixadas neste set para salvar</string>
+    <string name="ai_dj_saved_local">\"%1$s\" salva nas playlists locais</string>
+    <string name="ai_dj_preset_late_night">Estrada noturna na chuva</string>
+    <string name="ai_dj_preset_workout">Treino de alto BPM</string>
+    <string name="ai_dj_preset_focus">Foco instrumental profundo</string>
+    <string name="ai_dj_preset_morning">Manhã de domingo acústica e calma</string>
+    <string name="ai_dj_preset_throwbacks">Clássicos animados</string>
+    <string name="ai_dj_preset_dark_bass">Eletrônica escura com graves</string>
+</resources>

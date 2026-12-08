@@ -120,6 +120,9 @@ fun MyNavHost(
         page(Routes.Moods.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveMoodsScreen(navHostController, isGuest = false)
         }
+        page(Routes.AiDj.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveAiDjScreen(navHostController, isGuest = false)
+        }
         page(Routes.OfflineFavorites.route) {
             com.music.spotui.ui.immersive.pages.OfflineFavoritesScreen(navHostController)
         }

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_dj_title">AI DJ</string>
+    <string name="ai_dj_card_description">Describe any mood, tempo, or scene — built 100% on your phone</string>
+    <string name="ai_dj_composer_title">Describe your vibe</string>
+    <string name="ai_dj_prompt_hint">e.g. Late-night rainy drive 100 bpm</string>
+    <string name="ai_dj_build_button">Build Set On-Device</string>
+    <string name="ai_dj_set_eyebrow">ON-DEVICE AI SET</string>
+    <string name="ai_dj_play_set">Play Set</string>
+    <string name="ai_dj_shuffle_set">Shuffle set</string>
+    <string name="ai_dj_remix_set">Remix set</string>
+    <string name="ai_dj_save_local_cd">Save as local playlist</string>
+    <string name="ai_dj_tracks_header">Sequenced tracks (%1$d)</string>
+    <string name="ai_dj_empty">Play a few songs or add local music first — your on-device AI DJ builds sets straight from your listening on this phone.</string>
+    <string name="ai_dj_play_failed">Couldn\'t start playback for this set</string>
+    <string name="ai_dj_save_no_local">No local or downloaded tracks in this set to save</string>
+    <string name="ai_dj_saved_local">Saved \"%1$s\" to local playlists</string>
+    <string name="ai_dj_preset_late_night">Late-night rainy drive</string>
+    <string name="ai_dj_preset_workout">High-BPM workout</string>
+    <string name="ai_dj_preset_focus">Deep instrumental focus</string>
+    <string name="ai_dj_preset_morning">Sunday morning chill acoustic</string>
+    <string name="ai_dj_preset_throwbacks">Upbeat throwbacks</string>
+    <string name="ai_dj_preset_dark_bass">Dark electronic bass</string>
+</resources>
