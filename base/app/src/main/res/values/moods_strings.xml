@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Moods</string>
+    <string name="moods_subtitle">On-device audio mood tagging</string>
+    <string name="moods_summary_badge">%1$d tracks tagged locally · %2$d acoustic profiles</string>
+    <string name="moods_play_label">Play %1$s</string>
+    <string name="moods_play_failed">No playable source available for this mood</string>
+    <string name="moods_empty">Play a few songs or scan Local Files to tag moods on-device.</string>
+    <string name="moods_filter_empty">No tracks matched %1$s yet.</string>
+</resources>

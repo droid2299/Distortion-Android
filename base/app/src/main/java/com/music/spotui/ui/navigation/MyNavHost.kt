@@ -110,11 +110,27 @@ fun MyNavHost(
         page(Routes.MixBuilder.route) {
             com.music.spotui.ui.immersive.pages.MixBuilderScreen(navHostController)
         }
+        page("${Routes.DailyMix.route}/{id}") { entry ->
+            val id = entry.arguments?.getString("id").orEmpty()
+            com.music.spotui.ui.immersive.pages.ImmersiveDailyMixScreen(navHostController, id, isGuest = false)
+        }
+        page(Routes.VibeFlow.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveVibeFlowScreen(navHostController, isGuest = false)
+        }
+        page(Routes.Moods.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveMoodsScreen(navHostController, isGuest = false)
+        }
+        page(Routes.AiDj.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveAiDjScreen(navHostController, isGuest = false)
+        }
         page(Routes.OfflineFavorites.route) {
             com.music.spotui.ui.immersive.pages.OfflineFavoritesScreen(navHostController)
         }
         page(Routes.MonthlyRecap.route) {
             com.music.spotui.ui.immersive.pages.MonthlyRecapScreen(navHostController)
+        }
+        page(Routes.Wrapped.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveWrappedScreen(navHostController, isGuest = false)
         }
         page(Routes.Recap.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveRecapScreen(navHostController)
@@ -141,6 +157,9 @@ fun MyNavHost(
         // Settings: sound quality, downloads, data, display, language.
         page(Routes.Settings.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveSettingsScreen(navHostController)
+        }
+        page(Routes.ListeningBackup.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveBackupScreen(navHostController, isGuest = false)
         }
 
         // Extensions: the Store and Installed tabs; one installed extension's page; a repository's extension before install.

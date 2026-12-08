@@ -49,9 +49,11 @@ object ListenHistory {
     private var guestFile: File? = null
     private val lock = Any()
 
-    fun init(context: Context) {
+    fun init(context: Context) = synchronized(lock) {
         file = File(context.filesDir, "listen_history.jsonl")
         guestFile = File(context.filesDir, "guest_listen_history.jsonl")
+        loaded = null
+        loadedGuest = null
     }
 
     internal fun serialize(listen: Listen): String = JSONObject()
@@ -77,11 +79,15 @@ object ListenHistory {
         val line = serialize(listen)
         synchronized(lock) {
             f.appendText(line + "\n")
-            if (!guest) loaded?.let { loaded = it + listen }
-            val needsCompact = f.length() > MAX_BYTES || (!guest && (loaded?.size ?: 0) > MAX_ENTRIES)
+            if (guest) loadedGuest?.let { loadedGuest = it + listen }
+            else loaded?.let { loaded = it + listen }
+            val currentSize = if (guest) loadedGuest?.size ?: 0 else loaded?.size ?: 0
+            val needsCompact = f.length() > MAX_BYTES || currentSize > MAX_ENTRIES
             if (needsCompact) {
                 val kept = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
-                if (!guest && kept != null) loaded = kept
+                if (kept != null) {
+                    if (guest) loadedGuest = kept else loaded = kept
+                }
             }
         }
     }
@@ -121,6 +127,7 @@ object ListenHistory {
 
     /** The history as last read, kept while the file only grows by [record]: not read again for every screen. */
     private var loaded: List<Listen>? = null
+    private var loadedGuest: List<Listen>? = null
 
     fun all(): List<Listen> = synchronized(lock) {
         loaded?.let { return it }
@@ -133,13 +140,40 @@ object ListenHistory {
 
     /** Guest analytics are separate from account history and are never claimed by Spotify. */
     fun allGuest(): List<Listen> = synchronized(lock) {
+        loadedGuest?.let { return it }
         val f = guestFile?.takeIf { it.exists() } ?: return emptyList()
-        compactFileLocked(f, MAX_ENTRIES, MAX_BYTES) ?: read(f)
+        val compacted = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
+        val list = compacted ?: read(f)
+        loadedGuest = list
+        list
     }
 
     private fun read(f: File): List<Listen> = f.readLines().mapNotNull(::parseLine)
 
     fun clear() = synchronized(lock) { loaded = null; file?.delete(); owner()?.delete() }
+
+    /**
+     * Imports [incoming] listens into either the account history (`guest = false`) or guest
+     * history (`guest = true`). When [replace] is false, merges and deduplicates by `(atMs, key)`
+     * while preserving chronological order and bounding file size to [MAX_ENTRIES]/[MAX_BYTES].
+     * Returns the number of entries in the resulting store.
+     */
+    fun importListens(incoming: List<Listen>, guest: Boolean, replace: Boolean): Int = synchronized(lock) {
+        val target = (if (guest) guestFile else file) ?: return@synchronized 0
+        val valid = incoming.filter { it.playedMs >= MIN_PLAYED_MS && it.title.isNotBlank() }
+        val base = if (replace) emptyList() else {
+            if (target.isFile) read(target) else emptyList()
+        }
+        val combined = (base + valid)
+            .distinctBy { "${it.atMs}|${it.key}" }
+            .sortedBy { it.atMs }
+            .takeLast(MAX_ENTRIES)
+        val payload = if (combined.isEmpty()) "" else combined.joinToString("\n", postfix = "\n", transform = ::serialize)
+        writeTextSafely(target, payload, sync = false)
+        val kept = compactFileLocked(target, MAX_ENTRIES, MAX_BYTES) ?: combined
+        if (guest) loadedGuest = kept else loaded = kept
+        kept.size
+    }
 
     /*
      * The history belongs to the account it was heard on, as the downloads do (OfflineAccounts): on an

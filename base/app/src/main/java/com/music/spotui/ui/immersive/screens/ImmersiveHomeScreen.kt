@@ -191,6 +191,7 @@ private fun ImmersiveHomeFeed(navController: NavController, pageWidth: Dp) {
             .take(3)
     }
     val recent = rememberHomeRecents()
+    val dailyMixes = com.music.spotui.data.ai.rememberDailyMixes(isGuest = false)
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     LazyColumn(
         state = listState,
@@ -231,6 +232,14 @@ private fun ImmersiveHomeFeed(navController: NavController, pageWidth: Dp) {
                 if (recent.isNotEmpty()) {
                     item(key = "home:recents", contentType = "home:recents") {
                         HomeRecentlyPlayed(navController, recent)
+                    }
+                }
+                if (dailyMixes != null && dailyMixes.allMixes.isNotEmpty()) {
+                    item(key = "home:daily-mixes", contentType = "home:daily-mixes") {
+                        com.music.spotui.ui.immersive.pages.DailyMixHomeSection(
+                            snapshot = dailyMixes,
+                            onOpenMix = { id -> navController.navigate(com.music.spotui.ui.navigation.dailyMixRoute(id)) },
+                        )
                     }
                 }
                 carousels.forEachIndexed { index, section ->

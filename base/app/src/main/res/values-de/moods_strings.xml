@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Stimmungen</string>
+    <string name="moods_subtitle">Lokale Audio-Stimmungserkennung</string>
+    <string name="moods_summary_badge">%1$d Songs lokal getaggt · %2$d Akustikprofile</string>
+    <string name="moods_play_label">%1$s abspielen</string>
+    <string name="moods_play_failed">Keine spielbare Quelle für diese Stimmung</string>
+    <string name="moods_empty">Höre ein paar Songs oder scanne Lokale Dateien für Stimmungs-Tags.</string>
+    <string name="moods_filter_empty">Noch keine Songs für %1$s gefunden.</string>
+</resources>

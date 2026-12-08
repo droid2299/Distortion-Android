@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Ambiances</string>
+    <string name="moods_subtitle">Classification d\'ambiance sur l\'appareil</string>
+    <string name="moods_summary_badge">%1$d titres classés · %2$d profils acoustiques</string>
+    <string name="moods_play_label">Lire %1$s</string>
+    <string name="moods_play_failed">Aucune source disponible pour cette ambiance</string>
+    <string name="moods_empty">Écoutez quelques titres ou analysez vos Fichiers Locaux pour classer par ambiance.</string>
+    <string name="moods_filter_empty">Aucun titre trouvé pour %1$s.</string>
+</resources>

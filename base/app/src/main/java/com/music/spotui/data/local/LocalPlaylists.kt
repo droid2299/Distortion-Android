@@ -175,6 +175,54 @@ object LocalPlaylists {
         val adds = o.optJSONObject("additions") ?: JSONObject()
         adds.keys().forEach { id -> items(adds.optJSONArray(id)).takeIf { it.isNotEmpty() }?.let { additions[id] = it } }
     }
+
+    /** Serializes current local playlists snapshot after ensuring disk state is loaded. */
+    fun exportJson(): String = synchronized(lock) {
+        ensureLoaded()
+        write()
+    }
+
+    /**
+     * Merges or replaces local playlists from a backup JSON snapshot.
+     * Returns the count of playlists present after import.
+     */
+    fun importJson(text: String, replace: Boolean): Int {
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: return playlists.size
+        if (o.optInt("version") != VERSION) return playlists.size
+        val lists = o.optJSONArray("playlists") ?: JSONArray()
+        val parsedLists = (0 until lists.length()).mapNotNull { i ->
+            runCatching {
+                val p = lists.getJSONObject(i)
+                LocalPlaylist(p.getString("id"), p.optString("name"), items(p.optJSONArray("items")), p.optLong("created"))
+            }.getOrNull()
+        }
+        val adds = o.optJSONObject("additions") ?: JSONObject()
+        val parsedAdds = LinkedHashMap<String, List<LocalItem>>()
+        adds.keys().forEach { id ->
+            items(adds.optJSONArray(id)).takeIf { it.isNotEmpty() }?.let { parsedAdds[id] = it }
+        }
+        var count = 0
+        update {
+            if (replace) {
+                playlists.clear()
+                additions.clear()
+            }
+            for (p in parsedLists) {
+                val existing = playlists[p.id]
+                playlists[p.id] = if (existing == null || replace) {
+                    p
+                } else {
+                    existing.copy(items = distinctPlaylistItems(existing.items + p.items))
+                }
+            }
+            for ((id, extra) in parsedAdds) {
+                val existing = additions[id].orEmpty()
+                additions[id] = if (replace) extra else distinctPlaylistItems(existing + extra)
+            }
+            count = playlists.size
+        }
+        return count
+    }
 }
 
 internal fun movePlaylistItem(items: List<LocalItem>, key: String, delta: Int): List<LocalItem> {

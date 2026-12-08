@@ -2733,6 +2733,9 @@ object SongPlayer {
             castVolume = { com.music.spotui.cast.CastPlayback.volume.floatValue },
             setCastVolume = { v -> com.music.spotui.cast.CastPlayback.setVolume(v) },
             setLocalGain = { gain -> LocalPlayer.setGain(gain) },
+            onActiveChanged = { active ->
+                com.music.spotui.data.ai.SleepShakeWatcher.onTimerStateChanged(Graph.app, active)
+            },
         )
     }
 
@@ -2740,6 +2743,9 @@ object SongPlayer {
 
     /** [minutes] null = off, 0 = at the end of the current track. */
     fun setSleepTimer(minutes: Int?) = sleepTimer.set(minutes)
+
+    /** Extends an active timed sleep countdown by [extraMinutes]. */
+    fun extendSleepTimer(extraMinutes: Int = 10): Boolean = sleepTimer.extend(extraMinutes)
 
     // ── Queue (the API pushes every change) ──
 

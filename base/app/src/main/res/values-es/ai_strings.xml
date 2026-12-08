@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_mixes_section_title">Hecho en este dispositivo</string>
+    <string name="ai_daylist_badge">Daylist · IA en el dispositivo</string>
+    <string name="ai_daily_mix_badge">Mix Diario · IA en el dispositivo</string>
+    <string name="ai_mix_why_button">Por qué esta mezcla</string>
+    <string name="ai_mix_why_title">Creada en privado en tu teléfono</string>
+    <string name="ai_mix_save_local">Guardar en el dispositivo</string>
+    <string name="ai_mix_save_spotify">Guardar en Spotify</string>
+    <string name="ai_mix_saved_local">Guardada como lista local</string>
+    <string name="ai_mix_save_failed">No se pudo guardar esta mezcla</string>
+    <string name="ai_mix_play_failed">No hay fuente reproducible para esta pista</string>
+    <string name="ai_mix_not_found">Esta mezcla se actualizó — ábrela desde Inicio</string>
+    <string name="ai_mix_track_count">%1$d canciones</string>
+</resources>

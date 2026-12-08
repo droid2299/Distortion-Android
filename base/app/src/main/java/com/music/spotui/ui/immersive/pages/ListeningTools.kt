@@ -23,8 +23,28 @@ internal fun ListeningTools(nav: NavController) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
+            FilledTonalButton(onClick = { nav.navigate(Routes.Wrapped.route) }) {
+                Text(stringResource(R.string.wrapped_short_title))
+            }
+        }
+        item {
+            FilledTonalButton(onClick = { nav.navigate(Routes.VibeFlow.route) }) {
+                Text(stringResource(R.string.vibe_flow_title))
+            }
+        }
+        item {
+            FilledTonalButton(onClick = { nav.navigate(Routes.Moods.route) }) {
+                Text(stringResource(R.string.moods_title))
+            }
+        }
+        item {
             FilledTonalButton(onClick = { nav.navigate(Routes.MixBuilder.route) }) {
                 Text(stringResource(R.string.app_mix_title))
+            }
+        }
+        item {
+            FilledTonalButton(onClick = { nav.navigate(Routes.AiDj.route) }) {
+                Text(stringResource(R.string.ai_dj_title))
             }
         }
         item {

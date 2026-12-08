@@ -29,9 +29,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
@@ -138,7 +141,24 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onRadio = { nav.openGuestTab(Routes.LiveRadio.route) },
                                 onBrowse = { nav.openGuestTab(Routes.Search.route) },
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
+                                onDailyMix = { nav.navigate(com.music.spotui.ui.navigation.dailyMixRoute(it)) },
+                                onWrapped = { nav.navigate(Routes.Wrapped.route) },
+                                onVibeFlow = { nav.navigate(Routes.VibeFlow.route) },
+                                onAiDj = { nav.navigate(Routes.AiDj.route) },
                             )
+                        }
+                        composable("${Routes.DailyMix.route}/{id}") { entry ->
+                            val id = entry.arguments?.getString("id").orEmpty()
+                            com.music.spotui.ui.immersive.pages.ImmersiveDailyMixScreen(nav, id, isGuest = true)
+                        }
+                        composable(Routes.Wrapped.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveWrappedScreen(nav, isGuest = true)
+                        }
+                        composable(Routes.VibeFlow.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveVibeFlowScreen(nav, isGuest = true)
+                        }
+                        composable(Routes.AiDj.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveAiDjScreen(nav, isGuest = true)
                         }
                         composable(Routes.LocalFiles.route) { ImmersiveLocalFilesScreen(nav, allowPlaylistEdits = true) }
                         composable(Routes.LiveRadio.route) { com.music.spotui.radio.ui.ImmersiveLiveRadioScreen(nav) }
@@ -156,7 +176,18 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onExtensions = { nav.navigate(Routes.Extensions.route) },
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
                                 onSaved = { nav.navigate("guest-saved") },
+                                onWrapped = { nav.navigate(Routes.Wrapped.route) },
+                                onVibeFlow = { nav.navigate(Routes.VibeFlow.route) },
+                                onMoods = { nav.navigate(Routes.Moods.route) },
+                                onAiDj = { nav.navigate(Routes.AiDj.route) },
+                                onBackup = { nav.navigate(Routes.ListeningBackup.route) },
                             )
+                        }
+                        composable(Routes.Moods.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveMoodsScreen(nav, isGuest = true)
+                        }
+                        composable(Routes.ListeningBackup.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveBackupScreen(nav, isGuest = true)
                         }
                         composable("guest-saved") {
                             GuestSavedScreen(onBack = { nav.popBackStack() }) { uri ->
@@ -208,6 +239,11 @@ internal fun GuestLibrary(
     onExtensions: () -> Unit,
     onPlaylist: (String) -> Unit,
     onSaved: () -> Unit = {},
+    onWrapped: () -> Unit = {},
+    onVibeFlow: () -> Unit = {},
+    onMoods: () -> Unit = {},
+    onAiDj: () -> Unit = {},
+    onBackup: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
@@ -254,8 +290,13 @@ internal fun GuestLibrary(
                     scope.launch { listState.animateScrollToItem(1) }
                 }
                 GuestLibraryCategory(Icons.Rounded.LibraryMusic, R.string.guest_saved_title, onSaved)
+                GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.wrapped_title, onWrapped)
+                GuestLibraryCategory(Icons.Rounded.Waves, R.string.vibe_flow_title, onVibeFlow)
+                GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.moods_title, onMoods)
+                GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.ai_dj_title, onAiDj)
                 GuestLibraryCategory(Icons.Rounded.MusicNote, R.string.local_files_title, onLocal)
                 GuestLibraryCategory(Icons.Rounded.Extension, R.string.extensions_title, onExtensions)
+                GuestLibraryCategory(Icons.Rounded.Lock, R.string.backup_title, onBackup)
             }
             item(key = "library:recent-header") { SectionHeader(stringResource(R.string.library_sort_recently_added)) }
             if (playlists.isEmpty()) {
@@ -407,8 +448,13 @@ internal fun GuestHome(
     onRadio: () -> Unit,
     onBrowse: () -> Unit = {},
     onPlaylist: (String) -> Unit = {},
+    onDailyMix: (String) -> Unit = {},
+    onWrapped: () -> Unit = {},
+    onVibeFlow: () -> Unit = {},
+    onAiDj: () -> Unit = {},
 ) {
     val recent by GuestListening.recent.collectAsState()
+    val dailyMixes = com.music.spotui.data.ai.rememberDailyMixes(isGuest = true)
     val mixTitle = stringResource(R.string.home_your_mix)
     val playlists = com.music.spotui.data.local.LocalPlaylists.list()
     val listState = rememberLazyListState()
@@ -435,6 +481,17 @@ internal fun GuestHome(
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                androidx.compose.material3.FilledTonalButton(onClick = onWrapped) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.wrapped_short_title))
+                }
+                androidx.compose.material3.FilledTonalButton(onClick = onVibeFlow) {
+                    Icon(Icons.Rounded.Waves, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.vibe_flow_title))
+                }
+                Spacer(Modifier.weight(1f))
                 FilledTonalIconButton(onClick = onBrowse) {
                     Icon(Icons.Rounded.Search, stringResource(R.string.navigationbar_musicappitems_search_title))
                 }
@@ -580,6 +637,14 @@ internal fun GuestHome(
                 }
             }
         }
+        if (dailyMixes != null && dailyMixes.allMixes.isNotEmpty()) {
+            item(key = "guest-home:daily-mixes") {
+                com.music.spotui.ui.immersive.pages.DailyMixHomeSection(
+                    snapshot = dailyMixes,
+                    onOpenMix = onDailyMix,
+                )
+            }
+        }
         if (playlists.isNotEmpty()) {
             item(key = "guest-home:playlists") {
                 ImmersiveShelf(title = stringResource(R.string.guest_your_playlists)) {
@@ -596,6 +661,9 @@ internal fun GuestHome(
         }
         item(key = "guest-home:quick-header") {
             SectionHeader(stringResource(R.string.browse_all))
+        }
+        item(key = "guest-home:ai-dj") {
+            GuestCard(Icons.Rounded.AutoAwesome, R.string.ai_dj_title, R.string.ai_dj_card_description, onAiDj)
         }
         item(key = "guest-home:local") {
             GuestCard(Icons.Rounded.MusicNote, R.string.local_files_title, R.string.guest_local_description, onLocal)
