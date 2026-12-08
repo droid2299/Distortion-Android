@@ -34,6 +34,7 @@ internal class SleepTimerController(
     private val setCastVolume: (Float) -> Unit,
     private val setLocalGain: (Float) -> Unit,
     private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
+    private val onActiveChanged: (Boolean) -> Unit = {},
 ) {
     private val _endsAt = mutableStateOf<Long?>(null) // elapsedRealtime, or END_OF_TRACK (-1L)
     val endsAt: State<Long?> get() = _endsAt
@@ -43,6 +44,7 @@ internal class SleepTimerController(
 
     private val expireRunnable = Runnable {
         _endsAt.value = null
+        onActiveChanged(false)
         // The fade ends in the pause itself.
         if (fadeJob?.isActive != true) pauseSilently(true)
     }
@@ -64,6 +66,7 @@ internal class SleepTimerController(
             if (triggered) {
                 trackId = null
                 _endsAt.value = null
+                onActiveChanged(false)
                 pauseSilently(true)
                 return
             }
@@ -75,25 +78,47 @@ internal class SleepTimerController(
     fun set(minutes: Int?) {
         cancelPending()
         when {
-            minutes == null -> _endsAt.value = null
+            minutes == null -> {
+                _endsAt.value = null
+                onActiveChanged(false)
+            }
             minutes == 0 -> {
                 trackId = currentTrackKey()
                 _endsAt.value = END_OF_TRACK
+                onActiveChanged(false)
                 main.post(endOfTrackWatch)
             }
             else -> {
                 val durationMs = minutes * 60_000L
-                _endsAt.value = elapsedRealtime() + durationMs
-                main.postDelayed(expireRunnable, durationMs)
-                main.postDelayed(fadeRunnable, (durationMs - fadeDurationMs).coerceAtLeast(0L))
+                scheduleCountdown(durationMs)
             }
         }
+    }
+
+    /** Extends an active timed countdown by [extraMinutes], cancelling any in-progress fade. */
+    fun extend(extraMinutes: Int): Boolean {
+        if (extraMinutes <= 0) return false
+        val currentEnd = _endsAt.value ?: return false
+        if (currentEnd == END_OF_TRACK) return false
+        val remaining = (currentEnd - elapsedRealtime()).coerceAtLeast(0L)
+        cancelPending()
+        scheduleCountdown(remaining + extraMinutes * 60_000L)
+        return true
+    }
+
+    private fun scheduleCountdown(durationMs: Long) {
+        val safeMs = durationMs.coerceAtLeast(1_000L)
+        _endsAt.value = elapsedRealtime() + safeMs
+        main.postDelayed(expireRunnable, safeMs)
+        main.postDelayed(fadeRunnable, (safeMs - fadeDurationMs).coerceAtLeast(0L))
+        onActiveChanged(true)
     }
 
     /** Clears all timers, fades, and UI state (e.g. on session reset). */
     fun clear() {
         cancelPending()
         _endsAt.value = null
+        onActiveChanged(false)
     }
 
     private fun cancelPending() {
@@ -117,6 +142,7 @@ internal class SleepTimerController(
                 .onFailure { if (it is CancellationException) throw it }
             if (isPlaying()) {
                 _endsAt.value = null
+                onActiveChanged(false)
                 pauseSilently(false)
             }
         }
@@ -136,6 +162,7 @@ internal class SleepTimerController(
                 delay(if (cast) 1_000L else 250L)
             }
             _endsAt.value = null
+            onActiveChanged(false)
             pauseSilently(true)
             delay(300L) // the tail of the buffer is not heard at the old level
         } finally {

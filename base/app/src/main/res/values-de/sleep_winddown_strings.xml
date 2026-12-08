@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sleep_extend_5m">+5m</string>
+    <string name="sleep_extend_10m">+10m</string>
+    <string name="sleep_winddown_title">Akustisches Ausklingen</string>
+    <string name="sleep_winddown_subtitle">Reiht immer ruhigere, langsamere Titel aus deiner Bibliothek aneinander und blendet sanft aus.</string>
+    <string name="sleep_winddown_cta">%1$d Min. Ausklingen starten</string>
+    <string name="sleep_winddown_mix_title">Schlaf-Ausklingen</string>
+    <string name="sleep_winddown_empty">Höre zuerst ein paar Titel oder füge lokale Musik hinzu, damit ruhige Titel gewählt werden können.</string>
+    <string name="sleep_shake_title">Schütteln zum Verlängern (+10 Min.)</string>
+    <string name="sleep_shake_subtitle">Schüttle dein Gerät leicht während der Timer läuft, um ohne Entsperren 10 Minuten hinzuzufügen.</string>
+</resources>

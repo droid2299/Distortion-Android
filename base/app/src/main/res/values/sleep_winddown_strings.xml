@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sleep_extend_5m">+5m</string>
+    <string name="sleep_extend_10m">+10m</string>
+    <string name="sleep_winddown_title">Acoustic Wind-Down</string>
+    <string name="sleep_winddown_subtitle">Queues progressively calmer, slower tracks from your library and gently fades out.</string>
+    <string name="sleep_winddown_cta">Start %1$d-min Wind-Down</string>
+    <string name="sleep_winddown_mix_title">Sleep Wind-Down</string>
+    <string name="sleep_winddown_empty">Play a few songs or add local files first so Wind-Down can pick calm tracks.</string>
+    <string name="sleep_shake_title">Shake to extend (+10 min)</string>
+    <string name="sleep_shake_subtitle">Gently shake your phone while the timer is running to add 10 minutes without unlocking.</string>
+</resources>
