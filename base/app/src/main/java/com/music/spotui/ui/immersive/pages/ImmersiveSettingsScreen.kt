@@ -1028,6 +1028,20 @@ private fun AppPage(navController: NavController, back: () -> Unit) {
                 )
             }
         }
+        immersiveGroup("privacy") {
+            row {
+                ImmersiveGroupRow(
+                    stringResource(R.string.anon_counter_title),
+                    detail = stringResource(R.string.anon_counter_settings_detail),
+                    value = stringResource(
+                        if (com.music.spotui.data.api.AnonymousActiveCounter.enabled) R.string.anon_counter_on_short
+                        else R.string.anon_counter_off_short,
+                    ),
+                    chevron = true,
+                    onClick = { navController.navigate(Routes.AnonymousCounter.route) },
+                )
+            }
+        }
         immersiveGroup("repair") {
             // The hidden Web Player stuck or crashed: rebuild it without leaving the app.
             row {

@@ -49,6 +49,7 @@ sealed class Routes(
     object Friends : Routes(icon = R.drawable.ic_friends_big, label = "Amis", route = "friends", labelRes = R.string.friends_tab)
     object Settings : Routes(0, "Settings", "settings")
     object ListeningBackup : Routes(0, "Encrypted Backup", "listening-backup")
+    object AnonymousCounter : Routes(0, "Anonymous User Count", "anonymous-counter")
     object Extensions : Routes(0, "Extensions", "extensions")
     object Extension : Routes(0, "Extension", "extension")
     /** A repository's extension, before it is installed (by id). */

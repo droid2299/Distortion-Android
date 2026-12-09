@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anon_counter_title">Contagem anónima de utilizadores</string>
+    <string name="anon_counter_settings_detail">Contagem diária e mensal sem IDs nem rastreio</string>
+    <string name="anon_counter_on_short">Ativo</string>
+    <string name="anon_counter_off_short">Desligado</string>
+    <string name="anon_counter_eyebrow">CONTADOR ANÓNIMO SEM ID</string>
+    <string name="anon_counter_state_on">A contar anonimamente</string>
+    <string name="anon_counter_state_off">Desativado</string>
+    <string name="anon_counter_hero_body">Ajuda o Distortion a saber quantas pessoas usam a aplicação por dia e por mês. A deduplicação ocorre localmente no seu telemóvel apenas com datas do calendário—sem IDs nem perfis, e pode desligar a qualquer momento.</string>
+    <string name="anon_counter_payload_header">CONTEÚDO EXATO ENVIADO</string>
+    <string name="anon_counter_payload_title">No máximo 1 pedido minúsculo por dia UTC (~28 bytes)</string>
+    <string name="anon_counter_payload_legend">d = primeira abertura hoje · m = primeira abertura este mês · v = versão aproximada (maior.menor)</string>
+    <string name="anon_counter_never_header">O QUE NUNCA É ENVIADO OU GUARDADO</string>
+    <string name="anon_counter_never_ids">Sem ID do dispositivo, ID de publicidade, UUID aleatório ou dados de conta</string>
+    <string name="anon_counter_never_ip">Sem endereços IP, cabeçalhos ou localização guardados no servidor</string>
+    <string name="anon_counter_never_music">Sem músicas, playlists, pesquisas ou histórico de reprodução</string>
+    <string name="anon_counter_never_sdks">Sem SDKs de análise de terceiros, cookies ou rastreadores</string>
+    <string name="anon_counter_status_header">ESTADO LOCAL DE DEDUPLICAÇÃO</string>
+    <string name="anon_counter_last_daily">Última contagem diária (UTC)</string>
+    <string name="anon_counter_last_monthly">Última contagem mensal (UTC)</string>
+    <string name="anon_counter_not_yet">Ainda não</string>
+    <string name="anon_counter_endpoint_active">O ponto de contagem open-source está configurado nesta compilação. As datas ficam apenas no seu telemóvel.</string>
+    <string name="anon_counter_endpoint_unconfigured">Esta compilação local não tem ponto de contagem configurado, pelo que nenhum pedido de rede é enviado.</string>
+    <string name="anon_counter_notice_title">Contagem anónima de utilizadores</string>
+    <string name="anon_counter_notice_body">Para saber aproximadamente quantas pessoas usam o Distortion, a aplicação envia um incremento diário/mensal anónimo sem IDs, sem registo de IP e sem dados de música. Pode manter ativo ou desligar já:</string>
+    <string name="anon_counter_notice_keep">Manter ativo</string>
+    <string name="anon_counter_notice_turn_off">Desligar</string>
+</resources>
