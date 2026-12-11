@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hygiene_title">Limpeza da biblioteca</string>
+    <string name="hygiene_settings_detail">Encontre faixas duplicadas, ligações quebradas e transferências antigas localmente</string>
+    <string name="hygiene_eyebrow">AUDITORIA LOCAL</string>
+    <string name="hygiene_scanning">A analisar biblioteca local…</string>
+    <string name="hygiene_hero_clean">A sua biblioteca está impecável</string>
+    <string name="hygiene_hero_issues">%1$d melhorias de limpeza encontradas</string>
+    <string name="hygiene_hero_summary">Pontuação %1$d/100 · %2$s recuperáveis</string>
+    <string name="hygiene_rescan_button">Analisar novamente</string>
+    <string name="hygiene_cat_clean">Tudo limpo — nada a remover aqui</string>
+    <string name="hygiene_cat_duplicates">Faixas duplicadas em listas</string>
+    <string name="hygiene_cat_duplicates_count">%1$d duplicados exatos ou remasterizados em listas locais</string>
+    <string name="hygiene_action_remove_duplicates">Remover duplicados</string>
+    <string name="hygiene_cat_missing">Entradas locais em falta</string>
+    <string name="hygiene_cat_missing_count">%1$d entradas que apontam para ficheiros movidos ou eliminados</string>
+    <string name="hygiene_action_prune_missing">Limpar ligações quebradas</string>
+    <string name="hygiene_cat_stale">Transferências offline antigas</string>
+    <string name="hygiene_cat_stale_count">%1$d transferências sem reprodução há 60+ dias (%2$s)</string>
+    <string name="hygiene_action_free_storage">Libertar %1$s</string>
+    <string name="hygiene_cat_local_dupes">Ficheiros duplicados no dispositivo</string>
+    <string name="hygiene_cat_local_dupes_count">%1$d grupos de áudio duplicados detetados no armazenamento</string>
+    <string name="hygiene_local_readonly_note">Apenas informativo: o Distortion nunca elimina ficheiros do armazenamento automaticamente.</string>
+    <string name="hygiene_on_device_footer">Executa 100% no telemóvel sem alterar listas na nuvem.</string>
+    <string name="hygiene_cleaned_toast">%1$d itens limpos</string>
+</resources>
