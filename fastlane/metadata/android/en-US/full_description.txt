@@ -1,0 +1,10 @@
+Distortion is a free, open-source (GPL-3.0) Material 3 Expressive music player for Android 10+. Start immediately without an account for local audio, live radio, and public catalogue browsing, or connect your Spotify account for full library playback and mixes — with identical UI polish in both modes.
+
+Key Highlights:
+- 100% On-Device AI (No API Keys or Subscriptions): Daily Mixes & Time-of-Day Daylist, Distortion Wrapped (animated story + shareable PNG card), Smart Vibe Flow, On-Device Audio Mood Tagging, and Prompt AI DJ with Android AICore / Gemini Nano support on compatible devices.
+- Per-Headphone Auto-EQ & Adaptive Acoustics: Automatically remembers and applies custom EQ curves and spatial width whenever you switch between Bluetooth earbuds, wired headphones, car audio, or phone speakers.
+- Smart Sleep Timer & Acoustic Wind-Down: Gradually softens tempo/volume and applies a low-pass acoustic fade as you drift off, with Shake-to-Extend support.
+- Zero-Cloud Encrypted Backup: Export and restore your listening history and settings into an offline AES-256-GCM encrypted file protected with your own passphrase.
+- Material 3 Expressive UI: Follows Android dynamic colors in Dark and Light modes, featuring a wavy seek bar, synchronized lyrics, AutoMix beat-matched transitions, and Android Auto / Android TV support.
+- Auditable Privacy: Zero third-party analytics SDKs, zero user IDs, and zero IP storage. An optional, opt-out zero-ID active-user counter deduplicates strictly on-device with calendar dates only and lets you inspect the exact ~28-byte payload in Settings.
+- Extensible: Supports compatible extensions for additional audio, download, and lyrics sources.

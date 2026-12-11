@@ -41,7 +41,7 @@ android {
     // signed with the first key, as "Distortion Beta"; releases are "app.myspoti.stable",
     // signed with their own key, as "Myspoti".
     // Local builds (no version given) are on the beta side, like the phone test builds.
-    val version = (findProperty("appVersionName") as String?) ?: "1.2.0"
+    val version = (findProperty("appVersionName") as String?) ?: "1.3.0"
     // "-beta" as in UpdateChecker.isBeta, one predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta")
     defaultConfig {
@@ -52,7 +52,7 @@ android {
         minSdk = 29
         targetSdk = 36
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 200
+        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 210
         versionName = version
         // Existing extensions declare their minimum against the upstream host version.
         buildConfigField("String", "EXTENSION_HOST_VERSION", "\"2.4.1\"")

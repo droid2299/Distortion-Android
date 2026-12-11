@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.3.0
+
+- **100% On-Device AI Suite (Signed-In & Guest parity):** Added local Daily Mixes & Time-of-Day Daylist, **Distortion Wrapped** (7-slide animated story + 1080×1920 PNG share card), **Smart Vibe Flow** (energy-curve DJ, Match Vibe, skip-aware shuffle), **On-Device Audio Mood Tagging & Moods Browser**, and **On-Device AI DJ** with Android AICore / **Gemini Nano** integration on supported Pixel & Android devices.
+- **Per-Headphone Auto-EQ & Adaptive Acoustics:** Automatically detects connected Bluetooth, wired, USB, and speaker outputs and applies your saved per-device EQ curve and spatial width seamlessly.
+- **Smart Sleep Timer & Acoustic Wind-Down:** Gradually softens audio with a low-pass wind-down filter as the sleep timer nears zero, plus optional Shake-to-Extend.
+- **Zero-Cloud Encrypted Listening Backup:** Export and restore local listening history and preferences into an offline PBKDF2-SHA256 + AES-256-GCM encrypted backup file you control.
+- **Zero-ID Opt-Out Anonymous User Counter:** Transparent, open-source active-user counter (`docs/anon_counter_worker.js`) using strictly local UTC calendar deduplication—zero device IDs, zero IP logging, zero listening data, inspectable ~28-byte payload, and one-tap opt-out in Settings or Guest Library.
+- **Material 3 Expressive & Signed-In/Guest Parity:** Standardized immersive artist/detail screens across Signed-In and Guest modes and adopted Material 3 Expressive spring motion, morphing shapes, and tonal containers across new screens, with full localization across 6 languages (`en`, `pt-PT`, `pt-BR`, `es`, `fr`, `de`).
+
+Spotify playback still uses the existing Web Player. Catalogue availability depends on Spotify and requires an up-to-date Android System WebView. No DRM, licensing or playback-engine changes are included.
+
 ## 1.2.0
 
 - **Account-free listening & library:** Play public catalogue tracks through compatible audio extensions, manage extensions directly from Library, save device-only catalogue bookmarks, build a Guest Listening Mix, manage local playlists with safe ordering and duplicate cleanup, browse dated releases from recent guest artists, and search with private device-only search history and voice input.
