@@ -52,7 +52,7 @@ android {
         minSdk = 29
         targetSdk = 36
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 210
+        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1009
         versionName = version
         // Existing extensions declare their minimum against the upstream host version.
         buildConfigField("String", "EXTENSION_HOST_VERSION", "\"2.4.1\"")
