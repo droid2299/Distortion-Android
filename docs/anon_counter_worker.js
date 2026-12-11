@@ -12,10 +12,16 @@
  *
  * Bindings required in Cloudflare Workers:
  * - KV Namespace: `COUNTER_KV`
- * - Secret (optional, for reading /stats): `STATS_TOKEN`
+ * - Secret (optional, for uncached /stats): `STATS_TOKEN`
  */
 
 const VERSION_RE = /^\d{1,3}\.\d{1,3}$/;
+
+const PUBLIC_CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization",
+};
 
 async function increment(kv, key, ttlSeconds) {
   const current = parseInt((await kv.get(key)) || "0", 10);
@@ -23,67 +29,130 @@ async function increment(kv, key, ttlSeconds) {
   await kv.put(key, String(next), ttlSeconds ? { expirationTtl: ttlSeconds } : undefined);
 }
 
+/** Constant-time Bearer token check (hashes both sides to avoid length timing leaks). */
+async function verifyBearerToken(authHeader, expectedToken) {
+  if (!expectedToken || typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
+    return false;
+  }
+  const provided = authHeader.slice(7);
+  const encoder = new TextEncoder();
+  const [providedHash, expectedHash] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(provided)),
+    crypto.subtle.digest("SHA-256", encoder.encode(expectedToken)),
+  ]);
+  return crypto.subtle.timingSafeEqual(providedHash, expectedHash);
+}
+
+/** Reads all aggregate integer counters from KV (handles KV pagination cleanly). */
+async function readCounters(kv) {
+  const keys = [];
+  let cursor;
+  do {
+    const page = await kv.list({ limit: 1000, cursor });
+    keys.push(...page.keys);
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+
+  const dau = {};
+  const mau = {};
+  const versions = {};
+
+  await Promise.all(
+    keys.map(async ({ name }) => {
+      const val = parseInt((await kv.get(name)) || "0", 10);
+      if (!Number.isFinite(val)) return;
+      if (name.startsWith("dau:")) dau[name.slice(4)] = val;
+      else if (name.startsWith("mau:")) mau[name.slice(4)] = val;
+      else if (name.startsWith("ver:")) versions[name.slice(4)] = val;
+    })
+  );
+
+  return {
+    dau,
+    mau,
+    versions,
+    generated_at: new Date().toISOString(),
+  };
+}
+
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url);
+    try {
+      const url = new URL(request.url);
 
-    // 1) POST /ping — increment aggregate daily/monthly counts (no PII, no IP access)
-    if (request.method === "POST" && url.pathname === "/ping") {
-      let body;
-      try {
-        const text = await request.text();
-        if (text.length > 128) return new Response("too large", { status: 413 });
-        body = JSON.parse(text);
-      } catch {
-        return new Response("bad json", { status: 400 });
+      // 0) CORS preflight for read-only stats endpoints
+      if (request.method === "OPTIONS" && (url.pathname === "/public-stats" || url.pathname === "/stats")) {
+        return new Response(null, {
+          status: 204,
+          headers: { ...PUBLIC_CORS_HEADERS, "Access-Control-Max-Age": "86400" },
+        });
       }
 
-      const d = body?.d === true;
-      const m = body?.m === true;
-      const v = typeof body?.v === "string" && VERSION_RE.test(body.v) ? body.v : null;
-      if (!d && !m) return new Response(null, { status: 204 });
+      // 1) POST /ping — increment aggregate daily/monthly counts (no PII, no IP access)
+      if (request.method === "POST" && url.pathname === "/ping") {
+        let body;
+        try {
+          const text = await request.text();
+          if (text.length > 128) return new Response("too large", { status: 413 });
+          body = JSON.parse(text);
+        } catch {
+          return new Response("bad json", { status: 400 });
+        }
 
-      const now = new Date();
-      const day = now.toISOString().slice(0, 10);   // YYYY-MM-DD (UTC)
-      const month = now.toISOString().slice(0, 7);  // YYYY-MM (UTC)
+        const d = body?.d === true;
+        const m = body?.m === true;
+        const v = typeof body?.v === "string" && VERSION_RE.test(body.v) ? body.v : null;
+        if (!d && !m) return new Response(null, { status: 204 });
 
-      const ops = [];
-      // Keep daily keys for 90 days; monthly keys indefinitely.
-      if (d) ops.push(increment(env.COUNTER_KV, `dau:${day}`, 90 * 86400));
-      if (m) ops.push(increment(env.COUNTER_KV, `mau:${month}`));
-      if (m && v) ops.push(increment(env.COUNTER_KV, `ver:${month}:${v}`));
+        const now = new Date();
+        const day = now.toISOString().slice(0, 10);   // YYYY-MM-DD (UTC)
+        const month = now.toISOString().slice(0, 7);  // YYYY-MM (UTC)
 
-      await Promise.all(ops);
-      return new Response(null, { status: 204 });
-    }
+        const ops = [];
+        // Keep daily keys for 90 days; monthly keys indefinitely.
+        if (d) ops.push(increment(env.COUNTER_KV, `dau:${day}`, 90 * 86400));
+        if (m) ops.push(increment(env.COUNTER_KV, `mau:${month}`));
+        if (m && v) ops.push(increment(env.COUNTER_KV, `ver:${month}:${v}`));
 
-    // 2) GET /stats — maintainer-only summary (Bearer token protected)
-    if (request.method === "GET" && url.pathname === "/stats") {
-      const token = env.STATS_TOKEN || "";
-      const auth = request.headers.get("Authorization") || "";
-      if (!token || auth !== `Bearer ${token}`) {
-        return new Response("unauthorized", { status: 401 });
+        await Promise.all(ops);
+        return new Response(null, { status: 204 });
       }
 
-      const list = await env.COUNTER_KV.list({ limit: 1000 });
-      const dau = {};
-      const mau = {};
-      const versions = {};
+      // 2) GET /public-stats — read-only public aggregate counts (edge-cached 60s)
+      if (request.method === "GET" && url.pathname === "/public-stats") {
+        const payload = await readCounters(env.COUNTER_KV);
+        return new Response(JSON.stringify(payload, null, 2), {
+          headers: {
+            ...PUBLIC_CORS_HEADERS,
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "public, max-age=60, s-maxage=60",
+          },
+        });
+      }
 
-      await Promise.all(
-        list.keys.map(async ({ name }) => {
-          const val = parseInt((await env.COUNTER_KV.get(name)) || "0", 10);
-          if (name.startsWith("dau:")) dau[name.slice(4)] = val;
-          else if (name.startsWith("mau:")) mau[name.slice(4)] = val;
-          else if (name.startsWith("ver:")) versions[name.slice(4)] = val;
-        })
-      );
+      // 3) GET /stats — uncached maintainer summary (constant-time Bearer token check)
+      if (request.method === "GET" && url.pathname === "/stats") {
+        const ok = await verifyBearerToken(request.headers.get("Authorization"), env.STATS_TOKEN || "");
+        if (!ok) {
+          return new Response("unauthorized", {
+            status: 401,
+            headers: PUBLIC_CORS_HEADERS,
+          });
+        }
 
-      return new Response(JSON.stringify({ dau, mau, versions }, null, 2), {
-        headers: { "Content-Type": "application/json; charset=utf-8" },
-      });
+        const payload = await readCounters(env.COUNTER_KV);
+        return new Response(JSON.stringify(payload, null, 2), {
+          headers: {
+            ...PUBLIC_CORS_HEADERS,
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+
+      return new Response("not found", { status: 404 });
+    } catch {
+      return Response.json({ error: "Internal server error" }, { status: 500 });
     }
-
-    return new Response("not found", { status: 404 });
   },
 };
