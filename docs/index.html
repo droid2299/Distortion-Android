@@ -225,16 +225,55 @@
     .chevron-link:hover { text-decoration: underline; text-underline-offset: 3px; }
     .chevron-link:hover::after { transform: translateX(3px); }
 
-    /* 3-Phone Studio Stage with scroll parallax */
+    /* 3-Phone Studio Stage with live WebGL 3D canvas + instant CSS fallback */
     .hero-stage {
       position: relative;
-      max-width: 960px;
+      max-width: 1080px;
       margin: 0 auto;
-      height: clamp(360px, 54vw, 560px);
+      height: clamp(410px, 58vw, 600px);
       display: flex;
       justify-content: center;
       align-items: flex-start;
       overflow: clip;
+    }
+    .hero-3d-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 4;
+      cursor: grab;
+      touch-action: pan-y;
+    }
+    .hero-3d-canvas:active { cursor: grabbing; }
+    .hero-drag-hint {
+      position: absolute;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 5;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(20, 20, 24, 0.72);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: rgba(245, 245, 247, 0.8);
+      font-size: 12px;
+      font-weight: 500;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 420ms ease;
+    }
+    .hero-stage.webgl-ready .hero-drag-hint { opacity: 1; }
+    .hero-fallback-phones {
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      transition: opacity 420ms ease;
+    }
+    .hero-stage.webgl-ready .hero-fallback-phones {
+      opacity: 0;
+      pointer-events: none;
     }
     .studio-phone {
       border-radius: 42px;
@@ -262,6 +301,71 @@
     }
     .studio-phone.left { margin-right: -34px; transform: rotate(-4deg); }
     .studio-phone.right { margin-left: -34px; transform: rotate(4deg); }
+
+    /* Interactive 3D Spatial Acoustics Showcase */
+    .acoustics-3d-shell {
+      margin: 0 auto 92px;
+      border-radius: var(--radius-xl);
+      background: radial-gradient(ellipse 65% 60% at 50% 45%, rgba(30, 215, 96, 0.16), #060709 75%);
+      overflow: hidden;
+      position: relative;
+      color: var(--ink-dark);
+    }
+    .acoustics-3d-stage {
+      width: 100%;
+      height: clamp(340px, 46vw, 480px);
+      position: relative;
+    }
+    .acoustics-3d-stage canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+      touch-action: pan-y;
+    }
+    .acoustics-3d-stage canvas:active { cursor: grabbing; }
+    .acoustics-3d-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 20px 28px 26px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(10, 11, 13, 0.85);
+    }
+    .acoustics-3d-caption {
+      margin: 0;
+      font-size: 14px;
+      color: rgba(245, 245, 247, 0.78);
+      max-width: 52ch;
+    }
+    .mode-switcher {
+      display: inline-flex;
+      padding: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      gap: 4px;
+    }
+    .mode-switcher button {
+      appearance: none;
+      border: none;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: transparent;
+      color: rgba(245, 245, 247, 0.78);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 180ms ease, color 180ms ease;
+    }
+    .mode-switcher button[aria-pressed="true"] {
+      background: var(--accent);
+      color: var(--accent-dark-ink);
+    }
+    .mode-switcher button:hover:not([aria-pressed="true"]) {
+      color: var(--white);
+    }
 
     /* ---------------- Chapter 1: Get the Highlights (Apple Light Gallery) ---------------- */
     .section-light {
@@ -818,15 +922,19 @@
         </div>
       </div>
 
-      <div class="hero-stage">
-        <div class="studio-phone flank left">
-          <img src="screenshots/v1.3.0/wrapped.jpg" alt="Distortion Wrapped kinetic story" width="540" height="1202">
-        </div>
-        <div class="studio-phone center">
-          <img src="screenshots/v1.3.0/daily-mixes.jpg" alt="Distortion Bright Morning Mix sculptural collage" fetchpriority="high" width="540" height="1202">
-        </div>
-        <div class="studio-phone flank right">
-          <img src="screenshots/v1.3.0/ai-dj.jpg" alt="Distortion On-Device AI DJ powered by Gemini Nano" width="540" height="1202">
+      <div class="hero-stage" id="hero-stage">
+        <canvas class="hero-3d-canvas" id="hero-3d-canvas" aria-label="Interactive 3D Distortion phones showcase"></canvas>
+        <div class="hero-drag-hint">Drag to rotate in 3D · Scroll to explore</div>
+        <div class="hero-fallback-phones">
+          <div class="studio-phone flank left">
+            <img src="screenshots/v1.3.0/wrapped.jpg" alt="Distortion Wrapped kinetic story" width="540" height="1202">
+          </div>
+          <div class="studio-phone center">
+            <img src="screenshots/v1.3.0/daily-mixes.jpg" alt="Distortion Bright Morning Mix sculptural collage" fetchpriority="high" width="540" height="1202">
+          </div>
+          <div class="studio-phone flank right">
+            <img src="screenshots/v1.3.0/ai-dj.jpg" alt="Distortion On-Device AI DJ powered by Gemini Nano" width="540" height="1202">
+          </div>
         </div>
       </div>
     </section>
@@ -964,6 +1072,20 @@
           <p class="chapter-kicker">Acoustic Craft</p>
           <h2 class="chapter-title">Tuned to every moment.</h2>
           <p>Precision audio processing built right into Distortion—from beat-matched AutoMix transitions to adaptive sleep wind-down.</p>
+        </div>
+
+        <div class="acoustics-3d-shell reveal">
+          <div class="acoustics-3d-stage" id="acoustics-3d-wrap">
+            <canvas id="acoustics-3d-canvas" aria-label="Interactive 3D Spatial Acoustics Visualizer"></canvas>
+          </div>
+          <div class="acoustics-3d-bar">
+            <p class="acoustics-3d-caption" id="acoustics-3d-caption">Per-Headphone Auto-EQ — custom frequency &amp; bass curves recalled per output device.</p>
+            <div class="mode-switcher" role="group" aria-label="Acoustic engine mode">
+              <button type="button" data-acoustic-mode="eq" aria-pressed="true">Auto-EQ</button>
+              <button type="button" data-acoustic-mode="spatial" aria-pressed="false">Spatial Audio</button>
+              <button type="button" data-acoustic-mode="sleep" aria-pressed="false">Sleep Wind-Down</button>
+            </div>
+          </div>
         </div>
 
         <div class="editorial-split reveal">
@@ -1197,5 +1319,6 @@
       track.addEventListener('scrollend', onSettled, { passive: true });
     }
   </script>
+  <script type="module" src="scene3d.js"></script>
 </body>
 </html>
