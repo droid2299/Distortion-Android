@@ -23,15 +23,18 @@ import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,6 +65,7 @@ import com.music.spotui.data.preferences.EqPreset
 import com.music.spotui.data.preferences.EqualizerPref
 import com.music.spotui.di.EqBands
 import com.music.spotui.di.Spatial
+import com.music.spotui.di.VocalBalance
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.expressivePress
 import com.music.spotui.ui.look.ThinSlider
@@ -190,6 +194,14 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
                     Text(widthText(pref.spatialWidth), style = Immersive.Caption, modifier = Modifier.width(56.dp), textAlign = TextAlign.End)
                 }
             }
+        }
+        item(key = "vocal-balance:card") {
+            VocalBalanceExpressiveCard(
+                balance = pref.vocalBalance,
+                onBalanceChange = { pref.setVocalBalance(ctx, it, save = false) },
+                onBalanceCommit = { pref.setVocalBalance(ctx, pref.vocalBalance, save = true) },
+                onPresetClick = { presetVal -> pref.setVocalBalance(ctx, presetVal, save = true) },
+            )
         }
         immersiveGroup("speed", headerRes = R.string.equalizer_speed, footerRes = R.string.equalizer_speed_detail) {
             row {
@@ -436,5 +448,155 @@ private fun DbRow(label: String, value: Float, min: Float, max: Float, enabled: 
         )
         Spacer(Modifier.width(10.dp))
         Text(stringResource(R.string.equalizer_db, dbText(value)), style = Immersive.Caption, modifier = Modifier.width(56.dp), textAlign = TextAlign.End)
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun VocalBalanceExpressiveCard(
+    balance: Float,
+    onBalanceChange: (Float) -> Unit,
+    onBalanceCommit: () -> Unit,
+    onPresetClick: (Float) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val pct = kotlin.math.round(balance * 100f).toInt()
+    val statusText = when {
+        pct <= -5 -> stringResource(R.string.vocal_balance_state_karaoke, pct)
+        pct >= 5 -> stringResource(R.string.vocal_balance_state_boost, pct)
+        else -> stringResource(R.string.vocal_balance_state_balanced)
+    }
+    val badgeShape = MaterialShapes.Cookie7Sided.toShape()
+
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = scheme.secondaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Immersive.Gutter, vertical = 10.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = badgeShape,
+                    color = scheme.onSecondaryContainer.copy(alpha = 0.14f),
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.RecordVoiceOver,
+                        contentDescription = null,
+                        tint = scheme.onSecondaryContainer,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.vocal_balance_eyebrow),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.onSecondaryContainer.copy(alpha = 0.78f),
+                    )
+                    Text(
+                        text = stringResource(R.string.vocal_balance_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = scheme.onSecondaryContainer,
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = scheme.onSecondaryContainer.copy(alpha = 0.14f),
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val presets = listOf(
+                    R.string.vocal_balance_preset_karaoke to VocalBalance.KARAOKE_PRESET,
+                    R.string.vocal_balance_preset_balanced to VocalBalance.NEUTRAL,
+                    R.string.vocal_balance_preset_podcast to VocalBalance.PODCAST_BOOST_PRESET,
+                )
+                presets.forEach { (labelRes, presetValue) ->
+                    val selected = kotlin.math.abs(balance - presetValue) < 0.08f
+                    val interaction = remember { MutableInteractionSource() }
+                    Surface(
+                        onClick = { onPresetClick(presetValue) },
+                        shape = RoundedCornerShape(if (selected) 16.dp else 999.dp),
+                        color = if (selected) scheme.primary else scheme.surfaceContainerLowest.copy(alpha = 0.75f),
+                        interactionSource = interaction,
+                        modifier = Modifier
+                            .weight(1f)
+                            .expressivePress(interaction),
+                    ) {
+                        Text(
+                            text = stringResource(labelRes),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) scheme.onPrimary else scheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ThinSlider(
+                    value = ((balance - VocalBalance.MIN) / (VocalBalance.MAX - VocalBalance.MIN)).coerceIn(0f, 1f),
+                    onValueChange = { frac ->
+                        val raw = VocalBalance.MIN + frac * (VocalBalance.MAX - VocalBalance.MIN)
+                        val stepped = kotlin.math.round(raw * 20f) / 20f
+                        onBalanceChange(stepped)
+                    },
+                    onValueChangeFinished = onBalanceCommit,
+                    modifier = Modifier.fillMaxWidth(),
+                    activeColor = scheme.primary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.vocal_balance_scale_reduce),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSecondaryContainer.copy(alpha = 0.72f),
+                    )
+                    Text(
+                        text = stringResource(R.string.vocal_balance_scale_neutral),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSecondaryContainer.copy(alpha = 0.72f),
+                    )
+                    Text(
+                        text = stringResource(R.string.vocal_balance_scale_boost),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSecondaryContainer.copy(alpha = 0.72f),
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.vocal_balance_detail),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSecondaryContainer.copy(alpha = 0.80f),
+            )
+        }
     }
 }
