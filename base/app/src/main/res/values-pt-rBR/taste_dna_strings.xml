@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="taste_dna_title">DNA Musical</string>
+    <string name="taste_dna_tab_my_dna">Meu DNA</string>
+    <string name="taste_dna_tab_match">Match com amigos</string>
+    <string name="taste_dna_eyebrow">IMPRESSÃO SONORA OFFLINE</string>
+    <string name="taste_dna_metrics_line">%1$d%% Explorador · ~%2$d BPM · %3$d reproduções</string>
+    <string name="taste_dna_nickname_label">Apelido no card</string>
+    <string name="taste_dna_qr_cd">QR Code do DNA Musical offline</string>
+    <string name="taste_dna_qr_hint">Código 100% offline — sem IDs de conta ou servidores. Deixe um amigo escanear ou colar seu código.</string>
+    <string name="taste_dna_copy_code">Copiar código</string>
+    <string name="taste_dna_share_card">Compartilhar card</string>
+    <string name="taste_dna_copied_toast">Código DNA Musical copiado</string>
+    <string name="taste_dna_match_prompt">Comparar com um amigo offline</string>
+    <string name="taste_dna_scan_qr">Escanear QR do amigo</string>
+    <string name="taste_dna_paste_label">Ou cole um código DSTDNA1</string>
+    <string name="taste_dna_compare_button">Calcular Match Sonoro</string>
+    <string name="taste_dna_invalid_code">Isso não parece um código DNA Musical válido do Distortion.</string>
+    <string name="taste_dna_scanner_unavailable">Leitor de QR indisponível neste aparelho — cole o código DSTDNA1.</string>
+    <string name="taste_dna_match_with">MATCH SONORO COM %1$s</string>
+    <string name="taste_dna_match_breakdown">%1$d%% artistas em comum · %2$d%% sintonia de horário</string>
+    <string name="taste_dna_shared_artists">Artistas em comum</string>
+    <string name="taste_dna_discoveries">Descobertas de %1$s</string>
+    <string name="taste_dna_share_match">Compartilhar pôster</string>
+    <string name="taste_dna_headline_soulmates">Almas Sonoras</string>
+    <string name="taste_dna_headline_high">Alta Sintonia</string>
+    <string name="taste_dna_headline_groove">Groove Compartilhado</string>
+    <string name="taste_dna_headline_discovery">Dupla de Descobertas</string>
+</resources>

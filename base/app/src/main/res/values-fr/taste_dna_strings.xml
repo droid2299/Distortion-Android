@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="taste_dna_title">ADN Musical</string>
+    <string name="taste_dna_tab_my_dna">Mon ADN</string>
+    <string name="taste_dna_tab_match">Affinité</string>
+    <string name="taste_dna_eyebrow">EMPREINTE SONORE HORS LIGNE</string>
+    <string name="taste_dna_metrics_line">%1$d%% Explorateur · ~%2$d BPM · %3$d écoutes</string>
+    <string name="taste_dna_nickname_label">Pseudo sur la carte</string>
+    <string name="taste_dna_qr_cd">Code QR ADN Musical hors ligne</string>
+    <string name="taste_dna_qr_hint">Code 100 % hors ligne — aucun identifiant ni serveur. Laissez un ami scanner ce QR ou coller votre code.</string>
+    <string name="taste_dna_copy_code">Copier le code</string>
+    <string name="taste_dna_share_card">Partager la carte</string>
+    <string name="taste_dna_copied_toast">Code ADN Musical copié</string>
+    <string name="taste_dna_match_prompt">Comparer hors ligne avec un ami</string>
+    <string name="taste_dna_scan_qr">Scanner le QR d’un ami</string>
+    <string name="taste_dna_paste_label">Ou coller un code DSTDNA1</string>
+    <string name="taste_dna_compare_button">Calculer l’affinité</string>
+    <string name="taste_dna_invalid_code">Ce code ADN Musical Distortion n’est pas valide.</string>
+    <string name="taste_dna_scanner_unavailable">Scanner QR indisponible — collez plutôt le code DSTDNA1.</string>
+    <string name="taste_dna_match_with">AFFINITÉ SONORE AVEC %1$s</string>
+    <string name="taste_dna_match_breakdown">%1$d%% artistes communs · %2$d%% rythme d’écoute</string>
+    <string name="taste_dna_shared_artists">Artistes en commun</string>
+    <string name="taste_dna_discoveries">À découvrir grâce à %1$s</string>
+    <string name="taste_dna_share_match">Partager le résultat</string>
+    <string name="taste_dna_headline_soulmates">Âmes Sonores</string>
+    <string name="taste_dna_headline_high">Haute Fréquence</string>
+    <string name="taste_dna_headline_groove">Groove Partagé</string>
+    <string name="taste_dna_headline_discovery">Duo Découverte</string>
+</resources>

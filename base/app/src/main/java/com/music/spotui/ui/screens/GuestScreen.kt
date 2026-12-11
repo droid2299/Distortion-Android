@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Podcasts
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
@@ -144,6 +145,7 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
                                 onDailyMix = { nav.navigate(com.music.spotui.ui.navigation.dailyMixRoute(it)) },
                                 onWrapped = { nav.navigate(Routes.Wrapped.route) },
+                                onTasteDna = { nav.navigate(Routes.TasteDna.route) },
                                 onVibeFlow = { nav.navigate(Routes.VibeFlow.route) },
                                 onAiDj = { nav.navigate(Routes.AiDj.route) },
                             )
@@ -178,6 +180,7 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onPlaylist = { nav.navigate(com.music.spotui.ui.navigation.localPlaylistRoute(it)) },
                                 onSaved = { nav.navigate("guest-saved") },
                                 onWrapped = { nav.navigate(Routes.Wrapped.route) },
+                                onTasteDna = { nav.navigate(Routes.TasteDna.route) },
                                 onVibeFlow = { nav.navigate(Routes.VibeFlow.route) },
                                 onMoods = { nav.navigate(Routes.Moods.route) },
                                 onAiDj = { nav.navigate(Routes.AiDj.route) },
@@ -187,6 +190,9 @@ fun GuestScreen(onLogin: () -> Unit) {
                         }
                         composable(Routes.Moods.route) {
                             com.music.spotui.ui.immersive.pages.ImmersiveMoodsScreen(nav, isGuest = true)
+                        }
+                        composable(Routes.TasteDna.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveTasteDnaScreen(nav, isGuest = true)
                         }
                         composable(Routes.ListeningBackup.route) {
                             com.music.spotui.ui.immersive.pages.ImmersiveBackupScreen(nav, isGuest = true)
@@ -245,6 +251,7 @@ internal fun GuestLibrary(
     onPlaylist: (String) -> Unit,
     onSaved: () -> Unit = {},
     onWrapped: () -> Unit = {},
+    onTasteDna: () -> Unit = {},
     onVibeFlow: () -> Unit = {},
     onMoods: () -> Unit = {},
     onAiDj: () -> Unit = {},
@@ -297,6 +304,7 @@ internal fun GuestLibrary(
                 }
                 GuestLibraryCategory(Icons.Rounded.LibraryMusic, R.string.guest_saved_title, onSaved)
                 GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.wrapped_title, onWrapped)
+                GuestLibraryCategory(Icons.Rounded.QrCode2, R.string.taste_dna_title, onTasteDna)
                 GuestLibraryCategory(Icons.Rounded.Waves, R.string.vibe_flow_title, onVibeFlow)
                 GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.moods_title, onMoods)
                 GuestLibraryCategory(Icons.Rounded.AutoAwesome, R.string.ai_dj_title, onAiDj)
@@ -457,6 +465,7 @@ internal fun GuestHome(
     onPlaylist: (String) -> Unit = {},
     onDailyMix: (String) -> Unit = {},
     onWrapped: () -> Unit = {},
+    onTasteDna: () -> Unit = {},
     onVibeFlow: () -> Unit = {},
     onAiDj: () -> Unit = {},
 ) {
