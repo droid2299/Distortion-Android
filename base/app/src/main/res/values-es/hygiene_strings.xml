@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hygiene_title">Higiene de biblioteca</string>
+    <string name="hygiene_settings_detail">Encuentra duplicados, enlaces rotos y descargas antiguas en el dispositivo</string>
+    <string name="hygiene_eyebrow">AUDITORÍA LOCAL</string>
+    <string name="hygiene_scanning">Escaneando biblioteca local…</string>
+    <string name="hygiene_hero_clean">Tu biblioteca está impecable</string>
+    <string name="hygiene_hero_issues">%1$d mejoras de limpieza encontradas</string>
+    <string name="hygiene_hero_summary">Salud %1$d/100 · %2$s recuperables</string>
+    <string name="hygiene_rescan_button">Escanear de nuevo</string>
+    <string name="hygiene_cat_clean">Todo limpio — nada que eliminar aquí</string>
+    <string name="hygiene_cat_duplicates">Canciones duplicadas en listas</string>
+    <string name="hygiene_cat_duplicates_count">%1$d duplicados exactos o remasterizados en listas locales</string>
+    <string name="hygiene_action_remove_duplicates">Eliminar duplicados</string>
+    <string name="hygiene_cat_missing">Entradas locales perdidas</string>
+    <string name="hygiene_cat_missing_count">%1$d entradas apuntando a archivos movidos o eliminados</string>
+    <string name="hygiene_action_prune_missing">Quitar enlaces rotos</string>
+    <string name="hygiene_cat_stale">Descargas sin reproducir</string>
+    <string name="hygiene_cat_stale_count">%1$d descargas sin tocar hace 60+ días (%2$s)</string>
+    <string name="hygiene_action_free_storage">Liberar %1$s</string>
+    <string name="hygiene_cat_local_dupes">Archivos duplicados locales</string>
+    <string name="hygiene_cat_local_dupes_count">%1$d grupos de audio duplicados en el almacenamiento</string>
+    <string name="hygiene_local_readonly_note">Solo lectura: Distortion nunca borra archivos de tu almacenamiento automáticamente.</string>
+    <string name="hygiene_on_device_footer">Se ejecuta 100% en tu teléfono sin modificar listas en la nube.</string>
+    <string name="hygiene_cleaned_toast">%1$d elementos limpiados</string>
+</resources>

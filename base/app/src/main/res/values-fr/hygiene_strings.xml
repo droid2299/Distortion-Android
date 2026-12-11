@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hygiene_title">Hygiène de bibliothèque</string>
+    <string name="hygiene_settings_detail">Détecter les doublons, liens cassés et téléchargements anciens localement</string>
+    <string name="hygiene_eyebrow">AUDIT SUR L’APPAREIL</string>
+    <string name="hygiene_scanning">Analyse de la bibliothèque locale…</string>
+    <string name="hygiene_hero_clean">Votre bibliothèque est impeccable</string>
+    <string name="hygiene_hero_issues">%1$d pistes de nettoyage détectées</string>
+    <string name="hygiene_hero_summary">Score %1$d/100 · %2$s récupérables</string>
+    <string name="hygiene_rescan_button">Analyser à nouveau</string>
+    <string name="hygiene_cat_clean">Tout est propre — rien à nettoyer ici</string>
+    <string name="hygiene_cat_duplicates">Doublons dans les playlists</string>
+    <string name="hygiene_cat_duplicates_count">%1$d doublons exacts ou remasterisés dans les playlists locales</string>
+    <string name="hygiene_action_remove_duplicates">Supprimer les doublons</string>
+    <string name="hygiene_cat_missing">Entrées locales introuvables</string>
+    <string name="hygiene_cat_missing_count">%1$d entrées pointant vers des fichiers déplacés ou supprimés</string>
+    <string name="hygiene_action_prune_missing">Nettoyer les liens cassés</string>
+    <string name="hygiene_cat_stale">Téléchargements inutilisés</string>
+    <string name="hygiene_cat_stale_count">%1$d téléchargements non lus depuis 60+ jours (%2$s)</string>
+    <string name="hygiene_action_free_storage">Libérer %1$s</string>
+    <string name="hygiene_cat_local_dupes">Fichiers locaux en double</string>
+    <string name="hygiene_cat_local_dupes_count">%1$d groupes audio en double détectés sur le stockage</string>
+    <string name="hygiene_local_readonly_note">Lecture seule : Distortion ne supprime jamais automatiquement vos fichiers locaux.</string>
+    <string name="hygiene_on_device_footer">Fonctionne 100 % sur votre téléphone sans toucher aux playlists cloud.</string>
+    <string name="hygiene_cleaned_toast">%1$d éléments nettoyés</string>
+</resources>

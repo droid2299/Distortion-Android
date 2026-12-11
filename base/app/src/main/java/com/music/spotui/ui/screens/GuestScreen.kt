@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Insights
@@ -182,6 +183,7 @@ fun GuestScreen(onLogin: () -> Unit) {
                                 onMoods = { nav.navigate(Routes.Moods.route) },
                                 onAiDj = { nav.navigate(Routes.AiDj.route) },
                                 onBackup = { nav.navigate(Routes.ListeningBackup.route) },
+                                onHygiene = { nav.navigate(Routes.LibraryHygiene.route) },
                                 onAnonCounter = { nav.navigate(Routes.AnonymousCounter.route) },
                             )
                         }
@@ -190,6 +192,9 @@ fun GuestScreen(onLogin: () -> Unit) {
                         }
                         composable(Routes.ListeningBackup.route) {
                             com.music.spotui.ui.immersive.pages.ImmersiveBackupScreen(nav, isGuest = true)
+                        }
+                        composable(Routes.LibraryHygiene.route) {
+                            com.music.spotui.ui.immersive.pages.ImmersiveHygieneScreen(nav, isGuest = true)
                         }
                         composable(Routes.AnonymousCounter.route) {
                             com.music.spotui.ui.immersive.pages.ImmersiveAnonymousCounterScreen(nav)
@@ -249,6 +254,7 @@ internal fun GuestLibrary(
     onMoods: () -> Unit = {},
     onAiDj: () -> Unit = {},
     onBackup: () -> Unit = {},
+    onHygiene: () -> Unit = {},
     onAnonCounter: () -> Unit = {},
 ) {
     var creating by remember { mutableStateOf(false) }
@@ -303,6 +309,7 @@ internal fun GuestLibrary(
                 GuestLibraryCategory(Icons.Rounded.MusicNote, R.string.local_files_title, onLocal)
                 GuestLibraryCategory(Icons.Rounded.Extension, R.string.extensions_title, onExtensions)
                 GuestLibraryCategory(Icons.Rounded.Lock, R.string.backup_title, onBackup)
+                GuestLibraryCategory(Icons.Rounded.CleaningServices, R.string.hygiene_title, onHygiene)
                 GuestLibraryCategory(Icons.Rounded.Insights, R.string.anon_counter_title, onAnonCounter)
             }
             item(key = "library:recent-header") { SectionHeader(stringResource(R.string.library_sort_recently_added)) }

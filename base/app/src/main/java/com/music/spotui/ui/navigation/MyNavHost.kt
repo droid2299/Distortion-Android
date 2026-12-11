@@ -161,6 +161,9 @@ fun MyNavHost(
         page(Routes.ListeningBackup.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveBackupScreen(navHostController, isGuest = false)
         }
+        page(Routes.LibraryHygiene.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveHygieneScreen(navHostController, isGuest = false)
+        }
         page(Routes.AnonymousCounter.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveAnonymousCounterScreen(navHostController)
         }

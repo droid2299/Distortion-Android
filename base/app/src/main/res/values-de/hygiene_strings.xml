@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hygiene_title">Bibliotheks-Hygiene</string>
+    <string name="hygiene_settings_detail">Duplikate, defekte Links und ungenutzte Downloads lokal finden</string>
+    <string name="hygiene_eyebrow">LOKALE PRÜFUNG</string>
+    <string name="hygiene_scanning">Lokale Bibliothek wird geprüft…</string>
+    <string name="hygiene_hero_clean">Deine Bibliothek ist makellos</string>
+    <string name="hygiene_hero_issues">%1$d Bereinigungen verfügbar</string>
+    <string name="hygiene_hero_summary">Zustand %1$d/100 · %2$s freigebbar</string>
+    <string name="hygiene_rescan_button">Erneut prüfen</string>
+    <string name="hygiene_cat_clean">Alles sauber — hier gibt es nichts zu tun</string>
+    <string name="hygiene_cat_duplicates">Doppelte Playlist-Titel</string>
+    <string name="hygiene_cat_duplicates_count">%1$d exakte oder Remaster-Duplikate in lokalen Playlists</string>
+    <string name="hygiene_action_remove_duplicates">Duplikate entfernen</string>
+    <string name="hygiene_cat_missing">Fehlende lokale Einträge</string>
+    <string name="hygiene_cat_missing_count">%1$d Einträge verweisen auf verschobene oder gelöschte Dateien</string>
+    <string name="hygiene_action_prune_missing">Defekte Links entfernen</string>
+    <string name="hygiene_cat_stale">Ungenutzte Offline-Downloads</string>
+    <string name="hygiene_cat_stale_count">%1$d Downloads seit 60+ Tagen nicht abgespielt (%2$s)</string>
+    <string name="hygiene_action_free_storage">%1$s freigeben</string>
+    <string name="hygiene_cat_local_dupes">Doppelte Gerätedateien</string>
+    <string name="hygiene_cat_local_dupes_count">%1$d doppelte Audio-Gruppen im Gerätespeicher gefunden</string>
+    <string name="hygiene_local_readonly_note">Nur Hinweis: Distortion löscht niemals automatisch Dateien aus deinem Gerätespeicher.</string>
+    <string name="hygiene_on_device_footer">Läuft 100 % lokal auf deinem Gerät ohne Cloud-Playlists zu verändern.</string>
+    <string name="hygiene_cleaned_toast">%1$d Einträge bereinigt</string>
+</resources>
