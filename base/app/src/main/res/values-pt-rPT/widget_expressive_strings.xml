@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_vibe_label">Distortion Acesso Rápido</string>
+    <string name="widget_vibe_description">Atalho Material You para DJ IA, Estados de espírito, Retrospetiva e Equalizador.</string>
+    <string name="widget_greeting_morning">Bom dia</string>
+    <string name="widget_greeting_afternoon">Boa tarde</string>
+    <string name="widget_greeting_evening">Boa noite</string>
+    <string name="widget_greeting_night">Sessão noturna</string>
+    <string name="widget_tile_aidj">DJ IA</string>
+    <string name="widget_tile_aidj_sub">Pedido local</string>
+    <string name="widget_tile_moods">Ambientes</string>
+    <string name="widget_tile_moods_sub">Vibe imediata</string>
+    <string name="widget_tile_wrapped">Retrospetiva</string>
+    <string name="widget_tile_wrapped_sub">A tua história</string>
+    <string name="widget_tile_eq">Auto-EQ</string>
+    <string name="widget_tile_eq_sub">Som e espacial</string>
+</resources>

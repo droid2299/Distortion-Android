@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_vibe_label">Distortion Quick Vibe</string>
+    <string name="widget_vibe_description">Material You quick launcher for AI DJ, Moods, Distortion Wrapped, and Equalizer.</string>
+    <string name="widget_greeting_morning">Good morning</string>
+    <string name="widget_greeting_afternoon">Good afternoon</string>
+    <string name="widget_greeting_evening">Good evening</string>
+    <string name="widget_greeting_night">Late night listening</string>
+    <string name="widget_tile_aidj">AI DJ</string>
+    <string name="widget_tile_aidj_sub">On-device prompt</string>
+    <string name="widget_tile_moods">Moods</string>
+    <string name="widget_tile_moods_sub">Instant vibe</string>
+    <string name="widget_tile_wrapped">Wrapped</string>
+    <string name="widget_tile_wrapped_sub">Listening story</string>
+    <string name="widget_tile_eq">Auto-EQ</string>
+    <string name="widget_tile_eq_sub">Sound &amp; spatial</string>
+</resources>

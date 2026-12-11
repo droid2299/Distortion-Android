@@ -610,6 +610,9 @@ class MainActivity : AppCompatActivity() {
     /** Spotify links (open.spotify.com/...) play their item; voice search plays its best match. */
     private fun handle(intent: Intent?) {
         intent ?: return
+        intent.getStringExtra(com.music.spotui.widget.WidgetRoutes.EXTRA_WIDGET_ROUTE)?.let { raw ->
+            if (com.music.spotui.widget.WidgetRoutes.dispatch(raw)) return
+        }
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val link = intent.data?.toString() ?: return
