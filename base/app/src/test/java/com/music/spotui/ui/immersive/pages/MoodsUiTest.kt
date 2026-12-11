@@ -3,9 +3,14 @@ package com.music.spotui.ui.immersive.pages
 import android.app.Application
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import com.music.spotui.data.ai.MoodSignalSource
 import com.music.spotui.data.ai.TaggedTrack
 import com.music.spotui.data.ai.TrackMood
@@ -42,6 +47,7 @@ class MoodsUiTest {
         }
         rule.onNodeWithText("Chill").assertIsDisplayed()
         rule.onNodeWithText("Play Chill").assertIsDisplayed()
+        rule.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText("Workout"))
         rule.onNodeWithText("Workout").performClick()
         rule.runOnIdle { assertEquals(TrackMood.WORKOUT, picked) }
     }
