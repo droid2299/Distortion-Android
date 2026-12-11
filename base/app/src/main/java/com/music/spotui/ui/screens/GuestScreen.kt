@@ -122,6 +122,13 @@ import kotlinx.coroutines.launch
 @Composable
 fun GuestScreen(onLogin: () -> Unit) {
     val nav = rememberNavController()
+    val widgetRoute by com.music.spotui.widget.WidgetRoutes.pending.collectAsState()
+    LaunchedEffect(widgetRoute) {
+        val target = widgetRoute ?: return@LaunchedEffect
+        com.music.spotui.widget.WidgetRoutes.consume(target)
+        PlayerSheet.close()
+        runCatching { nav.navigate(target) { launchSingleTop = true } }
+    }
     CompositionLocalProvider(
         LocalReduceMotion provides rememberReduceMotion(),
     ) {
