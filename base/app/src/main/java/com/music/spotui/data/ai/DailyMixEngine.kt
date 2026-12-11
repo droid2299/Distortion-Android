@@ -525,15 +525,22 @@ object DailyMixEngine {
         return ordered
     }
 
-    private fun topArtistsOf(tracks: List<DailyMixTrack>): List<String> =
-        tracks.flatMap { t -> t.artists.ifEmpty { listOf(t.artist) } }
-            .filter { it.isNotBlank() }
-            .groupingBy { it }
-            .eachCount()
-            .entries
-            .sortedByDescending { it.value }
-            .map { it.key }
+    private fun topArtistsOf(tracks: List<DailyMixTrack>): List<String> {
+        val counts = LinkedHashMap<String, Pair<String, Int>>()
+        for (track in tracks) {
+            val raw = track.artists.ifEmpty { listOf(track.artist) }
+            val names = raw.flatMap { it.split(",") }.map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase() }
+            for (name in names) {
+                val key = name.lowercase()
+                val prev = counts[key]
+                counts[key] = (prev?.first ?: name) to ((prev?.second ?: 0) + 1)
+            }
+        }
+        return counts.values
+            .sortedByDescending { it.second }
+            .map { it.first }
             .take(3)
+    }
 
     private fun averageAudioProfile(profiles: List<AudioProfile>): AudioProfile? {
         if (profiles.isEmpty()) return null

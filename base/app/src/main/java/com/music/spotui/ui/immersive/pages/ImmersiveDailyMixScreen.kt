@@ -2,7 +2,9 @@ package com.music.spotui.ui.immersive.pages
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,10 +12,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +26,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Info
@@ -31,10 +34,16 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,13 +54,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
@@ -64,7 +77,6 @@ import com.music.spotui.data.ai.LocalMixPlayback
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.immersive.Immersive
-import com.music.spotui.ui.immersive.components.ImmersiveCircleButton
 import com.music.spotui.ui.immersive.components.ImmersiveCover
 import com.music.spotui.ui.immersive.components.ImmersiveMessageState
 import com.music.spotui.ui.immersive.components.ImmersiveRowDividerInset
@@ -72,18 +84,13 @@ import com.music.spotui.ui.immersive.components.ImmersiveShelfCard
 import com.music.spotui.ui.immersive.components.ImmersiveSongRow
 import com.music.spotui.ui.immersive.components.ImmersiveSpotlightCard
 import com.music.spotui.ui.immersive.components.SectionHeader
-import com.music.spotui.ui.immersive.components.immersiveClickable
+import com.music.spotui.ui.immersive.components.expressivePress
 import com.music.spotui.ui.immersive.screens.HeaderGutter
-import com.music.spotui.ui.immersive.screens.SLEEVE_FRACTION
-import com.music.spotui.ui.immersive.screens.SLEEVE_MAX_HEIGHT
-import com.music.spotui.ui.immersive.screens.SleeveShadow
-import com.music.spotui.ui.immersive.screens.SleeveShape
 import com.music.spotui.ui.immersive.sheets.ImmersiveAlertDialog
 import com.music.spotui.ui.immersive.shell.ImmersiveTopBar
 import com.music.spotui.ui.immersive.shell.immersiveHazeSource
 import com.music.spotui.ui.immersive.shell.immersiveTopBarHeight
 import com.music.spotui.ui.immersive.shell.immersiveTopContentPadding
-import com.music.spotui.ui.navigation.dailyMixRoute
 import com.music.spotui.ui.navigation.localPlaylistRoute
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.theme.AppSpacing
@@ -138,8 +145,8 @@ internal fun DailyMixHomeSection(
 }
 
 /**
- * Detail page for a locally generated Daylist or Daily Mix. Matches
- * [com.music.spotui.ui.immersive.screens.ImmersiveContextScreen] 1:1 in both Signed-In and Guest modes.
+ * Detail page for a locally generated Daylist or Daily Mix with Material 3 Expressive sculptural
+ * artwork collage and PixelPlayer-inspired tactile transport controls.
  */
 @Composable
 internal fun ImmersiveDailyMixScreen(
@@ -204,6 +211,7 @@ internal fun ImmersiveDailyMixScreen(
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ImmersiveDailyMixContent(
     mix: GeneratedMix,
@@ -213,15 +221,16 @@ internal fun ImmersiveDailyMixContent(
     onSaveLocal: () -> Unit,
     onSaveSpotify: (() -> Unit)?,
 ) {
+    val scheme = MaterialTheme.colorScheme
     var showWhy by remember(mix.id) { mutableStateOf(false) }
     if (showWhy) {
         ImmersiveAlertDialog(
             onDismissRequest = { showWhy = false },
-            title = { Text(stringResource(R.string.ai_mix_why_title), color = Immersive.Text) },
-            text = { Text(mix.reason, color = Immersive.TextSecondary) },
+            title = { Text(stringResource(R.string.ai_mix_why_title), color = scheme.onSurface) },
+            text = { Text(mix.reason, color = scheme.onSurfaceVariant) },
             confirmButton = {
                 TextButton(onClick = { showWhy = false }) {
-                    Text(stringResource(R.string.bottom_actions_close), color = Immersive.Accent)
+                    Text(stringResource(R.string.bottom_actions_close), color = scheme.primary)
                 }
             },
         )
@@ -245,7 +254,7 @@ internal fun ImmersiveDailyMixContent(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Immersive.Page)) {
-        val sleeve = minOf(maxWidth * SLEEVE_FRACTION, maxHeight * SLEEVE_MAX_HEIGHT)
+        val stageSize = minOf(maxWidth * 0.78f, 286.dp)
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(bottom = Immersive.BottomChrome),
@@ -255,46 +264,52 @@ internal fun ImmersiveDailyMixContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Immersive.scheme.surfaceContainerLow)
-                        .padding(top = immersiveTopContentPadding(), bottom = 18.dp),
+                        .background(scheme.surfaceContainerLow)
+                        .padding(top = immersiveTopContentPadding(), bottom = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(
-                        Modifier.size(sleeve).then(
-                            if (app.myspoti.power.LocalLightweightUi.current) Modifier else Modifier.shadow(SleeveShadow, SleeveShape),
-                        ),
-                    ) {
-                        MixCollageSleeve(mix.coverCollage, mix.coverUri, Modifier.matchParentSize())
-                    }
-                    Spacer(Modifier.height(16.dp))
+                    ExpressiveMixCollage(
+                        covers = mix.coverCollage,
+                        fallback = mix.coverUri,
+                        tone = mix.tone,
+                        isDaylist = mix.isDaylist,
+                        cutoutColor = scheme.surfaceContainerLow,
+                        stageSize = stageSize,
+                    )
+                    Spacer(Modifier.height(14.dp))
                     Surface(
                         shape = CircleShape,
-                        color = Immersive.scheme.secondaryContainer,
+                        color = scheme.tertiaryContainer,
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
                                 Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
-                                tint = Immersive.scheme.onSecondaryContainer,
+                                tint = scheme.onTertiaryContainer,
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
                                 text = stringResource(if (mix.isDaylist) R.string.ai_daylist_badge else R.string.ai_daily_mix_badge),
-                                style = Immersive.Caption.copy(
-                                    color = Immersive.scheme.onSecondaryContainer,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = scheme.onTertiaryContainer,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = mix.title,
-                        style = Immersive.LargeTitle.copy(fontSize = 28.sp, lineHeight = 34.sp),
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 30.sp,
+                            lineHeight = 35.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = (-0.5).sp,
+                        ),
+                        color = scheme.onSurface,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -304,14 +319,15 @@ internal fun ImmersiveDailyMixContent(
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = mix.subtitle,
-                            style = Immersive.Subhead,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = HeaderGutter),
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
                     val meta = buildList {
                         add(stringResource(R.string.ai_mix_track_count, mix.tracks.size))
                         mix.moodLabel?.let { add(it) }
@@ -319,55 +335,77 @@ internal fun ImmersiveDailyMixContent(
                     }.joinToString(" • ")
                     Text(
                         text = meta,
-                        style = Immersive.Caption.copy(fontWeight = FontWeight.Medium),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.primary,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = HeaderGutter),
                     )
 
                     Spacer(Modifier.height(18.dp))
+                    // PixelPlayer-inspired Expressive transport cluster (pill Play + tonal squircle actions).
+                    val playInteraction = remember { MutableInteractionSource() }
+                    val shuffleInteraction = remember { MutableInteractionSource() }
+                    val saveInteraction = remember { MutableInteractionSource() }
+                    val infoInteraction = remember { MutableInteractionSource() }
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Immersive.Gutter),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (mix.tracks.size > 1) {
-                            ImmersiveCircleButton(
-                                icon = Icons.Rounded.Shuffle,
-                                contentDescription = stringResource(R.string.immersive_shell_shuffle),
+                            FilledTonalIconButton(
                                 onClick = { onPlay(0, true) },
-                                tint = Immersive.Text,
-                            )
+                                shape = RoundedCornerShape(18.dp),
+                                interactionSource = shuffleInteraction,
+                                modifier = Modifier.size(52.dp).expressivePress(shuffleInteraction),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Shuffle,
+                                    contentDescription = stringResource(R.string.immersive_shell_shuffle),
+                                )
+                            }
                         }
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Immersive.Accent)
-                                .immersiveClickable(onClick = { onPlay(0, false) })
-                                .height(44.dp)
-                                .padding(horizontal = 20.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Button(
+                            onClick = { onPlay(0, false) },
+                            shape = CircleShape,
+                            interactionSource = playInteraction,
+                            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
+                            modifier = Modifier.height(52.dp).expressivePress(playInteraction),
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Immersive.scheme.onPrimary)
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 stringResource(R.string.immersive_shell_play),
-                                color = Immersive.scheme.onPrimary,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
                             )
                         }
-                        ImmersiveCircleButton(
-                            icon = Icons.Rounded.PlaylistAdd,
-                            contentDescription = stringResource(if (onSaveSpotify != null && !isGuest) R.string.ai_mix_save_spotify else R.string.ai_mix_save_local),
+                        FilledTonalIconButton(
                             onClick = { if (onSaveSpotify != null && !isGuest) onSaveSpotify() else onSaveLocal() },
-                            tint = Immersive.Text,
-                        )
-                        ImmersiveCircleButton(
-                            icon = Icons.Rounded.Info,
-                            contentDescription = stringResource(R.string.ai_mix_why_button),
+                            shape = RoundedCornerShape(18.dp),
+                            interactionSource = saveInteraction,
+                            modifier = Modifier.size(52.dp).expressivePress(saveInteraction),
+                        ) {
+                            Icon(
+                                Icons.Rounded.PlaylistAdd,
+                                contentDescription = stringResource(
+                                    if (onSaveSpotify != null && !isGuest) R.string.ai_mix_save_spotify else R.string.ai_mix_save_local,
+                                ),
+                            )
+                        }
+                        FilledTonalIconButton(
                             onClick = { showWhy = true },
-                            tint = Immersive.Text,
-                        )
+                            shape = RoundedCornerShape(18.dp),
+                            interactionSource = infoInteraction,
+                            modifier = Modifier.size(52.dp).expressivePress(infoInteraction),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Info,
+                                contentDescription = stringResource(R.string.ai_mix_why_button),
+                            )
+                        }
                     }
                 }
             }
@@ -397,25 +435,200 @@ internal fun ImmersiveDailyMixContent(
     }
 }
 
+/**
+ * Playful Material 3 Expressive sculptural album collage: a large central hero cover clipped to an
+ * organic `MaterialShapes` silhouette surrounded by overlapping, tilted satellite covers in
+ * contrasting Material 3 Expressive shapes (Clover, Arch, Pill/Circle) with cutout borders.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun MixCollageSleeve(covers: List<String>, fallback: String, modifier: Modifier = Modifier) {
-    val distinct = covers.filter { it.isNotBlank() }.distinct()
-    if (distinct.size >= 4) {
-        Column(modifier.clip(SleeveShape)) {
-            Row(Modifier.weight(1f).fillMaxWidth()) {
-                ImmersiveCover(distinct[0], Modifier.weight(1f).aspectRatio(1f), shape = androidx.compose.ui.graphics.RectangleShape, border = false)
-                ImmersiveCover(distinct[1], Modifier.weight(1f).aspectRatio(1f), shape = androidx.compose.ui.graphics.RectangleShape, border = false)
+private fun ExpressiveMixCollage(
+    covers: List<String>,
+    fallback: String,
+    tone: Int,
+    isDaylist: Boolean,
+    cutoutColor: Color,
+    stageSize: Dp,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val distinct = remember(covers, fallback) {
+        (covers + fallback).filter { it.isNotBlank() }.distinct()
+    }
+    val heroShape: Shape = when {
+        isDaylist -> MaterialShapes.Cookie9Sided.toShape()
+        tone % 3 == 0 -> MaterialShapes.Flower.toShape()
+        tone % 3 == 1 -> MaterialShapes.Cookie6Sided.toShape()
+        else -> MaterialShapes.Clover4Leaf.toShape()
+    }
+    val auraShape: Shape = MaterialShapes.SoftBurst.toShape()
+    val cloverShape: Shape = MaterialShapes.Clover4Leaf.toShape()
+    val archShape: Shape = MaterialShapes.Arch.toShape()
+    val gemShape: Shape = MaterialShapes.Cookie4Sided.toShape()
+    val lightweight = app.myspoti.power.LocalLightweightUi.current
+
+    Box(
+        modifier = Modifier.size(stageSize),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Playful tonal MaterialShapes aura behind the collage
+        Box(
+            modifier = Modifier
+                .size(stageSize * 0.88f)
+                .rotate(14f)
+                .clip(auraShape)
+                .background(scheme.primaryContainer.copy(alpha = 0.55f)),
+        )
+
+        if (distinct.size >= 4) {
+            // Back-left tilted Clover satellite cover
+            SculptedSatelliteCover(
+                url = distinct[1],
+                shape = cloverShape,
+                size = stageSize * 0.38f,
+                rotation = -11f,
+                cutoutColor = cutoutColor,
+                lightweight = lightweight,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = 6.dp, y = 10.dp),
+            )
+
+            // Back-right tilted Arch satellite cover
+            SculptedSatelliteCover(
+                url = distinct[2],
+                shape = archShape,
+                size = stageSize * 0.37f,
+                rotation = 10f,
+                cutoutColor = cutoutColor,
+                lightweight = lightweight,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = (-6).dp, y = 18.dp),
+            )
+
+            // Center hero sculpted cover (Cookie9Sided / Flower)
+            SculptedSatelliteCover(
+                url = distinct[0],
+                shape = heroShape,
+                size = stageSize * 0.64f,
+                rotation = -2f,
+                cutoutColor = cutoutColor,
+                lightweight = lightweight,
+                borderWidth = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(y = 10.dp),
+            )
+
+            // Front-bottom-right overlapping Circle satellite cover
+            SculptedSatelliteCover(
+                url = distinct[3],
+                shape = CircleShape,
+                size = stageSize * 0.35f,
+                rotation = -6f,
+                cutoutColor = cutoutColor,
+                lightweight = lightweight,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = (-8).dp, y = (-6).dp),
+            )
+
+            // Playful bottom-left expressive sparkle charm balancing the composition
+            Surface(
+                shape = gemShape,
+                color = scheme.tertiaryContainer,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .offset(x = 18.dp, y = (-14).dp)
+                    .size(46.dp)
+                    .rotate(-12f)
+                    .border(3.dp, cutoutColor, gemShape),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = scheme.onTertiaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
-            Row(Modifier.weight(1f).fillMaxWidth()) {
-                ImmersiveCover(distinct[2], Modifier.weight(1f).aspectRatio(1f), shape = androidx.compose.ui.graphics.RectangleShape, border = false)
-                ImmersiveCover(distinct[3], Modifier.weight(1f).aspectRatio(1f), shape = androidx.compose.ui.graphics.RectangleShape, border = false)
+        } else if (distinct.size >= 2) {
+            SculptedSatelliteCover(
+                url = distinct[1],
+                shape = archShape,
+                size = stageSize * 0.44f,
+                rotation = 12f,
+                cutoutColor = cutoutColor,
+                lightweight = lightweight,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = (-8).dp, y = 10.dp),
+            )
+            SculptedSatelliteCover(
+                url = distinct[0],
+                shape = heroShape,
+                size = stageSize * 0.68f,
+                rotation = -3f,
+                cutoutColor = cutoutColor,
+                lightweight = lightweight,
+                borderWidth = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .offset(x = 12.dp, y = (-10).dp),
+            )
+            if (distinct.size >= 3) {
+                SculptedSatelliteCover(
+                    url = distinct[2],
+                    shape = CircleShape,
+                    size = stageSize * 0.36f,
+                    rotation = -8f,
+                    cutoutColor = cutoutColor,
+                    lightweight = lightweight,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = (-10).dp, y = (-6).dp),
+                )
             }
+        } else {
+            SculptedSatelliteCover(
+                url = distinct.firstOrNull().orEmpty(),
+                shape = heroShape,
+                size = stageSize * 0.78f,
+                rotation = 0f,
+                cutoutColor = cutoutColor,
+                lightweight = lightweight,
+                borderWidth = 4.dp,
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
-    } else {
+    }
+}
+
+@Composable
+private fun SculptedSatelliteCover(
+    url: String,
+    shape: Shape,
+    size: Dp,
+    rotation: Float,
+    cutoutColor: Color,
+    lightweight: Boolean,
+    modifier: Modifier = Modifier,
+    borderWidth: Dp = 3.dp,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .rotate(rotation)
+            .then(if (lightweight) Modifier else Modifier.shadow(10.dp, shape, clip = false))
+            .clip(shape)
+            .border(borderWidth, cutoutColor, shape),
+    ) {
         ImmersiveCover(
-            url = distinct.firstOrNull() ?: fallback,
-            modifier = modifier,
-            shape = SleeveShape,
+            url = url,
+            modifier = Modifier.fillMaxSize(),
+            shape = shape,
+            border = false,
             placeholderIcon = Icons.Rounded.QueueMusic,
         )
     }

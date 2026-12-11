@@ -5,6 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,34 +15,44 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +65,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +76,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.graphics.shapes.RoundedPolygon
 import androidx.navigation.NavController
 import app.myspoti.engine.R
 import com.music.spotui.data.GuestSession
@@ -76,12 +92,14 @@ import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.extensions.ExtensionAudio
 import com.music.spotui.ui.immersive.Immersive
+import com.music.spotui.ui.immersive.components.ImmersiveCover
 import com.music.spotui.ui.immersive.components.ImmersiveMessageState
 import com.music.spotui.ui.immersive.components.ImmersiveRowDividerInset
 import com.music.spotui.ui.immersive.components.ImmersiveSongRow
 import com.music.spotui.ui.immersive.components.SectionHeader
 import com.music.spotui.ui.immersive.components.expressivePress
 import com.music.spotui.ui.immersive.components.immersiveSongListSkeleton
+import com.music.spotui.ui.immersive.components.rememberExpressiveMorphShape
 import com.music.spotui.ui.look.rememberReduceMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -161,6 +179,13 @@ internal fun ImmersiveAiDjScreen(
     )
 }
 
+private data class DjPresetSpec(
+    val label: String,
+    val icon: ImageVector,
+    val polygon: RoundedPolygon,
+    val selectedPolygon: RoundedPolygon,
+)
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ImmersiveAiDjContent(
@@ -179,148 +204,230 @@ internal fun ImmersiveAiDjContent(
     val reduce = rememberReduceMotion()
     val currentUri = runCatching { SongPlayer.nowPlaying.value.uri }.getOrDefault("")
     val playingNow = runCatching { Graph.currentSongState.playingState.value }.getOrDefault(false)
+
     val presets = listOf(
-        stringResource(R.string.ai_dj_preset_late_night),
-        stringResource(R.string.ai_dj_preset_workout),
-        stringResource(R.string.ai_dj_preset_focus),
-        stringResource(R.string.ai_dj_preset_morning),
-        stringResource(R.string.ai_dj_preset_throwbacks),
-        stringResource(R.string.ai_dj_preset_dark_bass),
+        DjPresetSpec(stringResource(R.string.ai_dj_preset_late_night), Icons.Rounded.NightsStay, MaterialShapes.Cookie9Sided, MaterialShapes.Circle),
+        DjPresetSpec(stringResource(R.string.ai_dj_preset_workout), Icons.Rounded.Bolt, MaterialShapes.SoftBurst, MaterialShapes.Cookie12Sided),
+        DjPresetSpec(stringResource(R.string.ai_dj_preset_focus), Icons.Rounded.CenterFocusStrong, MaterialShapes.Arch, MaterialShapes.Cookie4Sided),
+        DjPresetSpec(stringResource(R.string.ai_dj_preset_morning), Icons.Rounded.WbSunny, MaterialShapes.Sunny, MaterialShapes.Flower),
+        DjPresetSpec(stringResource(R.string.ai_dj_preset_throwbacks), Icons.Rounded.History, MaterialShapes.Clover4Leaf, MaterialShapes.Circle),
+        DjPresetSpec(stringResource(R.string.ai_dj_preset_dark_bass), Icons.Rounded.GraphicEq, MaterialShapes.Gem, MaterialShapes.SoftBurst),
     )
+
+    val burstWatermark = MaterialShapes.SoftBurst.toShape()
 
     ImmersivePage(
         title = stringResource(R.string.ai_dj_title),
         onBack = onBack,
     ) {
-        item(key = "aidj:status") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Immersive.Gutter, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (aiStatus.geminiNanoAvailable) scheme.tertiaryContainer else scheme.secondaryContainer,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                            tint = if (aiStatus.geminiNanoAvailable) scheme.onTertiaryContainer else scheme.onSecondaryContainer,
-                        )
-                        Text(
-                            text = aiStatus.engineLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (aiStatus.geminiNanoAvailable) scheme.onTertiaryContainer else scheme.onSecondaryContainer,
-                        )
-                    }
-                }
-            }
-        }
-
+        // 1. PixelPlayer-inspired Sculptural Prompt Studio with docked pill search/prompt bar.
         item(key = "aidj:composer") {
-            val buildInteraction = remember { MutableInteractionSource() }
+            val goInteraction = remember { MutableInteractionSource() }
             Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = scheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(34.dp),
+                color = scheme.tertiaryContainer,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Immersive.Gutter, vertical = 10.dp),
+                    .padding(horizontal = Immersive.Gutter, vertical = 8.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.ai_dj_composer_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = scheme.onSurface,
+                Box(Modifier.fillMaxWidth()) {
+                    // Playful MaterialShapes ambient emblem tucked into the corner
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 26.dp, y = (-24).dp)
+                            .size(124.dp)
+                            .rotate(18f)
+                            .clip(burstWatermark)
+                            .background(scheme.onTertiaryContainer.copy(alpha = 0.08f)),
                     )
-                    OutlinedTextField(
-                        value = prompt,
-                        onValueChange = onPromptChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text(stringResource(R.string.ai_dj_prompt_hint)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(18.dp),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { onSubmitPrompt(prompt) }),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = scheme.surfaceContainerLowest,
-                            unfocusedContainerColor = scheme.surfaceContainerLowest,
-                        ),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Button(
-                            onClick = { onSubmitPrompt(prompt) },
-                            enabled = prompt.isNotBlank(),
-                            shape = CircleShape,
-                            interactionSource = buildInteraction,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .expressivePress(buildInteraction),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.ai_dj_build_button),
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = scheme.onTertiaryContainer.copy(alpha = 0.14f),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = scheme.onTertiaryContainer,
+                                    )
+                                    Text(
+                                        text = aiStatus.engineLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = scheme.onTertiaryContainer,
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = stringResource(R.string.ai_dj_composer_title),
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = (-0.4).sp,
+                            ),
+                            color = scheme.onTertiaryContainer,
+                        )
+
+                        // Sleek PixelPlayer docked pill prompt bar with integrated Go button
+                        Surface(
+                            shape = CircleShape,
+                            color = scheme.surfaceContainerLowest,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 20.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                    if (prompt.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.ai_dj_prompt_hint),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = scheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = prompt,
+                                        onValueChange = onPromptChange,
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                            color = scheme.onSurface,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        cursorBrush = SolidColor(scheme.primary),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = { onSubmitPrompt(prompt) }),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                FilledIconButton(
+                                    onClick = { onSubmitPrompt(prompt) },
+                                    enabled = prompt.isNotBlank(),
+                                    shape = CircleShape,
+                                    interactionSource = goInteraction,
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = scheme.primary,
+                                        contentColor = scheme.onPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .expressivePress(goInteraction),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.AutoAwesome,
+                                        contentDescription = stringResource(R.string.ai_dj_build_button),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
+        // 2. Fun Sculptural Material 3 Expressive Vibe Preset Blocks (replaces plain text chips).
         item(key = "aidj:presets") {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = Immersive.Gutter, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = Immersive.Gutter, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(presets, key = { it }) { preset ->
-                    val selected = prompt.equals(preset, ignoreCase = true)
-                    val corner by animateDpAsState(
-                        targetValue = if (selected) 14.dp else 22.dp,
+                itemsIndexed(presets, key = { _, item -> item.label }) { index, spec ->
+                    val selected = prompt.equals(spec.label, ignoreCase = true)
+                    val chipInteraction = remember { MutableInteractionSource() }
+                    val blockCorner by animateDpAsState(
+                        targetValue = if (selected) 20.dp else 28.dp,
                         animationSpec = if (reduce) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-                        label = "preset-corner",
+                        label = "dj-preset-corner",
                     )
+                    val iconBadgeShape = rememberExpressiveMorphShape(
+                        from = spec.polygon,
+                        to = spec.selectedPolygon,
+                        morphed = selected,
+                        reduceMotion = reduce,
+                        label = "dj-preset-badge-$index",
+                    )
+                    val restBg = when (index % 3) {
+                        0 -> scheme.secondaryContainer
+                        1 -> scheme.surfaceContainerHighest
+                        else -> scheme.primaryContainer
+                    }
+                    val restFg = when (index % 3) {
+                        0 -> scheme.onSecondaryContainer
+                        1 -> scheme.onSurface
+                        else -> scheme.onPrimaryContainer
+                    }
                     val bg by animateColorAsState(
-                        targetValue = if (selected) scheme.primaryContainer else scheme.surfaceContainer,
-                        label = "preset-bg",
+                        targetValue = if (selected) scheme.primary else restBg,
+                        label = "dj-preset-bg",
                     )
                     val fg by animateColorAsState(
-                        targetValue = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
-                        label = "preset-fg",
+                        targetValue = if (selected) scheme.onPrimary else restFg,
+                        label = "dj-preset-fg",
                     )
-                    val chipInteraction = remember { MutableInteractionSource() }
+
                     Surface(
-                        onClick = { onSubmitPrompt(preset) },
-                        shape = RoundedCornerShape(corner),
+                        onClick = { onSubmitPrompt(spec.label) },
+                        shape = RoundedCornerShape(blockCorner),
                         color = bg,
                         interactionSource = chipInteraction,
-                        modifier = Modifier.expressivePress(chipInteraction),
+                        modifier = Modifier
+                            .width(146.dp)
+                            .height(114.dp)
+                            .expressivePress(chipInteraction),
                     ) {
-                        Text(
-                            text = preset,
-                            color = fg,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(iconBadgeShape)
+                                    .background(fg.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    spec.icon,
+                                    contentDescription = null,
+                                    tint = fg,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Text(
+                                text = spec.label,
+                                color = fg,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 16.sp,
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -336,75 +443,99 @@ internal fun ImmersiveAiDjContent(
                 }
             }
             else -> {
+                // 3. Playful Expressive DJ Set Hero Deck with sculpted overlapping artwork fan.
                 item(key = "aidj:hero") {
                     val playInteraction = remember { MutableInteractionSource() }
+                    val shuffleInteraction = remember { MutableInteractionSource() }
+                    val remixInteraction = remember { MutableInteractionSource() }
+                    val saveInteraction = remember { MutableInteractionSource() }
                     val candidateList = remember(result) { result.tracks.map { it.candidate } }
                     val hasLocal = remember(candidateList) { candidateList.any { it.localTrack != null } }
+                    val artCovers = remember(candidateList) {
+                        candidateList.map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(3)
+                    }
+
                     Surface(
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(36.dp),
                         color = scheme.primaryContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = Immersive.Gutter, vertical = 12.dp),
+                            .padding(horizontal = Immersive.Gutter, vertical = 10.dp),
                     ) {
                         Column(
-                            modifier = Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    tint = scheme.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.ai_dj_set_eyebrow),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = scheme.onPrimaryContainer.copy(alpha = 0.8f),
-                                )
-                            }
-                            Text(
-                                text = result.title,
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 28.sp,
-                                    lineHeight = 32.sp,
-                                ),
-                                color = scheme.onPrimaryContainer,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = result.djNote,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = scheme.onPrimaryContainer.copy(alpha = 0.88f),
-                            )
-                            if (result.intent.cueLabels.isNotEmpty()) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                Column(
+                                    modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    result.intent.cueLabels.forEach { cue ->
+                                    Text(
+                                        text = result.title,
+                                        style = MaterialTheme.typography.headlineMedium.copy(
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 27.sp,
+                                            lineHeight = 31.sp,
+                                            letterSpacing = (-0.5).sp,
+                                        ),
+                                        color = scheme.onPrimaryContainer,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = result.djNote,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = scheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (artCovers.isNotEmpty()) {
+                                    ExpressiveMiniArtCluster(
+                                        covers = artCovers,
+                                        cutoutColor = scheme.primaryContainer,
+                                    )
+                                }
+                            }
+
+                            if (result.intent.cueLabels.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    result.intent.cueLabels.forEachIndexed { idx, cue ->
+                                        val cueBg = if (idx % 2 == 0) {
+                                            scheme.surfaceContainerLowest.copy(alpha = 0.72f)
+                                        } else {
+                                            scheme.tertiaryContainer
+                                        }
+                                        val cueFg = if (idx % 2 == 0) {
+                                            scheme.onSurface
+                                        } else {
+                                            scheme.onTertiaryContainer
+                                        }
                                         Surface(
-                                            shape = CircleShape,
-                                            color = scheme.onPrimaryContainer.copy(alpha = 0.14f),
+                                            shape = if (idx % 2 == 0) CircleShape else RoundedCornerShape(12.dp),
+                                            color = cueBg,
                                         ) {
                                             Text(
                                                 text = cue,
                                                 style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = scheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                fontWeight = FontWeight.Bold,
+                                                color = cueFg,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                             )
                                         }
                                     }
                                 }
                             }
+
+                            // PixelPlayer-inspired Expressive transport bar
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -416,29 +547,39 @@ internal fun ImmersiveAiDjContent(
                                     interactionSource = playInteraction,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .height(54.dp)
                                         .expressivePress(playInteraction),
                                 ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.ai_dj_play_set), fontWeight = FontWeight.Bold)
+                                    Text(
+                                        stringResource(R.string.ai_dj_play_set),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                    )
                                 }
                                 FilledTonalIconButton(
                                     onClick = { onPlay(result.title, candidateList, 0, true) },
-                                    modifier = Modifier.size(48.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    interactionSource = shuffleInteraction,
+                                    modifier = Modifier.size(54.dp).expressivePress(shuffleInteraction),
                                 ) {
                                     Icon(Icons.Rounded.Shuffle, contentDescription = stringResource(R.string.ai_dj_shuffle_set))
                                 }
                                 FilledTonalIconButton(
                                     onClick = onRemix,
-                                    modifier = Modifier.size(48.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    interactionSource = remixInteraction,
+                                    modifier = Modifier.size(54.dp).expressivePress(remixInteraction),
                                 ) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.ai_dj_remix_set))
                                 }
                                 if (hasLocal) {
                                     FilledTonalIconButton(
                                         onClick = { onSaveLocal(result.title, candidateList) },
-                                        modifier = Modifier.size(48.dp),
+                                        shape = RoundedCornerShape(18.dp),
+                                        interactionSource = saveInteraction,
+                                        modifier = Modifier.size(54.dp).expressivePress(saveInteraction),
                                     ) {
                                         Icon(
                                             Icons.Rounded.BookmarkAdd,
@@ -484,6 +625,55 @@ internal fun ImmersiveAiDjContent(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ExpressiveMiniArtCluster(
+    covers: List<String>,
+    cutoutColor: androidx.compose.ui.graphics.Color,
+) {
+    val cookie = MaterialShapes.Cookie6Sided.toShape()
+    val clover = MaterialShapes.Clover4Leaf.toShape()
+    Box(
+        modifier = Modifier.size(92.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (covers.size >= 2) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(48.dp)
+                    .rotate(10f)
+                    .clip(clover)
+                    .border(2.5.dp, cutoutColor, clover),
+            ) {
+                ImmersiveCover(covers[1], Modifier.fillMaxSize(), shape = clover, border = false, placeholderIcon = Icons.Rounded.QueueMusic)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .size(64.dp)
+                .rotate(-5f)
+                .clip(cookie)
+                .border(3.dp, cutoutColor, cookie),
+        ) {
+            ImmersiveCover(covers[0], Modifier.fillMaxSize(), shape = cookie, border = false, placeholderIcon = Icons.Rounded.QueueMusic)
+        }
+        if (covers.size >= 3) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 2.dp, y = 2.dp)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .border(2.5.dp, cutoutColor, CircleShape),
+            ) {
+                ImmersiveCover(covers[2], Modifier.fillMaxSize(), shape = CircleShape, border = false, placeholderIcon = Icons.Rounded.QueueMusic)
             }
         }
     }
