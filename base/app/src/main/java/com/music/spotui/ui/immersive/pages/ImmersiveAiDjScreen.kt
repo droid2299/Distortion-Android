@@ -491,7 +491,7 @@ internal fun ImmersiveAiDjContent(
                                         text = result.djNote,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = scheme.onPrimaryContainer.copy(alpha = 0.85f),
-                                        maxLines = 3,
+                                        maxLines = 4,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
