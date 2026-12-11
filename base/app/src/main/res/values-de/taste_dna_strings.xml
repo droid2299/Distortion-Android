@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="taste_dna_title">Musik-DNA</string>
+    <string name="taste_dna_tab_my_dna">Meine DNA</string>
+    <string name="taste_dna_tab_match">Freunde-Match</string>
+    <string name="taste_dna_eyebrow">OFFLINE-KLANGPROFIL</string>
+    <string name="taste_dna_metrics_line">%1$d%% Entdecker · ~%2$d BPM · %3$d Wiedergaben</string>
+    <string name="taste_dna_nickname_label">Anzeigename</string>
+    <string name="taste_dna_qr_cd">Offline Musik-DNA QR-Code</string>
+    <string name="taste_dna_qr_hint">100 % Offline-Code — ohne Konto-IDs oder Server. Lass Freunde diesen QR-Code scannen oder einfügen.</string>
+    <string name="taste_dna_copy_code">Code kopieren</string>
+    <string name="taste_dna_share_card">Karte teilen</string>
+    <string name="taste_dna_copied_toast">Musik-DNA-Code kopiert</string>
+    <string name="taste_dna_match_prompt">Offline mit Freunden vergleichen</string>
+    <string name="taste_dna_scan_qr">QR-Code scannen</string>
+    <string name="taste_dna_paste_label">Oder DSTDNA1-Code einfügen</string>
+    <string name="taste_dna_compare_button">Klang-Match berechnen</string>
+    <string name="taste_dna_invalid_code">Ungültiger Distortion Musik-DNA-Code.</string>
+    <string name="taste_dna_scanner_unavailable">QR-Scanner nicht verfügbar — füge stattdessen den DSTDNA1-Code ein.</string>
+    <string name="taste_dna_match_with">KLANG-MATCH MIT %1$s</string>
+    <string name="taste_dna_match_breakdown">%1$d%% gemeinsame Künstler · %2$d%% Tageszeit-Sync</string>
+    <string name="taste_dna_shared_artists">Gemeinsame Künstler</string>
+    <string name="taste_dna_discoveries">Neues von %1$s entdecken</string>
+    <string name="taste_dna_share_match">Match-Poster teilen</string>
+    <string name="taste_dna_headline_soulmates">Klang-Seelenverwandte</string>
+    <string name="taste_dna_headline_high">Hohe Wellenlänge</string>
+    <string name="taste_dna_headline_groove">Gemeinsamer Groove</string>
+    <string name="taste_dna_headline_discovery">Entdecker-Duo</string>
+</resources>

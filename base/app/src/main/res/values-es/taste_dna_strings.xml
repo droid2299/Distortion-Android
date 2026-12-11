@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="taste_dna_title">ADN Musical</string>
+    <string name="taste_dna_tab_my_dna">Mi ADN</string>
+    <string name="taste_dna_tab_match">Compatibilidad</string>
+    <string name="taste_dna_eyebrow">HUELLA SONORA SIN CONEXIÓN</string>
+    <string name="taste_dna_metrics_line">%1$d%% Explorador · ~%2$d BPM · %3$d escuchas</string>
+    <string name="taste_dna_nickname_label">Apodo en la tarjeta</string>
+    <string name="taste_dna_qr_cd">Código QR de ADN Musical sin conexión</string>
+    <string name="taste_dna_qr_hint">Código 100% sin conexión — sin IDs ni servidores. Deja que un amigo escanee este QR o pegue tu código.</string>
+    <string name="taste_dna_copy_code">Copiar código</string>
+    <string name="taste_dna_share_card">Compartir tarjeta</string>
+    <string name="taste_dna_copied_toast">Código ADN Musical copiado</string>
+    <string name="taste_dna_match_prompt">Comparar con un amigo sin conexión</string>
+    <string name="taste_dna_scan_qr">Escanear QR de un amigo</string>
+    <string name="taste_dna_paste_label">O pega un código DSTDNA1</string>
+    <string name="taste_dna_compare_button">Calcular afinidad</string>
+    <string name="taste_dna_invalid_code">Ese no parece un código ADN Musical válido de Distortion.</string>
+    <string name="taste_dna_scanner_unavailable">Escáner QR no disponible en este dispositivo — pega el código DSTDNA1.</string>
+    <string name="taste_dna_match_with">AFINIDAD SONORA CON %1$s</string>
+    <string name="taste_dna_match_breakdown">%1$d%% artistas en común · %2$d%% sincronía horaria</string>
+    <string name="taste_dna_shared_artists">Artistas en común</string>
+    <string name="taste_dna_discoveries">Novedades para explorar de %1$s</string>
+    <string name="taste_dna_share_match">Compartir póster</string>
+    <string name="taste_dna_headline_soulmates">Almas Sonoras</string>
+    <string name="taste_dna_headline_high">Alta Sintonía</string>
+    <string name="taste_dna_headline_groove">Ritmo Compartido</string>
+    <string name="taste_dna_headline_discovery">Dúo de Descubrimiento</string>
+</resources>

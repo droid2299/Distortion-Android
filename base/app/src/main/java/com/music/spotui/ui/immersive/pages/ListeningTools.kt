@@ -28,6 +28,11 @@ internal fun ListeningTools(nav: NavController) {
             }
         }
         item {
+            FilledTonalButton(onClick = { nav.navigate(Routes.TasteDna.route) }) {
+                Text(stringResource(R.string.taste_dna_title))
+            }
+        }
+        item {
             FilledTonalButton(onClick = { nav.navigate(Routes.VibeFlow.route) }) {
                 Text(stringResource(R.string.vibe_flow_title))
             }

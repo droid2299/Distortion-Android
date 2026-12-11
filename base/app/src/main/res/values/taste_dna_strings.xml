@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="taste_dna_title">Taste DNA</string>
+    <string name="taste_dna_tab_my_dna">My DNA</string>
+    <string name="taste_dna_tab_match">Friend Match</string>
+    <string name="taste_dna_eyebrow">OFFLINE SONIC FINGERPRINT</string>
+    <string name="taste_dna_metrics_line">%1$d%% Explorer · ~%2$d BPM · %3$d plays</string>
+    <string name="taste_dna_nickname_label">Card nickname</string>
+    <string name="taste_dna_qr_cd">Offline Taste DNA QR code</string>
+    <string name="taste_dna_qr_hint">100% offline code — zero account IDs or servers. Let a friend scan this QR or paste your code.</string>
+    <string name="taste_dna_copy_code">Copy code</string>
+    <string name="taste_dna_share_card">Share card</string>
+    <string name="taste_dna_copied_toast">Taste DNA code copied</string>
+    <string name="taste_dna_match_prompt">Compare with a friend offline</string>
+    <string name="taste_dna_scan_qr">Scan friend’s QR code</string>
+    <string name="taste_dna_paste_label">Or paste a DSTDNA1 code</string>
+    <string name="taste_dna_compare_button">Compute Sonic Match</string>
+    <string name="taste_dna_invalid_code">That doesn’t look like a valid Distortion Taste DNA code.</string>
+    <string name="taste_dna_scanner_unavailable">QR scanner unavailable on this device — paste the DSTDNA1 code instead.</string>
+    <string name="taste_dna_match_with">SONIC MATCH WITH %1$s</string>
+    <string name="taste_dna_match_breakdown">%1$d%% artist overlap · %2$d%% listening clock sync</string>
+    <string name="taste_dna_shared_artists">Shared artists</string>
+    <string name="taste_dna_discoveries">New to explore from %1$s</string>
+    <string name="taste_dna_share_match">Share match poster</string>
+    <string name="taste_dna_headline_soulmates">Sonic Soulmates</string>
+    <string name="taste_dna_headline_high">High Frequency Sync</string>
+    <string name="taste_dna_headline_groove">Shared Groove</string>
+    <string name="taste_dna_headline_discovery">Fresh Discovery Duo</string>
+</resources>
