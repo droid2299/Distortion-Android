@@ -27,9 +27,11 @@ Cloudflare Workers' free tier handles up to **100,000 requests/day** for free:
    - Name: `DISTORTION_ANON_COUNTER_URL`
    - Value: `https://distortion-count.<your-subdomain>.workers.dev/ping`
 6. Check your live DAU / MAU / version counts anytime:
-   ```bash
-   curl -H "Authorization: Bearer YOUR_STATS_TOKEN" \
-     https://distortion-count.<your-subdomain>.workers.dev/stats
-   ```
+   - **Public Open Telemetry Dashboard:** [droid2299.github.io/Distortion-Android/stats.html](https://droid2299.github.io/Distortion-Android/stats.html) (reads the 60-second edge-cached `/public-stats` endpoint)
+   - **Uncached Maintainer Endpoint:**
+     ```bash
+     curl -H "Authorization: Bearer YOUR_STATS_TOKEN" \
+       https://distortion-count.<your-subdomain>.workers.dev/stats
+     ```
 
 *(Local and fork builds without `DISTORTION_ANON_COUNTER_URL` configured send zero network requests.)*

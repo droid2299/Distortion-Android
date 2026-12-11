@@ -1,0 +1,1617 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      var s = localStorage.getItem("color-scheme");
+      if (s === "light" || s === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = s;
+      }
+    } catch (e) {}
+  </script>
+  <title>Distortion — Open Telemetry</title>
+  <meta name="description" content="Live, auditable active-user counts for Distortion for Android. Zero device IDs, zero IP logging, zero third-party analytics SDKs.">
+  <meta property="og:title" content="Distortion — Open Telemetry">
+  <meta property="og:description" content="Live active-user counts powered by a 100-line open-source Cloudflare Worker with zero tracking, zero IDs, and zero IP logs.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://droid2299.github.io/Distortion-Android/stats.html">
+  <link rel="icon" type="image/png" href="icon.png">
+  <style>
+    /* ==========================================================================
+       Distortion Open Telemetry — Editorial Design System
+       System-following light-dark() palette, tabular typography, container queries
+       ========================================================================== */
+    :root {
+      /* Raw color tokens */
+      --bg-light: #f5f5f7;
+      --bg-dark: #08080a;
+      --surface-light: #ffffff;
+      --surface-dark: #111114;
+      --surface-subtle-light: #ececf0;
+      --surface-subtle-dark: #18181d;
+      --nav-bg-light: rgba(245, 245, 247, 0.82);
+      --nav-bg-dark: rgba(10, 10, 13, 0.82);
+
+      --ink-light: #161618;
+      --ink-dark: #f4f4f6;
+      --muted-light: #5c5c63;
+      --muted-dark: #8f8f99;
+      --faint-light: #8a8a94;
+      --faint-dark: #63636e;
+
+      --line-light: rgba(22, 22, 24, 0.10);
+      --line-dark: rgba(255, 255, 255, 0.10);
+      --line-strong-light: rgba(22, 22, 24, 0.18);
+      --line-strong-dark: rgba(255, 255, 255, 0.18);
+
+      --signal-light: #0d7a38;
+      --signal-dark: #25d966;
+      --signal-ink-light: #ffffff;
+      --signal-ink-dark: #031c0c;
+      --signal-soft-light: rgba(13, 122, 56, 0.10);
+      --signal-soft-dark: rgba(37, 217, 102, 0.13);
+
+      --series-2-light: #3b3b42;
+      --series-2-dark: #c8c8d2;
+      --series-3-light: #7c7c87;
+      --series-3-dark: #747482;
+      --series-4-light: #b6b6c2;
+      --series-4-dark: #454550;
+
+      /* Fallback defaults (light) */
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-subtle: var(--surface-subtle-light);
+      --nav-bg: var(--nav-bg-light);
+      --ink: var(--ink-light);
+      --muted: var(--muted-light);
+      --faint: var(--faint-light);
+      --line: var(--line-light);
+      --line-strong: var(--line-strong-light);
+      --signal: var(--signal-light);
+      --signal-ink: var(--signal-ink-light);
+      --signal-soft: var(--signal-soft-light);
+      --series-2: var(--series-2-light);
+      --series-3: var(--series-3-light);
+      --series-4: var(--series-4-light);
+
+      /* Fallback for browsers without light-dark() */
+      @media (prefers-color-scheme: dark) {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-subtle: var(--surface-subtle-dark);
+        --nav-bg: var(--nav-bg-dark);
+        --ink: var(--ink-dark);
+        --muted: var(--muted-dark);
+        --faint: var(--faint-dark);
+        --line: var(--line-dark);
+        --line-strong: var(--line-strong-dark);
+        --signal: var(--signal-dark);
+        --signal-ink: var(--signal-ink-dark);
+        --signal-soft: var(--signal-soft-dark);
+        --series-2: var(--series-2-dark);
+        --series-3: var(--series-3-dark);
+        --series-4: var(--series-4-dark);
+      }
+
+      /* Modern light-dark() tokens (automatically react to color-scheme override) */
+      @supports (color: light-dark(white, black)) {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-subtle: light-dark(var(--surface-subtle-light), var(--surface-subtle-dark));
+        --nav-bg: light-dark(var(--nav-bg-light), var(--nav-bg-dark));
+        --ink: light-dark(var(--ink-light), var(--ink-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --faint: light-dark(var(--faint-light), var(--faint-dark));
+        --line: light-dark(var(--line-light), var(--line-dark));
+        --line-strong: light-dark(var(--line-strong-light), var(--line-strong-dark));
+        --signal: light-dark(var(--signal-light), var(--signal-dark));
+        --signal-ink: light-dark(var(--signal-ink-light), var(--signal-ink-dark));
+        --signal-soft: light-dark(var(--signal-soft-light), var(--signal-soft-dark));
+        --series-2: light-dark(var(--series-2-light), var(--series-2-dark));
+        --series-3: light-dark(var(--series-3-light), var(--series-3-dark));
+        --series-4: light-dark(var(--series-4-light), var(--series-4-dark));
+      }
+
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, monospace;
+
+      --radius-lg: 20px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --max-w: 1120px;
+
+      color-scheme: light dark;
+      accent-color: var(--signal);
+      scrollbar-color: var(--faint) transparent;
+
+      &:has(> head > meta[name="color-scheme"][content="dark"]) {
+        color-scheme: dark;
+      }
+      &:has(> head > meta[name="color-scheme"][content="light"]) {
+        color-scheme: light;
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      background: var(--bg);
+      color: var(--ink);
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      min-block-size: 100dvb;
+      font-family: var(--font-sans);
+      font-size: 1rem;
+      line-height: 1.5;
+      background: var(--bg);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      overflow-x: clip;
+    }
+
+    img, svg {
+      display: block;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--signal);
+      outline-offset: 3px;
+      border-radius: 6px;
+    }
+
+    .sr-only {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .num {
+      font-variant-numeric: tabular-nums lining-nums;
+      font-feature-settings: "tnum" 1, "lnum" 1;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+    }
+
+    .shell {
+      inline-size: 100%;
+      max-inline-size: var(--max-w);
+      margin-inline: auto;
+      padding-inline: clamp(1rem, 3vw, 2rem);
+    }
+
+    /* ---------------- Sticky Editorial Sub-Nav ---------------- */
+    .subnav {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 40;
+      min-block-size: 3.375rem;
+      display: flex;
+      align-items: center;
+      background: var(--nav-bg);
+      backdrop-filter: saturate(180%) blur(18px);
+      -webkit-backdrop-filter: saturate(180%) blur(18px);
+      border-block-end: 1px solid var(--line);
+    }
+
+    .subnav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem 1.25rem;
+      padding-block: 0.5rem;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.625rem;
+      font-size: 1.0625rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .brand img {
+      inline-size: 1.5rem;
+      block-size: 1.5rem;
+      border-radius: 6px;
+    }
+
+    .brand-divider {
+      color: var(--faint);
+      font-weight: 400;
+    }
+
+    .brand-section {
+      color: var(--muted);
+      font-weight: 500;
+      font-size: 0.9375rem;
+    }
+
+    .nav-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.25rem 1.25rem;
+      font-size: 0.8125rem;
+    }
+
+    .nav-link {
+      color: var(--muted);
+      padding-block: 0.25rem;
+      transition: color 140ms ease;
+    }
+
+    .nav-link:hover {
+      color: var(--ink);
+    }
+
+    .nav-link[aria-current="page"] {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+    }
+
+    /* Two-state color-scheme toggle (pure CSS branching for active icon) */
+    .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-inline-size: 2.125rem;
+      min-block-size: 2.125rem;
+      padding: 0.375rem;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--surface);
+      cursor: pointer;
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+
+    .theme-toggle:hover {
+      border-color: var(--line-strong);
+      background: var(--surface-subtle);
+    }
+
+    .theme-toggle .icon-sun,
+    .theme-toggle .icon-moon {
+      inline-size: 1rem;
+      block-size: 1rem;
+    }
+
+    /* Default (OS light, no override): show moon + "Switch to dark theme" */
+    .theme-toggle .state-dark-active { display: none; }
+    .theme-toggle .state-light-active { display: inline-flex; }
+
+    /* OS dark with no light override: show sun + "Switch to light theme" */
+    @media (prefers-color-scheme: dark) {
+      :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-toggle .state-dark-active {
+        display: inline-flex;
+      }
+      :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-toggle .state-light-active {
+        display: none;
+      }
+    }
+
+    /* Explicit dark override: show sun */
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-toggle .state-dark-active {
+      display: inline-flex;
+    }
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-toggle .state-light-active {
+      display: none;
+    }
+
+    /* Explicit light override: show moon */
+    :root:has(> head > meta[name="color-scheme"][content="light"]) .theme-toggle .state-dark-active {
+      display: none;
+    }
+    :root:has(> head > meta[name="color-scheme"][content="light"]) .theme-toggle .state-light-active {
+      display: inline-flex;
+    }
+
+    @media (max-width: 720px) {
+      .subnav-inner {
+        flex-wrap: nowrap;
+      }
+      .brand-divider,
+      .brand-section,
+      .nav-group {
+        display: none;
+      }
+    }
+
+    .cta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.4375rem 0.9375rem;
+      border-radius: 999px;
+      background: var(--ink);
+      color: var(--bg);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      transition: opacity 140ms ease;
+    }
+
+    .cta-pill:hover {
+      opacity: 0.86;
+    }
+
+    /* ---------------- Editorial Masthead ---------------- */
+    main {
+      padding-block: clamp(1.5rem, 3vw, 2.375rem) clamp(3rem, 6vw, 4.75rem);
+    }
+
+    .masthead {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1.125rem 2rem;
+      padding-block-end: 1.5rem;
+      border-block-end: 1px solid var(--line);
+    }
+
+    .masthead-copy {
+      max-inline-size: 40rem;
+    }
+
+    .eyebrow {
+      margin: 0 0 0.75rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    .live-dot {
+      inline-size: 0.5rem;
+      block-size: 0.5rem;
+      border-radius: 999px;
+      background: var(--signal);
+      flex: 0 0 auto;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .live-dot[data-state="live"] {
+        animation: pulse-signal 2.6s ease-in-out infinite;
+      }
+      @keyframes pulse-signal {
+        0%, 100% { box-shadow: 0 0 0 0 var(--signal-soft); }
+        50% { box-shadow: 0 0 0 6px transparent; }
+      }
+    }
+
+    .live-dot[data-state="error"] {
+      background: #d94336;
+      animation: none;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(2.125rem, 1.4rem + 2.6vw, 3.5rem);
+      font-weight: 650;
+      line-height: 1.06;
+      letter-spacing: -0.035em;
+      text-wrap: balance;
+    }
+
+    .masthead-lead {
+      margin: 0.875rem 0 0;
+      color: var(--muted);
+      font-size: clamp(1rem, 0.94rem + 0.25vw, 1.125rem);
+      line-height: 1.55;
+      max-inline-size: 56ch;
+      text-wrap: pretty;
+    }
+
+    .masthead-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.625rem;
+    }
+
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.4375rem 0.75rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface);
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .btn-ghost {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4375rem;
+      padding: 0.4375rem 0.8125rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      border-color: var(--line-strong);
+      background: var(--surface-subtle);
+    }
+
+    .btn-ghost:disabled {
+      opacity: 0.55;
+      cursor: progress;
+    }
+
+    .btn-ghost svg {
+      inline-size: 0.875rem;
+      block-size: 0.875rem;
+    }
+
+    .error-banner {
+      margin-block-start: 1.25rem;
+      padding: 0.875rem 1.125rem;
+      border-radius: var(--radius-md);
+      border: 1px solid rgba(217, 67, 54, 0.35);
+      background: rgba(217, 67, 54, 0.08);
+      font-size: 0.875rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .error-banner[hidden] {
+      display: none;
+    }
+
+    /* ---------------- Primary Asymmetric Telemetry Workspace ---------------- */
+    .workspace {
+      margin-block-start: 1.5rem;
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 1.25rem;
+      align-items: start;
+    }
+
+    @media (max-width: 920px) {
+      .workspace {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    .card {
+      container-type: inline-size;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: clamp(1.25rem, 2.5vw, 1.75rem);
+      display: grid;
+      gap: 1.375rem;
+      min-inline-size: 0;
+    }
+
+    .card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem 1rem;
+    }
+
+    .card-kicker {
+      margin: 0;
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .card-title {
+      margin: 0.25rem 0 0;
+      font-size: 1.125rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      text-wrap: balance;
+    }
+
+    /* Hero KPI Block inside Primary Panel */
+    .hero-kpi {
+      display: grid;
+      gap: 1.25rem;
+    }
+
+    .hero-kpi-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem 1.5rem;
+    }
+
+    .kpi-giant {
+      margin: 0;
+      font-size: clamp(3rem, 2rem + 3.6vw, 4.75rem);
+      font-weight: 650;
+      line-height: 0.98;
+      letter-spacing: -0.045em;
+    }
+
+    .kpi-caption {
+      margin: 0.5rem 0 0;
+      font-size: 0.875rem;
+      color: var(--muted);
+    }
+
+    .month-select {
+      font: inherit;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      padding: 0.375rem 0.6875rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--ink);
+      cursor: pointer;
+    }
+
+    .kpi-rail {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.75rem;
+      padding-block: 1rem;
+      border-block: 1px solid var(--line);
+    }
+
+    @container (inline-size < 460px) {
+      .kpi-rail {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .rail-item {
+      display: grid;
+      gap: 0.25rem;
+      min-inline-size: 0;
+    }
+
+    .rail-label {
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .rail-value {
+      font-size: clamp(1.25rem, 1.05rem + 0.6vw, 1.625rem);
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      line-height: 1.15;
+    }
+
+    .rail-sub {
+      font-size: 0.75rem;
+      color: var(--faint);
+      font-family: var(--font-mono);
+    }
+
+    /* Segmented Radio Range Control (no layout shift on check) */
+    .range-group {
+      margin: 0;
+      padding: 0.1875rem;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--bg);
+      display: inline-flex;
+      gap: 0.125rem;
+    }
+
+    .range-group legend {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .range-opt {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      padding: 0.3125rem 0.6875rem;
+      border-radius: 7px;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--muted);
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+
+    .range-opt input {
+      position: absolute;
+      opacity: 0;
+      inset: 0;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    .range-opt:has(input:checked) {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    .range-opt:has(input:focus-visible) {
+      outline: 2px solid var(--signal);
+      outline-offset: 2px;
+    }
+
+    /* Precision SVG Chart */
+    .chart-figure {
+      margin: 0;
+      display: grid;
+      gap: 0.75rem;
+    }
+
+    .chart-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .chart-readout {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.375rem 0.75rem;
+      font-size: 0.8125rem;
+      min-block-size: 1.5rem;
+    }
+
+    .readout-date {
+      font-family: var(--font-mono);
+      color: var(--muted);
+    }
+
+    .readout-val {
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .readout-share {
+      font-family: var(--font-mono);
+      color: var(--signal);
+      font-size: 0.75rem;
+    }
+
+    .chart-stage {
+      position: relative;
+      inline-size: 100%;
+      aspect-ratio: 16 / 6.2;
+      min-block-size: 11.25rem;
+    }
+
+    @container (inline-size < 460px) {
+      .chart-stage {
+        aspect-ratio: 4 / 3;
+      }
+    }
+
+    .chart-svg {
+      inline-size: 100%;
+      block-size: 100%;
+      overflow: visible;
+    }
+
+    .chart-grid-line {
+      stroke: var(--line);
+      stroke-width: 1;
+      stroke-dasharray: 2 4;
+    }
+
+    .chart-axis-line {
+      stroke: var(--line-strong);
+      stroke-width: 1;
+    }
+
+    .chart-tick-label {
+      fill: var(--faint);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .chart-area {
+      fill: url(#signalAreaGrad);
+    }
+
+    .chart-line {
+      fill: none;
+      stroke: var(--signal);
+      stroke-width: 2.25;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .chart-crosshair {
+      stroke: var(--line-strong);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+      pointer-events: none;
+    }
+
+    .chart-dot {
+      fill: var(--surface);
+      stroke: var(--signal);
+      stroke-width: 2;
+      transition: r 120ms ease;
+      cursor: pointer;
+    }
+
+    .chart-dot[data-active="true"],
+    .chart-dot:hover,
+    .chart-dot:focus-visible {
+      fill: var(--signal);
+      stroke: var(--surface);
+      stroke-width: 2.5;
+      outline: none;
+    }
+
+    .chart-dot-muted {
+      fill: var(--faint);
+      opacity: 0.45;
+      cursor: pointer;
+    }
+
+    .chart-footnote {
+      margin: 0;
+      font-size: 0.75rem;
+      color: var(--faint);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.5rem 1rem;
+    }
+
+    /* ---------------- Right Companion Stack ---------------- */
+    .side-stack {
+      display: grid;
+      gap: 1.25rem;
+    }
+
+    /* Release Adoption Stacked Bar */
+    .adoption-bar {
+      display: flex;
+      gap: 3px;
+      block-size: 0.75rem;
+      border-radius: 999px;
+      overflow: clip;
+      background: var(--surface-subtle);
+    }
+
+    .adoption-seg {
+      block-size: 100%;
+      min-inline-size: 6px;
+      transition: flex-grow 260ms ease;
+    }
+
+    .version-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: 0.625rem;
+    }
+
+    .version-row {
+      display: grid;
+      grid-template-columns: auto 1fr auto auto;
+      align-items: center;
+      gap: 0.625rem;
+      padding-block: 0.5rem;
+      border-block-end: 1px solid var(--line);
+      font-size: 0.875rem;
+    }
+
+    .version-row:last-child {
+      border-block-end: 0;
+      padding-block-end: 0;
+    }
+
+    .swatch {
+      inline-size: 0.625rem;
+      block-size: 0.625rem;
+      border-radius: 3px;
+    }
+
+    .ver-tag {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .ver-badge {
+      font-family: var(--font-sans);
+      font-size: 0.6875rem;
+      font-weight: 600;
+      padding: 0.125rem 0.4375rem;
+      border-radius: 999px;
+      background: var(--signal-soft);
+      color: var(--signal);
+    }
+
+    .ver-count {
+      font-weight: 600;
+    }
+
+    .ver-pct {
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      color: var(--muted);
+      min-inline-size: 3.25rem;
+      text-align: end;
+    }
+
+    /* Monthly History Bars */
+    .month-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: 0.875rem;
+    }
+
+    .month-row {
+      display: grid;
+      gap: 0.375rem;
+    }
+
+    .month-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-size: 0.875rem;
+    }
+
+    .month-track {
+      block-size: 0.5rem;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      overflow: clip;
+    }
+
+    .month-fill {
+      block-size: 100%;
+      border-radius: 999px;
+      background: var(--signal);
+    }
+
+    /* ---------------- Section Divider & Responsive Daily Ledger ---------------- */
+    .section {
+      margin-block-start: clamp(2rem, 4vw, 3rem);
+      display: grid;
+      gap: 1.125rem;
+    }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem 1.5rem;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: clamp(1.25rem, 1.05rem + 0.7vw, 1.625rem);
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      text-wrap: balance;
+    }
+
+    .section-desc {
+      margin: 0;
+      font-size: 0.875rem;
+      color: var(--muted);
+    }
+
+    /* Responsive Table following Modern Web Guidance */
+    .table-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      overflow: clip;
+    }
+
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(28rem, 70dvb);
+      container-type: inline-size;
+      overscroll-behavior: contain;
+    }
+
+    table.ledger {
+      inline-size: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.875rem;
+      --label-1: "Date (UTC)";
+      --label-2: "Daily Active";
+      --label-3: "Share of Month";
+      --label-4: "7-Day Avg";
+    }
+
+    table.ledger caption {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    table.ledger thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 2;
+      background: var(--surface-subtle);
+    }
+
+    table.ledger th,
+    table.ledger td {
+      padding: 0.8125rem 1.25rem;
+      text-align: start;
+      border-block-end: 1px solid var(--line);
+      white-space: nowrap;
+    }
+
+    table.ledger thead th {
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: var(--muted);
+      text-wrap: balance;
+    }
+
+    table.ledger thead th.is-num,
+    table.ledger tbody td.is-num {
+      text-align: end;
+    }
+
+    .sort-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      border: 0;
+      padding: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      letter-spacing: inherit;
+      cursor: pointer;
+    }
+
+    .sort-btn:hover {
+      color: var(--ink);
+    }
+
+    .sort-ind {
+      font-size: 0.6875rem;
+      color: var(--signal);
+    }
+
+    table.ledger tbody th {
+      position: sticky;
+      inset-inline-start: 0;
+      z-index: 1;
+      background: var(--surface);
+      font-family: var(--font-mono);
+      font-weight: 500;
+    }
+
+    table.ledger tbody tr:last-child th,
+    table.ledger tbody tr:last-child td {
+      border-block-end: 0;
+    }
+
+    table.ledger tbody tr:hover th,
+    table.ledger tbody tr:hover td {
+      background: var(--surface-subtle);
+    }
+
+    .bar-cell {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.625rem;
+    }
+
+    .mini-bar {
+      inline-size: 4.5rem;
+      block-size: 0.3125rem;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      overflow: clip;
+    }
+
+    .mini-bar > span {
+      display: block;
+      block-size: 100%;
+      background: var(--signal);
+      border-radius: 999px;
+    }
+
+    @container (inline-size < 540px) {
+      table.ledger,
+      table.ledger thead,
+      table.ledger tbody,
+      table.ledger tr,
+      table.ledger th,
+      table.ledger td {
+        display: block;
+      }
+
+      table.ledger thead {
+        display: none;
+      }
+
+      table.ledger tbody {
+        padding: 0.75rem;
+        display: grid;
+        gap: 0.75rem;
+      }
+
+      table.ledger tbody tr {
+        border: 1px solid var(--line);
+        border-radius: var(--radius-md);
+        overflow: clip;
+        background: var(--surface);
+      }
+
+      table.ledger tbody th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        background: var(--surface-subtle);
+        padding: 0.625rem 0.875rem;
+        font-size: 0.8125rem;
+      }
+
+      table.ledger tbody td {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0.5625rem 0.875rem;
+        text-align: end;
+      }
+
+      table.ledger tbody td:nth-child(2)::before { content: var(--label-2); color: var(--muted); }
+      table.ledger tbody td:nth-child(3)::before { content: var(--label-3); color: var(--muted); }
+      table.ledger tbody td:nth-child(4)::before { content: var(--label-4); color: var(--muted); }
+    }
+
+    /* ---------------- Privacy & Audit Contract Band ---------------- */
+    .audit-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+      gap: 1.25rem;
+    }
+
+    @media (max-width: 860px) {
+      .audit-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    .spec-list {
+      margin: 0;
+      display: grid;
+      gap: 0;
+    }
+
+    .spec-row {
+      display: grid;
+      grid-template-columns: minmax(8.5rem, 11rem) minmax(0, 1fr);
+      gap: 0.5rem 1rem;
+      padding-block: 0.75rem;
+      border-block-end: 1px solid var(--line);
+      font-size: 0.875rem;
+    }
+
+    .spec-row:first-child {
+      padding-block-start: 0;
+    }
+
+    .spec-row:last-child {
+      border-block-end: 0;
+      padding-block-end: 0;
+    }
+
+    @container (inline-size < 420px) {
+      .spec-row {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    .spec-row dt {
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .spec-row dd {
+      margin: 0;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }
+
+    .code-block {
+      margin: 0;
+      padding: 0.9375rem 1.0625rem;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--line);
+      background: var(--bg);
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      line-height: 1.55;
+      overflow-x: auto;
+      color: var(--ink);
+    }
+
+    .code-block.endpoint-block {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .code-key { color: var(--muted); }
+    .code-str { color: var(--signal); }
+
+    details.raw-audit {
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      background: var(--bg);
+      overflow: clip;
+    }
+
+    details.raw-audit summary {
+      padding: 0.75rem 1rem;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    details.raw-audit summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.raw-audit summary::after {
+      content: "+";
+      font-family: var(--font-mono);
+      font-size: 1rem;
+      color: var(--muted);
+    }
+
+    details.raw-audit[open] summary::after {
+      content: "−";
+    }
+
+    details.raw-audit .raw-body {
+      padding: 0 1rem 1rem;
+      display: grid;
+      gap: 0.75rem;
+    }
+
+    .audit-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.625rem;
+      align-items: center;
+    }
+
+    .text-link {
+      font-size: 0.8125rem;
+      font-weight: 500;
+      color: var(--signal);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .text-link:hover {
+      opacity: 0.82;
+    }
+
+    /* ---------------- Footer ---------------- */
+    footer.site-footer {
+      border-block-start: 1px solid var(--line);
+      padding-block: 1.75rem 2.5rem;
+      font-size: 0.8125rem;
+      color: var(--muted);
+    }
+
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1.5rem;
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem 1.25rem;
+    }
+
+    .footer-links a:hover {
+      color: var(--ink);
+    }
+
+    /* Skeleton loading state */
+    .is-loading .kpi-giant,
+    .is-loading .rail-value {
+      opacity: 0.35;
+    }
+  </style>
+</head>
+<body class="is-loading">
+  <header class="subnav">
+    <div class="shell subnav-inner">
+      <a class="brand" href="index.html">
+        <img src="icon.png" alt="" width="24" height="24">
+        <span>Distortion</span>
+        <span class="brand-divider" aria-hidden="true">/</span>
+        <span class="brand-section">Open Telemetry</span>
+      </a>
+
+      <nav class="nav-group" aria-label="Primary">
+        <a class="nav-link" href="index.html">Overview</a>
+        <a class="nav-link" href="index.html#highlights">Features</a>
+        <a class="nav-link" href="stats.html" aria-current="page">Live Stats</a>
+        <a class="nav-link" href="https://github.com/droid2299/Distortion-Android/blob/main/docs/anon_counter_worker.js" target="_blank" rel="noopener">Worker Source</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button type="button" class="theme-toggle" id="themeToggle">
+          <span class="state-dark-active">
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <span class="sr-only">Switch to light theme</span>
+          </span>
+          <span class="state-light-active">
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
+            </svg>
+            <span class="sr-only">Switch to dark theme</span>
+          </span>
+        </button>
+        <a class="cta-pill" href="https://github.com/droid2299/Distortion-Android/releases/latest">Download APK</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- Editorial Masthead -->
+    <section class="masthead" aria-labelledby="page-title">
+      <div class="masthead-copy">
+        <p class="eyebrow">
+          <span class="live-dot" id="liveDot" data-state="loading" aria-hidden="true"></span>
+          <span>OPEN TELEMETRY · ZERO-ID COUNTER</span>
+        </p>
+        <h1 id="page-title">Distortion, in real time.</h1>
+        <p class="masthead-lead">
+          Live daily and monthly active installs reported by Distortion for Android. Deduplication stays on-device with two local UTC dates—no identifiers, no IP logs, and no analytics SDKs.
+        </p>
+      </div>
+
+      <div class="masthead-controls">
+        <span class="status-chip" id="statusChip" role="status" aria-live="polite">Connecting…</span>
+        <button type="button" class="btn-ghost" id="refreshBtn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <polyline points="21 3 21 9 15 9"></polyline>
+          </svg>
+          <span>Refresh</span>
+        </button>
+      </div>
+    </section>
+
+    <div class="error-banner" id="errorBanner" role="alert" hidden>
+      <span id="errorMessage">Unable to reach the counter endpoint right now.</span>
+      <button type="button" class="btn-ghost" id="retryBtn">Try again</button>
+    </div>
+
+    <!-- Primary Asymmetric Telemetry Workspace -->
+    <section class="workspace" aria-label="Live active listener metrics">
+      <!-- Primary Panel: Monumental MAU + Interactive Daily SVG Timeline -->
+      <article class="card">
+        <div class="hero-kpi">
+          <div class="hero-kpi-top">
+            <div>
+              <p class="card-kicker">MONTHLY ACTIVE INSTALLS</p>
+              <p class="kpi-giant num" id="mauValue">—</p>
+              <p class="kpi-caption" id="mauCaption">Active devices this UTC month</p>
+            </div>
+            <div>
+              <label class="sr-only" for="monthSelect">Select UTC month</label>
+              <select class="month-select" id="monthSelect" aria-label="Select UTC month"></select>
+            </div>
+          </div>
+
+          <div class="kpi-rail">
+            <div class="rail-item">
+              <span class="rail-label">Daily Active (UTC Today)</span>
+              <span class="rail-value num" id="dauTodayValue">—</span>
+              <span class="rail-sub" id="dauTodayDate">—</span>
+            </div>
+            <div class="rail-item">
+              <span class="rail-label">Daily / Monthly Ratio</span>
+              <span class="rail-value num" id="stickinessValue">—</span>
+              <span class="rail-sub" id="peakDaySub">Peak day: —</span>
+            </div>
+            <div class="rail-item">
+              <span class="rail-label">Latest Release Share</span>
+              <span class="rail-value num" id="latestShareValue">—</span>
+              <span class="rail-sub" id="latestShareSub">—</span>
+            </div>
+          </div>
+        </div>
+
+        <figure class="chart-figure">
+          <div class="chart-toolbar">
+            <div class="chart-readout" id="chartReadout" aria-live="polite">
+              <span class="readout-date" id="readoutDate">Hover or focus any day</span>
+              <span class="readout-val num" id="readoutVal"></span>
+              <span class="readout-share num" id="readoutShare"></span>
+            </div>
+
+            <fieldset class="range-group" id="rangeGroup">
+              <legend>Timeframe</legend>
+              <label class="range-opt">
+                <input type="radio" name="range" value="7" checked>
+                <span>7D</span>
+              </label>
+              <label class="range-opt">
+                <input type="radio" name="range" value="30">
+                <span>30D</span>
+              </label>
+              <label class="range-opt">
+                <input type="radio" name="range" value="90">
+                <span>90D</span>
+              </label>
+            </fieldset>
+          </div>
+
+          <div class="chart-stage">
+            <svg class="chart-svg" id="dauChart" viewBox="0 0 680 280" role="img" aria-labelledby="chartTitle chartDesc">
+              <title id="chartTitle">Daily active installs over time</title>
+              <desc id="chartDesc">Interactive timeline showing anonymous daily active Distortion installs by UTC date.</desc>
+              <defs>
+                <linearGradient id="signalAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="var(--signal)" stop-opacity="0.24"></stop>
+                  <stop offset="100%" stop-color="var(--signal)" stop-opacity="0.00"></stop>
+                </linearGradient>
+              </defs>
+              <g id="chartGrid"></g>
+              <path id="chartArea" class="chart-area"></path>
+              <path id="chartLine" class="chart-line"></path>
+              <line id="chartCrosshair" class="chart-crosshair" x1="0" y1="0" x2="0" y2="0" hidden></line>
+              <g id="chartPoints"></g>
+              <g id="chartAxes"></g>
+            </svg>
+          </div>
+
+          <figcaption class="chart-footnote">
+            <span>Daily keys expire automatically after 90 days in Cloudflare KV.</span>
+            <span class="mono" id="windowSummary">UTC · Edge-cached 60s</span>
+          </figcaption>
+        </figure>
+      </article>
+
+      <!-- Companion Column: Version Mix + Monthly History -->
+      <div class="side-stack">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <p class="card-kicker">RELEASE ADOPTION</p>
+              <h2 class="card-title" id="versionTitle">Active versions</h2>
+            </div>
+            <span class="mono" style="font-size: 0.75rem; color: var(--muted);" id="versionTotalLabel">—</span>
+          </div>
+
+          <div class="adoption-bar" id="adoptionBar" aria-hidden="true"></div>
+          <ul class="version-list" id="versionList"></ul>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <p class="card-kicker">MONTHLY TRAJECTORY</p>
+              <h2 class="card-title">Recorded UTC months</h2>
+            </div>
+            <span class="mono" style="font-size: 0.75rem; color: var(--muted);" id="monthCountLabel">—</span>
+          </div>
+
+          <ul class="month-list" id="monthList"></ul>
+        </article>
+      </div>
+    </section>
+
+    <!-- Daily UTC Ledger (Accessible Responsive Table) -->
+    <section class="section" aria-labelledby="ledger-heading">
+      <div class="section-head">
+        <h2 class="section-title" id="ledger-heading">Daily UTC ledger</h2>
+        <p class="section-desc">Every recorded UTC day currently retained in Cloudflare KV.</p>
+      </div>
+
+      <div class="table-card">
+        <div tabindex="0" role="region" aria-labelledby="ledger-caption" class="table-wrapper">
+          <table class="ledger" id="ledgerTable">
+            <caption id="ledger-caption">Daily anonymous active installs recorded per UTC date</caption>
+            <thead>
+              <tr>
+                <th scope="col" aria-sort="descending">
+                  <button type="button" class="sort-btn" data-sort="date">
+                    <span>Date (UTC)</span>
+                    <span class="sort-ind" aria-hidden="true">↓</span>
+                  </button>
+                </th>
+                <th scope="col" class="is-num" aria-sort="none">
+                  <button type="button" class="sort-btn" data-sort="dau">
+                    <span>Daily Active</span>
+                    <span class="sort-ind" aria-hidden="true"></span>
+                  </button>
+                </th>
+                <th scope="col" class="is-num" aria-sort="none">
+                  <button type="button" class="sort-btn" data-sort="share">
+                    <span>Share of Month</span>
+                    <span class="sort-ind" aria-hidden="true"></span>
+                  </button>
+                </th>
+                <th scope="col" class="is-num" aria-sort="none">
+                  <button type="button" class="sort-btn" data-sort="avg7">
+                    <span>7-Day Avg</span>
+                    <span class="sort-ind" aria-hidden="true"></span>
+                  </button>
+                </th>
+              </tr>
+            </thead>
+            <tbody id="ledgerBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy & Wire Audit Contract -->
+    <section class="section" aria-labelledby="audit-heading">
+      <div class="section-head">
+        <h2 class="section-title" id="audit-heading">Proof, not promises.</h2>
+        <p class="section-desc">Everything transmitted from Distortion fits in 28 bytes and can be inspected inside the app.</p>
+      </div>
+
+      <div class="audit-grid">
+        <article class="card">
+          <div>
+            <p class="card-kicker">ARCHITECTURAL GUARANTEES</p>
+            <h3 class="card-title">How the zero-ID counter works</h3>
+          </div>
+
+          <dl class="spec-list">
+            <div class="spec-row">
+              <dt>Wire payload</dt>
+              <dd class="mono">{"d":true,"m":true,"v":"1.3"} <span style="color:var(--muted)">(~28 B)</span></dd>
+            </div>
+            <div class="spec-row">
+              <dt>Deduplication</dt>
+              <dd>Strictly local in Android <code>SharedPreferences</code> (<code>last_day</code>, <code>last_month</code>). Those strings never leave the device.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Zero identifiers</dt>
+              <dd>No <code>ANDROID_ID</code>, no random UUID, no device model, no account state, and no listening history.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>Edge logging</dt>
+              <dd>Cloudflare Workers Observability is explicitly disabled (<code>observability.enabled = false</code>); IP addresses are never read or stored.</dd>
+            </div>
+            <div class="spec-row">
+              <dt>User control</dt>
+              <dd>One-time opt-out notice before the first ping, plus a live payload inspector in <strong>Settings → App → Anonymous User Count</strong>.</dd>
+            </div>
+          </dl>
+        </article>
+
+        <article class="card">
+          <div>
+            <p class="card-kicker">LIVE ENDPOINT AUDIT</p>
+            <h3 class="card-title">Read-only public JSON</h3>
+          </div>
+
+          <pre class="code-block endpoint-block"><code><span class="code-key">GET</span> <span class="code-str">https://count.distortion-music.workers.dev/public-stats</span>
+<span class="code-key">Cache-Control:</span> public, max-age=60, s-maxage=60</code></pre>
+
+          <details class="raw-audit" id="rawDetails">
+            <summary>Inspect live JSON response</summary>
+            <div class="raw-body">
+              <pre class="code-block" id="rawJson">Loading…</pre>
+              <div class="audit-links">
+                <button type="button" class="btn-ghost" id="copyJsonBtn">Copy JSON</button>
+                <span class="mono" style="font-size: 0.75rem; color: var(--muted);" id="copyStatus" aria-live="polite"></span>
+              </div>
+            </div>
+          </details>
+
+          <div class="audit-links">
+            <a class="text-link" href="https://github.com/droid2299/Distortion-Android/blob/main/docs/anon_counter_worker.js" target="_blank" rel="noopener">Audit Worker code (GPL-3.0)</a>
+            <span style="color: var(--faint);" aria-hidden="true">·</span>
+            <a class="text-link" href="https://github.com/droid2299/Distortion-Android/blob/main/docs/ANONYMOUS_COUNTER.md" target="_blank" rel="noopener">Read technical spec</a>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <span>Distortion · Free &amp; Open-Source under GPL-3.0 · Zero trackers, zero ads.</span>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="https://github.com/droid2299/Distortion-Android" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/droid2299/Distortion-Android/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a href="https://count.distortion-music.workers.dev/public-stats" target="_blank" rel="noopener">Raw JSON</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="stats.js" defer></script>
+</body>
+</html>
