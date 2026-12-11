@@ -216,7 +216,8 @@ jobs:
           ./gradlew assembleRelease :app:collectApks \
             -PappVersionName="$VERSION" \
             -PappVersionCode="$((1000 + GITHUB_RUN_NUMBER))" \
-            -PupdateRepo="$GITHUB_REPOSITORY"
+            -PupdateRepo="$GITHUB_REPOSITORY" \
+            -PanonCounterUrl="${{ vars.DISTORTION_ANON_COUNTER_URL }}"
 
       # This version's section of CHANGELOG.md becomes the release description.
       - name: Release notes

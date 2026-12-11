@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="anon_counter_title">Anonyme Nutzerzählung</string>
+    <string name="anon_counter_settings_detail">Tägliche &amp; monatliche Zählung ohne IDs oder Tracking</string>
+    <string name="anon_counter_on_short">Ein</string>
+    <string name="anon_counter_off_short">Aus</string>
+    <string name="anon_counter_eyebrow">ANONYMER ZÄHLER OHNE ID</string>
+    <string name="anon_counter_state_on">Zählt anonym mit</string>
+    <string name="anon_counter_state_off">Deaktiviert</string>
+    <string name="anon_counter_hero_body">Hilft Distortion zu wissen, wie viele Menschen die App täglich und monatlich nutzen. Die Deduplizierung erfolgt lokal auf deinem Gerät nur anhand von Kalenderdaten—ohne Nutzer-IDs, ohne Profile und jederzeit abschaltbar.</string>
+    <string name="anon_counter_payload_header">EXAKT GESENDETE DATEN</string>
+    <string name="anon_counter_payload_title">Höchstens 1 winzige Anfrage pro UTC-Tag (~28 Bytes)</string>
+    <string name="anon_counter_payload_legend">d = erster Start heute · m = erster Start diesen Monat · v = grobe App-Version (Haupt.Neben)</string>
+    <string name="anon_counter_never_header">WAS NIEMALS GESENDET ODER GESPEICHERT WIRD</string>
+    <string name="anon_counter_never_ids">Keine Geräte-ID, Werbe-ID, zufällige UUID oder Kontodaten</string>
+    <string name="anon_counter_never_ip">Keine IP-Adressen, Header oder Standorte auf dem Server gespeichert</string>
+    <string name="anon_counter_never_music">Keine Songs, Playlists, Suchanfragen oder Hörverläufe</string>
+    <string name="anon_counter_never_sdks">Keine Drittanbieter-Analyse-SDKs, Cookies oder Werbe-Tracker</string>
+    <string name="anon_counter_status_header">LOKALER DEDUPLIZIERUNGSSTATUS</string>
+    <string name="anon_counter_last_daily">Letzte Tageszählung (UTC)</string>
+    <string name="anon_counter_last_monthly">Letzte Monatszählung (UTC)</string>
+    <string name="anon_counter_not_yet">Noch nicht</string>
+    <string name="anon_counter_endpoint_active">Der Open-Source-Zählserver ist für diesen Build konfiguriert. Kalenderdaten bleiben ausschließlich auf deinem Gerät.</string>
+    <string name="anon_counter_endpoint_unconfigured">Für diesen lokalen Build ist kein Zählserver konfiguriert, daher werden keine Netzwerkanfragen gesendet.</string>
+    <string name="anon_counter_notice_title">Anonyme Nutzerzählung</string>
+    <string name="anon_counter_notice_body">Um grob zu sehen, wie viele Menschen Distortion nutzen, sendet die App einmal täglich/monatlich ein anonymes +1 ohne IDs, ohne IP-Speicherung und ohne Hördaten. Du kannst es eingeschaltet lassen oder sofort deaktivieren:</string>
+    <string name="anon_counter_notice_keep">Eingeschaltet lassen</string>
+    <string name="anon_counter_notice_turn_off">Deaktivieren</string>
+</resources>
