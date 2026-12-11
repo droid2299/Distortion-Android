@@ -1,0 +1,7 @@
+- On-device Daily Mixes, Daylist, and Distortion Wrapped story + PNG share card
+- Smart Vibe Flow, On-Device Moods browser, and AI DJ (Gemini Nano / AICore)
+- Per-Headphone Auto-EQ with saved curves per Bluetooth, wired, or speaker output
+- Smart Sleep Timer with acoustic wind-down and Shake-to-Extend
+- Zero-Cloud AES-256-GCM Encrypted Backup & Restore
+- Opt-out zero-ID anonymous counter with payload inspector
+- Full Signed-In & Guest parity in Material 3 Expressive
