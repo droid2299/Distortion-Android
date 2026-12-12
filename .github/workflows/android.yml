@@ -148,6 +148,7 @@ jobs:
     needs: [unit-tests, debug-apk, optimized-apk]
     if: ${{ always() }}
     steps:
+      - uses: actions/checkout@v7
       - name: Verify required jobs succeeded
         working-directory: .
         env:
