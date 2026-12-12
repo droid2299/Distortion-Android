@@ -49,6 +49,13 @@ object LocalMixPlayback {
         val picked = ordered[safeIndex]
 
         val localIndex = resolveLocalIndex(context)
+        if (isGuest) {
+            val guestQueue = buildGuestQueue(ordered, localIndex) ?: return false
+            withContext(Dispatchers.Main) {
+                LocalPlayer.play(guestQueue, safeIndex, shuffle = false, context = mixTitle)
+            }
+            return true
+        }
         val resolvedLocals = ordered.mapNotNull { resolveLocalTrack(it, localIndex) }
         val pickedLocal = resolveLocalTrack(picked, localIndex)
 
@@ -92,6 +99,21 @@ object LocalMixPlayback {
             return true
         }
         return false
+    }
+
+    /** Keep device files and extension-backed catalogue items in their displayed order. */
+    internal fun buildGuestQueue(
+        tracks: List<DailyMixTrack>,
+        localIndex: Map<Long, LocalTrack>,
+        resolve: (DailyMixTrack, Map<Long, LocalTrack>) -> LocalTrack? = ::resolveLocalTrack,
+        catalogueTrack: (DailyMixTrack, Int) -> LocalTrack = { track, index -> ExtensionAudio.localTrack(toSongsModel(track, index)) },
+    ): List<LocalTrack>? {
+        val result = tracks.mapIndexed { index, track ->
+            resolve(track, localIndex) ?: track.spotifyTrackId.takeIf { it.isNotBlank() }?.let {
+                catalogueTrack(track, index)
+            } ?: return null
+        }
+        return result.takeIf { it.isNotEmpty() }
     }
 
     /** Saves [tracks] as a local device playlist (available in both Signed-In and Guest modes). */
