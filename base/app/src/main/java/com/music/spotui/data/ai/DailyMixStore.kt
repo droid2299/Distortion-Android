@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -29,8 +31,8 @@ object DailyMixStore {
         val sessionGen: Long,
         val date: LocalDate,
         val slot: DaySlot,
-        val listenBucket: Int,
-        val guestRecentCount: Int,
+        val historyRevision: Long,
+        val guestRecentUris: List<String>,
     )
 
     private val mutableSnapshot = MutableStateFlow<DailyMixSnapshot?>(null)
@@ -51,8 +53,8 @@ object DailyMixStore {
             sessionGen = SessionActions.generation,
             date = today,
             slot = slot,
-            listenBucket = listens.size / 5,
-            guestRecentCount = guestRecent.size,
+            historyRevision = ListenHistory.revision.value,
+            guestRecentUris = guestRecent.map { it.uri.toString() },
         )
         val cached = mutableSnapshot.value
         if (!force && cached != null && lastKey == key) return cached
@@ -91,9 +93,13 @@ object DailyMixStore {
 fun rememberDailyMixes(isGuest: Boolean = GuestSession.active): DailyMixSnapshot? {
     val context = LocalContext.current
     val guestRecent by GuestListening.recent.collectAsState()
+    val historyRevision by ListenHistory.revision.collectAsState()
     val snapshot by DailyMixStore.snapshot.collectAsState()
-    LaunchedEffect(isGuest, SessionActions.generation, guestRecent.size) {
-        DailyMixStore.ensureLoaded(context, isGuest = isGuest)
+    LaunchedEffect(isGuest, SessionActions.generation, guestRecent, historyRevision) {
+        while (isActive) {
+            DailyMixStore.ensureLoaded(context, isGuest = isGuest)
+            delay(60_000)
+        }
     }
     return snapshot?.takeIf { it.isGuest == isGuest }
 }
