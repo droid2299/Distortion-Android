@@ -6,6 +6,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.music.spotui.data.GuestSession
 import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.ListenHistory
@@ -93,13 +96,16 @@ object DailyMixStore {
 @Composable
 fun rememberDailyMixes(isGuest: Boolean = GuestSession.active): DailyMixSnapshot? {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val guestRecent by GuestListening.recent.collectAsState()
     val historyRevision by ListenHistory.revision.collectAsState()
     val snapshot by DailyMixStore.snapshot.collectAsState()
-    LaunchedEffect(isGuest, SessionActions.generation, guestRecent, historyRevision) {
-        while (isActive) {
-            DailyMixStore.ensureLoaded(context, isGuest = isGuest)
-            delay(60_000)
+    LaunchedEffect(isGuest, SessionActions.generation, guestRecent, historyRevision, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                DailyMixStore.ensureLoaded(context, isGuest = isGuest)
+                delay(60_000)
+            }
         }
     }
     return snapshot?.takeIf { it.isGuest == isGuest }
