@@ -5,6 +5,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioAttributes
+import android.media.AudioPlaybackConfiguration
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -152,6 +153,12 @@ object DeviceAudioProfiles {
         }
     }
 
+    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+            appContext?.let { refreshActiveOutput(it, applyIfAuto = true, reapplySaved = false) }
+        }
+    }
+
     fun start(context: Context) {
         val app = context.applicationContext
         synchronized(lock) {
@@ -166,13 +173,14 @@ object DeviceAudioProfiles {
                 runCatching {
                     val am = app.getSystemService(AudioManager::class.java)
                     am?.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+                    am?.registerAudioPlaybackCallback(playbackCallback, Handler(Looper.getMainLooper()))
                 }
             }
         }
         refreshActiveOutput(app, applyIfAuto = true)
     }
 
-    fun refreshActiveOutput(context: Context, applyIfAuto: Boolean = false): ConnectedAudioOutput {
+    fun refreshActiveOutput(context: Context, applyIfAuto: Boolean = false, reapplySaved: Boolean = true): ConnectedAudioOutput {
         val am = context.getSystemService(AudioManager::class.java)
         val available = runCatching { am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList() }
             .getOrNull()
@@ -187,7 +195,7 @@ object DeviceAudioProfiles {
         val chosen = pickPrimaryOutput(devices)
         val changed = chosen.key != activeOutput.key
         activeOutput = chosen
-        if (applyIfAuto && autoSwitch && (changed || profiles.containsKey(chosen.key))) {
+        if (applyIfAuto && autoSwitch && (changed || (reapplySaved && profiles.containsKey(chosen.key)))) {
             val profile = profiles[chosen.key] ?: if (changed) neutralProfile(chosen) else null
             profile?.let { EqualizerPref.applyDeviceProfile(context, it) }
         }
