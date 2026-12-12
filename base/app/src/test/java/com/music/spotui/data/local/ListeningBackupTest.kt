@@ -1,6 +1,9 @@
 package com.music.spotui.data.local
 
 import android.content.Context
+import com.music.spotui.data.ai.MoodTagStore
+import com.music.spotui.data.ai.TrackMood
+import org.json.JSONObject
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -15,6 +18,37 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ListeningBackupTest {
+
+    @Test
+    fun mismatchedScopeDoesNotReplaceExistingHistory() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ListenHistory.init(context)
+        ListenHistory.clear()
+        val listen = ListenHistory.Listen(123, "scope-test", "Keep me", "Artist", "", "", 60_000, ListenHistory.Source.SPOTIFY)
+        ListenHistory.record(listen)
+        try {
+            ListeningBackup.restoreSnapshot(context, BackupPayload(isGuestScope = true), isGuest = false, mode = BackupRestoreMode.REPLACE)
+            fail("Expected a scope mismatch")
+        } catch (e: BackupException) {
+            assertEquals(BackupErrorCode.SCOPE_MISMATCH, e.code)
+        }
+        assertEquals(listOf("Keep me"), ListenHistory.all().map { it.title })
+        ListenHistory.clear()
+        Unit
+    }
+
+    @Test
+    fun restoredMoodTagsSurviveLaterPinning() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        MoodTagStore.pinMood(context, "before-restore", TrackMood.DARK)
+        val payload = BackupPayload(isGuestScope = false, moodTagsJson = """{"restored":["CHILL"]}""")
+        ListeningBackup.restoreSnapshot(context, payload, isGuest = false, mode = BackupRestoreMode.REPLACE)
+        MoodTagStore.pinMood(context, "after-restore", TrackMood.HAPPY)
+        val saved = JSONObject(context.filesDir.resolve("mood_tags.json").readText())
+        assertEquals("CHILL", saved.getJSONArray("restored").getString(0))
+        assertEquals("HAPPY", saved.getJSONArray("after-restore").getString(0))
+        assertTrue(!saved.has("before-restore"))
+    }
 
     @Test
     fun encryptAndDecryptRoundTripPreservesPayload() {

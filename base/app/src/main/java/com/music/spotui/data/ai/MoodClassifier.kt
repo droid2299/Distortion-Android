@@ -243,6 +243,30 @@ object MoodTagStore {
         persistLocked(map)
     }
 
+    /** Restore through the same lock and cache used by edits, so later pins cannot undo it. */
+    fun importJson(context: Context, json: String, replace: Boolean): Boolean = synchronized(lock) {
+        val root = runCatching { JSONObject(json) }.getOrNull() ?: return@synchronized false
+        val incoming = LinkedHashMap<String, List<TrackMood>>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val values = root.optJSONArray(key) ?: continue
+            val moods = (0 until values.length()).mapNotNull { i ->
+                TrackMood.entries.firstOrNull { it.name == values.optString(i) }
+            }.distinct()
+            if (moods.isNotEmpty()) incoming[key] = moods
+        }
+        val current = ensureLoaded(context)
+        val result = if (replace) incoming else LinkedHashMap(current).apply {
+            incoming.forEach { (key, value) -> putIfAbsent(key, value) }
+        }
+        val target = file ?: return@synchronized false
+        val output = JSONObject().apply { result.forEach { (key, moods) -> put(key, JSONArray(moods.map { it.name })) } }
+        writeTextSafely(target, output.toString(), sync = false)
+        overrides = result
+        true
+    }
+
     private fun persistLocked(map: Map<String, List<TrackMood>>) {
         val target = file ?: return
         val root = JSONObject()
