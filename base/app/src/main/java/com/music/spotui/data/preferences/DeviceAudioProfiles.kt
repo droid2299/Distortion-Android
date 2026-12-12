@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioAttributes
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -173,9 +174,16 @@ object DeviceAudioProfiles {
 
     fun refreshActiveOutput(context: Context, applyIfAuto: Boolean = false): ConnectedAudioOutput {
         val am = context.getSystemService(AudioManager::class.java)
-        val devices = runCatching { am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList() }
+        val available = runCatching { am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList() }
             .getOrNull()
             .orEmpty()
+        // API 33+ reports the expected media route, which may differ from connected devices.
+        val routed = if (Build.VERSION.SDK_INT >= 33 && am != null) runCatching {
+            val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+            am.getAudioDevicesForAttributes(attributes)
+        }.getOrDefault(emptyList()) else emptyList()
+        val devices = routed.ifEmpty { available }
         val chosen = pickPrimaryOutput(devices)
         val changed = chosen.key != activeOutput.key
         activeOutput = chosen
