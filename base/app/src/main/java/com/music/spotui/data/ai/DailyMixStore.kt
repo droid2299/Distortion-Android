@@ -43,11 +43,14 @@ object DailyMixStore {
     val snapshot: StateFlow<DailyMixSnapshot?> = mutableSnapshot
     @Volatile private var lastKey: CacheKey? = null
 
-    suspend fun ensureLoaded(
+    suspend fun ensureLoaded(context: Context, isGuest: Boolean = GuestSession.active, force: Boolean = false): DailyMixSnapshot =
+        ensureLoaded(context, isGuest, force, LocalAudioFeatureIndex::lookup)
+
+    internal suspend fun ensureLoaded(
         context: Context,
-        isGuest: Boolean = GuestSession.active,
+        isGuest: Boolean,
         force: Boolean = false,
-        featureLookup: (String, String, LocalTrack?) -> AudioProfile? = LocalAudioFeatureIndex::lookup,
+        featureLookup: (String, String, LocalTrack?) -> AudioProfile?,
     ): DailyMixSnapshot {
         val nowMs = System.currentTimeMillis()
         val zoned = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault())
