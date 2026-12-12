@@ -38,6 +38,21 @@ class ListeningBackupTest {
     }
 
     @Test
+    fun accountBackupDoesNotClearGuestHistory() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ListenHistory.init(context)
+        val guest = ListenHistory.Listen(456, "guest-keep", "Guest track", "Artist", "", "", 60_000, ListenHistory.Source.LOCAL)
+        ListenHistory.importListens(listOf(guest), guest = true, replace = true)
+        try {
+            ListeningBackup.restoreSnapshot(context, BackupPayload(isGuestScope = false), isGuest = true, mode = BackupRestoreMode.REPLACE)
+            fail("Expected a scope mismatch")
+        } catch (e: BackupException) {
+            assertEquals(BackupErrorCode.SCOPE_MISMATCH, e.code)
+        }
+        assertEquals(listOf("Guest track"), ListenHistory.allGuest().map { it.title })
+    }
+
+    @Test
     fun restoredMoodTagsSurviveLaterPinning() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         MoodTagStore.pinMood(context, "before-restore", TrackMood.DARK)
