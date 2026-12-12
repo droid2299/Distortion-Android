@@ -1,6 +1,6 @@
 # Zero-ID Anonymous Active-User Counter
 
-Distortion includes an **opt-out, zero-ID anonymous counter** so maintainers can see how many unique people actively use the app each day and month—**without tracking anyone, storing IPs, generating user IDs, or shipping third-party analytics SDKs**.
+Distortion includes an **opt-out, zero-ID anonymous counter** that estimates daily and monthly app activity without storing user identifiers in the counter. It cannot verify unique people: reinstallations, multiple devices, retries and deliberately repeated public requests can inflate the totals.
 
 ## How It Works
 
