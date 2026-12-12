@@ -44,6 +44,7 @@ object DailyMixStore {
         val zoned = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault())
         val today = zoned.toLocalDate()
         val slot = DaySlot.ofHour(zoned.hour)
+        val historyRevision = ListenHistory.revision.value
         val listens = withContext(Dispatchers.IO) {
             if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
         }
@@ -53,7 +54,7 @@ object DailyMixStore {
             sessionGen = SessionActions.generation,
             date = today,
             slot = slot,
-            historyRevision = ListenHistory.revision.value,
+            historyRevision = historyRevision,
             guestRecentUris = guestRecent.map { it.uri.toString() },
         )
         val cached = mutableSnapshot.value
