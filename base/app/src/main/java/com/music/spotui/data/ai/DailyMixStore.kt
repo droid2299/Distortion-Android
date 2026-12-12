@@ -13,6 +13,7 @@ import com.music.spotui.data.GuestSession
 import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.di.SessionActions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,7 +43,12 @@ object DailyMixStore {
     val snapshot: StateFlow<DailyMixSnapshot?> = mutableSnapshot
     @Volatile private var lastKey: CacheKey? = null
 
-    suspend fun ensureLoaded(context: Context, isGuest: Boolean = GuestSession.active, force: Boolean = false): DailyMixSnapshot {
+    suspend fun ensureLoaded(
+        context: Context,
+        isGuest: Boolean = GuestSession.active,
+        force: Boolean = false,
+        featureLookup: (String, String, LocalTrack?) -> AudioProfile? = LocalAudioFeatureIndex::lookup,
+    ): DailyMixSnapshot {
         val nowMs = System.currentTimeMillis()
         val zoned = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault())
         val today = zoned.toLocalDate()
@@ -76,7 +82,7 @@ object DailyMixStore {
                 listens = listens,
                 isGuest = isGuest,
                 nowMs = nowMs,
-                featureLookup = LocalAudioFeatureIndex::lookup,
+                featureLookup = featureLookup,
                 guestSupplement = localTracks,
             )
         }

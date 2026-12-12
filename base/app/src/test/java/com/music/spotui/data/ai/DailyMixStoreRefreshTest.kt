@@ -24,10 +24,10 @@ class DailyMixStoreRefreshTest {
         DailyMixStore.invalidate()
         fun track(id: Int) = LocalTrack(id.toLong(), Uri.parse("content://music/$id"), "Song $id", "Artist $id", "", 120_000, Uri.EMPTY)
         (1..50).forEach { GuestListening.record(track(it)) }
-        val first = DailyMixStore.ensureLoaded(context, isGuest = true)
+        val first = DailyMixStore.ensureLoaded(context, isGuest = true, featureLookup = { _, _, _ -> null })
         GuestListening.record(track(51))
         assertEquals(50, GuestListening.recent.value.size)
-        val updated = DailyMixStore.ensureLoaded(context, isGuest = true)
+        val updated = DailyMixStore.ensureLoaded(context, isGuest = true, featureLookup = { _, _, _ -> null })
         assertNotSame(first, updated)
     }
 }
