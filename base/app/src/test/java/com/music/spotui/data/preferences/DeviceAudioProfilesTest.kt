@@ -10,6 +10,22 @@ import org.junit.Test
 class DeviceAudioProfilesTest {
 
     @Test
+    fun choosesMediaRouteBeforeOtherConnectedDevices() {
+        assertEquals(listOf("speaker"), DeviceAudioProfiles.preferRouted(listOf("speaker"), listOf("bluetooth", "speaker")))
+        assertEquals(listOf("bluetooth"), DeviceAudioProfiles.preferRouted(emptyList(), listOf("bluetooth")))
+    }
+
+    @Test
+    fun unsavedDeviceStartsWithoutPreviousDevicesEffects() {
+        val output = ConnectedAudioOutput("speaker", "Speaker", AudioOutputKind.SPEAKER)
+        val profile = DeviceAudioProfiles.neutralProfile(output)
+        assertEquals(false, profile.enabled)
+        assertEquals(false, profile.spatial)
+        assertEquals(EqPreset.FLAT, profile.preset)
+        assertArrayEquals(FloatArray(EqBands.COUNT), profile.customGains, 0f)
+    }
+
+    @Test
     fun normalizesDeviceKeysConsistently() {
         assertEquals(
             "bluetooth:pixel_buds_pro_2",

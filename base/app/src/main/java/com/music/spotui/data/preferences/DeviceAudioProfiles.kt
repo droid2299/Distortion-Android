@@ -183,15 +183,24 @@ object DeviceAudioProfiles {
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
             am.getAudioDevicesForAttributes(attributes)
         }.getOrDefault(emptyList()) else emptyList()
-        val devices = routed.ifEmpty { available }
+        val devices = preferRouted(routed, available)
         val chosen = pickPrimaryOutput(devices)
         val changed = chosen.key != activeOutput.key
         activeOutput = chosen
         if (applyIfAuto && autoSwitch && (changed || profiles.containsKey(chosen.key))) {
-            profiles[chosen.key]?.let { EqualizerPref.applyDeviceProfile(context, it) }
+            val profile = profiles[chosen.key] ?: if (changed) neutralProfile(chosen) else null
+            profile?.let { EqualizerPref.applyDeviceProfile(context, it) }
         }
         return chosen
     }
+
+    internal fun <T> preferRouted(routed: List<T>, available: List<T>): List<T> = routed.ifEmpty { available }
+
+    internal fun neutralProfile(output: ConnectedAudioOutput) = DeviceEqProfile(
+        deviceKey = output.key, displayName = output.name, kind = output.kind,
+        enabled = false, preset = EqPreset.FLAT, customGains = FloatArray(EqBands.COUNT),
+        customPreamp = 0f, spatial = false, spatialWidth = Spatial.DEFAULT_WIDTH,
+    )
 
     fun saveCurrentForActiveDevice(context: Context): DeviceEqProfile {
         val output = activeOutput
