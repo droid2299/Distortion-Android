@@ -97,13 +97,7 @@ object LocalMixPlayback {
             return ExtensionAudio.playList(extSongs, startSong, mixTitle, false)
         }
 
-        // 4. Fallback: if any track in the mix is locally playable, start from it.
-        if (resolvedLocals.isNotEmpty()) {
-            withContext(Dispatchers.Main) {
-                LocalPlayer.play(resolvedLocals, 0, shuffle = shuffle, context = mixTitle)
-            }
-            return true
-        }
+        // Do not silently play a different local track when the selected item is unavailable.
         return false
     }
 
