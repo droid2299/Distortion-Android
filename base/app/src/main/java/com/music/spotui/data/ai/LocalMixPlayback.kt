@@ -67,9 +67,17 @@ object LocalMixPlayback {
         val resolvedLocals = resolved.filterNotNull()
         val pickedLocal = resolved[safeIndex]
 
+        if (isGuest) {
+            val queue = buildGuestQueue(ordered, resolved) ?: return false
+            withContext(Dispatchers.Main) {
+                LocalPlayer.play(queue, safeIndex, shuffle = false, context = mixTitle)
+            }
+            return true
+        }
+
         // 1. If the picked track is a local device file or offline download, LocalPlayer plays it in both modes.
         if (pickedLocal != null && pickedLocal.uri.scheme != ExtensionAudio.SCHEME) {
-            val localIdx = resolvedLocals.indexOfFirst { it.id == pickedLocal.id }.coerceAtLeast(0)
+            val localIdx = resolved.take(safeIndex).count { it != null }
             withContext(Dispatchers.Main) {
                 LocalPlayer.play(resolvedLocals, localIdx, shuffle = false, context = mixTitle)
             }
@@ -88,17 +96,21 @@ object LocalMixPlayback {
             return true
         }
 
-        // 3. Guest mode with a Spotify catalogue track id: play through audio extensions.
-        if (picked.spotifyTrackId.isNotBlank()) {
-            val extSongs = ordered.mapIndexedNotNull { idx, t ->
-                t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { toSongsModel(t, idx) }
-            }
-            val startSong = extSongs.firstOrNull { it.spotifyTrackId == picked.spotifyTrackId } ?: return false
-            return ExtensionAudio.playList(extSongs, startSong, mixTitle, false)
-        }
-
         // Do not silently play a different local track when the selected item is unavailable.
         return false
+    }
+
+    internal fun buildGuestQueue(
+        tracks: List<DailyMixTrack>,
+        resolved: List<LocalTrack?>,
+        catalogueTrack: (DailyMixTrack, Int) -> LocalTrack = { track, index -> ExtensionAudio.localTrack(toSongsModel(track, index)) },
+    ): List<LocalTrack>? {
+        if (tracks.size != resolved.size) return null
+        return tracks.mapIndexed { index, track ->
+            resolved[index] ?: track.spotifyTrackId.takeIf { it.isNotBlank() }?.let {
+                catalogueTrack(track, index)
+            } ?: return null
+        }.takeIf { it.isNotEmpty() }
     }
 
     /** Saves [tracks] as a local device playlist (available in both Signed-In and Guest modes). */
