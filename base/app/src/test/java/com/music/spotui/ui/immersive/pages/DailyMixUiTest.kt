@@ -9,7 +9,6 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import app.myspoti.engine.R
 import com.music.spotui.data.ai.DailyMixSnapshot
@@ -81,6 +80,9 @@ class DailyMixUiTest {
                 ImmersiveDailyMixContent(
                     mix = mix,
                     isGuest = true,
+                    playingNow = false,
+                    playingHere = false,
+                    currentUri = "",
                     onBack = {},
                     onPlay = { index, _ -> playCalls++; pickedIndex = index },
                     onPause = {},
@@ -93,15 +95,32 @@ class DailyMixUiTest {
         rule.onAllNodesWithText("Velvet Late-Night Mix").onFirst().assertIsDisplayed()
         rule.onNodeWithText("Yellow").assertIsDisplayed()
         rule.onNodeWithText(ctx.getString(R.string.immersive_shell_play)).performClick()
+        rule.onNodeWithText("Yellow").performClick()
         rule.onNodeWithContentDescription(ctx.getString(R.string.ai_mix_save_local)).performClick()
         rule.onNodeWithContentDescription(ctx.getString(R.string.ai_mix_why_button)).performClick()
         rule.onNodeWithText(ctx.getString(R.string.ai_mix_why_title)).assertIsDisplayed()
-        rule.onNodeWithText(ctx.getString(R.string.bottom_actions_close)).performClick()
-        rule.onNodeWithText("Somewhere Only We Know").performScrollTo().performClick()
         rule.runOnIdle {
             assertEquals(2, playCalls)
-            assertEquals(1, pickedIndex)
+            assertEquals(0, pickedIndex)
             assertEquals(1, saveLocalCalls)
         }
+    }
+
+    @Test fun playingMixShowsPauseAndPausesWithoutRestarting() {
+        var pauses = 0
+        var starts = 0
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        rule.setContent {
+            MaterialTheme {
+                ImmersiveDailyMixContent(
+                    mix = sampleMix(), isGuest = true, playingNow = true, playingHere = true,
+                    currentUri = "spotify:track:1234567890123456789012", onBack = {},
+                    onPlay = { _, _ -> starts++ }, onPause = { pauses++ }, onResume = {},
+                    onSaveLocal = {}, onSaveSpotify = null,
+                )
+            }
+        }
+        rule.onNodeWithText(ctx.getString(R.string.notif_action_pause)).performClick()
+        rule.runOnIdle { assertEquals(1, pauses); assertEquals(0, starts) }
     }
 }

@@ -177,9 +177,15 @@ internal fun ImmersiveDailyMixScreen(
         }
         return
     }
+    val nowPlaying = SongPlayer.nowPlaying.value
+    val playingHere = if (LocalPlayer.active.value) LocalPlayer.contextName == currentMix.title
+        else nowPlaying.contextName == currentMix.title || SongPlayer.knownContextName(nowPlaying.contextUri) == currentMix.title
     ImmersiveDailyMixContent(
         mix = currentMix,
         isGuest = isGuest,
+        playingNow = Graph.currentSongState.playingState.value,
+        playingHere = playingHere,
+        currentUri = nowPlaying.uri,
         onBack = { navController.popBackStack() },
         onPlay = { index, shuffle ->
             playJob?.cancel()
@@ -223,6 +229,9 @@ internal fun ImmersiveDailyMixScreen(
 internal fun ImmersiveDailyMixContent(
     mix: GeneratedMix,
     isGuest: Boolean,
+    playingNow: Boolean,
+    playingHere: Boolean,
+    currentUri: String,
     onBack: () -> Unit,
     onPlay: (index: Int, shuffle: Boolean) -> Unit,
     onPause: () -> Unit,
@@ -245,11 +254,6 @@ internal fun ImmersiveDailyMixContent(
         )
     }
 
-    val playingNow = Graph.currentSongState.playingState.value
-    val nowPlaying = SongPlayer.nowPlaying.value
-    val currentUri = nowPlaying.uri
-    val playingHere = if (LocalPlayer.active.value) LocalPlayer.contextName == mix.title
-        else nowPlaying.contextName == mix.title || SongPlayer.knownContextName(nowPlaying.contextUri) == mix.title
     val listState = rememberLazyListState()
     val barPx = with(LocalDensity.current) { immersiveTopBarHeight().toPx() }
     val fadePx = with(LocalDensity.current) { 40.dp.toPx() }
