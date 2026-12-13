@@ -21,6 +21,20 @@ import kotlinx.coroutines.withContext
  */
 object LocalMixPlayback {
 
+    internal data class SpotifyMixRequest(val songs: List<SongsModel>, val selected: SongsModel) {
+        val contextUri: String get() = selected.url
+        val order: List<String> get() = songs.map { it.url }
+    }
+
+    internal fun spotifyRequest(tracks: List<DailyMixTrack>, selectedIndex: Int): SpotifyMixRequest? {
+        val picked = tracks.getOrNull(selectedIndex) ?: return null
+        if (picked.spotifyTrackId.isBlank()) return null
+        val songs = tracks.mapIndexedNotNull { index, track ->
+            track.takeIf { it.spotifyTrackId.isNotBlank() }?.let { toSongsModel(it, index) }
+        }
+        return SpotifyMixRequest(songs, toSongsModel(picked, selectedIndex))
+    }
+
     fun toSongsModel(track: DailyMixTrack, index: Int): SongsModel = SongsModel(
         id = track.key.hashCode().let { if (it == 0) index + 1 else it },
         title = track.title,
@@ -49,8 +63,9 @@ object LocalMixPlayback {
         val picked = ordered[safeIndex]
 
         val localIndex = resolveLocalIndex(context)
-        val resolvedLocals = ordered.mapNotNull { resolveLocalTrack(it, localIndex) }
-        val pickedLocal = resolveLocalTrack(picked, localIndex)
+        val resolved = withContext(Dispatchers.IO) { ordered.map { resolveLocalTrack(it, localIndex) } }
+        val resolvedLocals = resolved.filterNotNull()
+        val pickedLocal = resolved[safeIndex]
 
         // 1. If the picked track is a local device file or offline download, LocalPlayer plays it in both modes.
         if (pickedLocal != null && pickedLocal.uri.scheme != ExtensionAudio.SCHEME) {
@@ -63,14 +78,12 @@ object LocalMixPlayback {
 
         // 2. Signed-In mode with a Spotify track id: play via SongPlayer with queue context.
         if (!isGuest && picked.spotifyTrackId.isNotBlank()) {
-            val spotifySongs = ordered.mapIndexedNotNull { idx, t ->
-                t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { toSongsModel(t, idx) }
-            }
-            val startSong = spotifySongs.firstOrNull { it.spotifyTrackId == picked.spotifyTrackId } ?: return false
-            val uris = spotifySongs.map { it.url }
+            val request = spotifyRequest(ordered, safeIndex) ?: return false
             withContext(Dispatchers.Main) {
-                SongPlayer.registerContext(uris, "distortion:mix:${mixTitle.hashCode()}")
-                SongPlayer.playSong(startSong.url, context, order = uris, songs = spotifySongs)
+                // A generated mix is not a Spotify playlist. Supply a real track context and
+                // the generated order explicitly so the bridge sends its in-memory page.
+                SongPlayer.registerContextName(request.contextUri, mixTitle)
+                SongPlayer.playSong(request.selected.url, context, contextUri = request.contextUri, order = request.order, songs = request.songs)
             }
             return true
         }

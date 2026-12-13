@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.QueueMusic
@@ -75,6 +76,7 @@ import com.music.spotui.data.ai.DailyMixStore
 import com.music.spotui.data.ai.GeneratedMix
 import com.music.spotui.data.ai.LocalMixPlayback
 import com.music.spotui.di.Graph
+import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.ImmersiveCover
@@ -95,6 +97,7 @@ import com.music.spotui.ui.navigation.localPlaylistRoute
 import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.theme.AppSpacing
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 
 /**
  * Shared "Made on this device" section rendered identically on both Signed-In
@@ -156,6 +159,7 @@ internal fun ImmersiveDailyMixScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var playJob by remember(mixId) { mutableStateOf<Job?>(null) }
     var mix by remember(mixId) { mutableStateOf(DailyMixStore.find(mixId)) }
     LaunchedEffect(mixId, isGuest) {
         if (mix == null) {
@@ -178,13 +182,16 @@ internal fun ImmersiveDailyMixScreen(
         isGuest = isGuest,
         onBack = { navController.popBackStack() },
         onPlay = { index, shuffle ->
-            scope.launch {
+            playJob?.cancel()
+            playJob = scope.launch {
                 val ok = LocalMixPlayback.play(context, currentMix.title, currentMix.tracks, index, shuffle, isGuest)
                 if (!ok) {
                     Toast.makeText(context, R.string.ai_mix_play_failed, Toast.LENGTH_SHORT).show()
                 }
             }
         },
+        onPause = { SongPlayer.pause() },
+        onResume = { SongPlayer.play() },
         onSaveLocal = {
             scope.launch {
                 val id = LocalMixPlayback.saveAsLocalPlaylist(context, currentMix.title, currentMix.tracks)
@@ -218,6 +225,8 @@ internal fun ImmersiveDailyMixContent(
     isGuest: Boolean,
     onBack: () -> Unit,
     onPlay: (index: Int, shuffle: Boolean) -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
     onSaveLocal: () -> Unit,
     onSaveSpotify: (() -> Unit)?,
 ) {
@@ -237,7 +246,10 @@ internal fun ImmersiveDailyMixContent(
     }
 
     val playingNow = Graph.currentSongState.playingState.value
-    val currentUri = SongPlayer.nowPlaying.value.uri
+    val nowPlaying = SongPlayer.nowPlaying.value
+    val currentUri = nowPlaying.uri
+    val playingHere = if (LocalPlayer.active.value) LocalPlayer.contextName == mix.title
+        else nowPlaying.contextName == mix.title || SongPlayer.knownContextName(nowPlaying.contextUri) == mix.title
     val listState = rememberLazyListState()
     val barPx = with(LocalDensity.current) { immersiveTopBarHeight().toPx() }
     val fadePx = with(LocalDensity.current) { 40.dp.toPx() }
@@ -368,16 +380,22 @@ internal fun ImmersiveDailyMixContent(
                             }
                         }
                         Button(
-                            onClick = { onPlay(0, false) },
+                            onClick = {
+                                when {
+                                    playingHere && playingNow -> onPause()
+                                    playingHere -> onResume()
+                                    else -> onPlay(0, false)
+                                }
+                            },
                             shape = CircleShape,
                             interactionSource = playInteraction,
                             contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
                             modifier = Modifier.height(52.dp).expressivePress(playInteraction),
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
+                            Icon(if (playingHere && playingNow) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                stringResource(R.string.immersive_shell_play),
+                                stringResource(if (playingHere && playingNow) R.string.notif_action_pause else R.string.immersive_shell_play),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
                             )
@@ -412,7 +430,8 @@ internal fun ImmersiveDailyMixContent(
 
             itemsIndexed(mix.tracks, key = { index, track -> "${track.key}:$index" }) { index, track ->
                 val song = LocalMixPlayback.toSongsModel(track, index)
-                val isCurrent = currentUri.isNotBlank() && (currentUri == song.url || currentUri == track.key)
+                val isCurrent = currentUri.isNotBlank() && (currentUri == song.url || currentUri == track.key ||
+                    track.localTrack?.let { currentUri == "local:${it.id}" } == true)
                 ImmersiveSongRow(
                     song = song,
                     playing = isCurrent && playingNow,

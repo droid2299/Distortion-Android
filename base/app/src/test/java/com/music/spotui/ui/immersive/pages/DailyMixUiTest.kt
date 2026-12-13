@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import app.myspoti.engine.R
 import com.music.spotui.data.ai.DailyMixSnapshot
@@ -71,6 +72,7 @@ class DailyMixUiTest {
 
     @Test fun dailyMixContentRendersHeaderTracksAndActions() {
         var playCalls = 0
+        var pickedIndex = -1
         var saveLocalCalls = 0
         val mix = sampleMix()
         val ctx = ApplicationProvider.getApplicationContext<Application>()
@@ -80,7 +82,9 @@ class DailyMixUiTest {
                     mix = mix,
                     isGuest = true,
                     onBack = {},
-                    onPlay = { _, _ -> playCalls++ },
+                    onPlay = { index, _ -> playCalls++; pickedIndex = index },
+                    onPause = {},
+                    onResume = {},
                     onSaveLocal = { saveLocalCalls++ },
                     onSaveSpotify = null,
                 )
@@ -92,8 +96,11 @@ class DailyMixUiTest {
         rule.onNodeWithContentDescription(ctx.getString(R.string.ai_mix_save_local)).performClick()
         rule.onNodeWithContentDescription(ctx.getString(R.string.ai_mix_why_button)).performClick()
         rule.onNodeWithText(ctx.getString(R.string.ai_mix_why_title)).assertIsDisplayed()
+        rule.onNodeWithText(ctx.getString(R.string.bottom_actions_close)).performClick()
+        rule.onNodeWithText("Somewhere Only We Know").performScrollTo().performClick()
         rule.runOnIdle {
-            assertEquals(1, playCalls)
+            assertEquals(2, playCalls)
+            assertEquals(1, pickedIndex)
             assertEquals(1, saveLocalCalls)
         }
     }
