@@ -326,35 +326,35 @@ object DailyMixEngine {
         daySeed: Long,
         copyEngine: OnDeviceCopyEngine,
     ): List<GeneratedMix> {
-        // 1. Build artist co-occurrence weights from listening sessions (gap <= 30 min).
+        // 1. Build bounded artist co-occurrence weights from listening sessions (gap <= 30 min).
+        // Uses a fixed sliding neighbor window so marathon diverse sessions stay O(N * W) instead
+        // of growing quadratically with distinct artist count.
         val sortedListens = listens.filter { it.title.isNotBlank() }.sortedBy { it.atMs }
         val coOccurrence = HashMap<Pair<String, String>, Double>()
-        val sessionArtists = LinkedHashSet<String>()
+        val recentSessionArtists = ArrayDeque<String>()
+        val windowSize = 8
         var lastAt = Long.MIN_VALUE
 
-        fun flushSession() {
-            if (sessionArtists.size >= 2) {
-                val list = sessionArtists.toList()
-                val pairWeight = 1.0 / ln(1.0 + list.size)
-                for (i in list.indices) {
-                    for (j in i + 1 until list.size) {
-                        val a = minOf(list[i], list[j])
-                        val b = maxOf(list[i], list[j])
-                        coOccurrence[a to b] = (coOccurrence[a to b] ?: 0.0) + pairWeight
-                    }
-                }
-            }
-            sessionArtists.clear()
-        }
-
         for (ev in sortedListens) {
-            if (lastAt != Long.MIN_VALUE && ev.atMs - lastAt > SESSION_GAP_MS) flushSession()
-            val artist = ev.artists.firstOrNull()?.takeIf { it.isNotBlank() }
-                ?: ev.artist.substringBefore(",").trim()
-            if (artist.isNotBlank()) sessionArtists += artist.lowercase()
+            if (lastAt != Long.MIN_VALUE && ev.atMs - lastAt > SESSION_GAP_MS) {
+                recentSessionArtists.clear()
+            }
+            val artist = (ev.artists.firstOrNull()?.takeIf { it.isNotBlank() }
+                ?: ev.artist.substringBefore(",").trim()).lowercase()
+            if (artist.isNotBlank()) {
+                val pairWeight = 1.0 / ln(2.0 + recentSessionArtists.size)
+                for (other in recentSessionArtists) {
+                    if (other == artist) continue
+                    val a = minOf(artist, other)
+                    val b = maxOf(artist, other)
+                    coOccurrence[a to b] = (coOccurrence[a to b] ?: 0.0) + pairWeight
+                }
+                recentSessionArtists.remove(artist)
+                recentSessionArtists.addLast(artist)
+                if (recentSessionArtists.size > windowSize) recentSessionArtists.removeFirst()
+            }
             lastAt = ev.atMs
         }
-        flushSession()
 
         // 2. Group track candidates by primary artist & compute each artist's mean audio profile.
         val byArtist = candidates

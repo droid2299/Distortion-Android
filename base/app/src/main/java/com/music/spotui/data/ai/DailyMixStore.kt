@@ -41,6 +41,8 @@ object DailyMixStore {
 
     private val mutableSnapshot = MutableStateFlow<DailyMixSnapshot?>(null)
     val snapshot: StateFlow<DailyMixSnapshot?> = mutableSnapshot
+    private val publishLock = Any()
+    private val requestSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var lastKey: CacheKey? = null
 
     suspend fun ensureLoaded(context: Context, isGuest: Boolean = GuestSession.active, force: Boolean = false): DailyMixSnapshot =
@@ -52,10 +54,12 @@ object DailyMixStore {
         force: Boolean = false,
         featureLookup: (String, String, LocalTrack?) -> AudioProfile?,
     ): DailyMixSnapshot {
+        val reqId = requestSeq.incrementAndGet()
         val nowMs = System.currentTimeMillis()
         val zoned = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault())
         val today = zoned.toLocalDate()
         val slot = DaySlot.ofHour(zoned.hour)
+        val startSessionGen = SessionActions.generation
         val historyRevision = ListenHistory.revision.value
         val listens = withContext(Dispatchers.IO) {
             if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
@@ -63,7 +67,7 @@ object DailyMixStore {
         val guestRecent = if (isGuest) GuestListening.recent.value else emptyList()
         val key = CacheKey(
             isGuest = isGuest,
-            sessionGen = SessionActions.generation,
+            sessionGen = startSessionGen,
             date = today,
             slot = slot,
             historyRevision = historyRevision,
@@ -89,16 +93,27 @@ object DailyMixStore {
                 guestSupplement = localTracks,
             )
         }
-        lastKey = key
-        mutableSnapshot.value = computed
-        return computed
+        synchronized(publishLock) {
+            val stillCurrent = reqId == requestSeq.get() &&
+                SessionActions.generation == startSessionGen &&
+                ListenHistory.revision.value == historyRevision
+            if (stillCurrent) {
+                lastKey = key
+                mutableSnapshot.value = computed
+                return computed
+            }
+            return mutableSnapshot.value ?: computed
+        }
     }
 
     fun find(id: String): GeneratedMix? = mutableSnapshot.value?.find(id)
 
     fun invalidate() {
-        lastKey = null
-        mutableSnapshot.value = null
+        requestSeq.incrementAndGet()
+        synchronized(publishLock) {
+            lastKey = null
+            mutableSnapshot.value = null
+        }
     }
 }
 

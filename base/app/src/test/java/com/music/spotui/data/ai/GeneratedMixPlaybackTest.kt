@@ -24,4 +24,17 @@ class GeneratedMixPlaybackTest {
         assertNull(LocalMixPlayback.spotifyRequest(tracks, 0))
         assertNull(LocalMixPlayback.spotifyRequest(tracks, 2))
     }
+
+    @Test fun spotifyTrackIdsForSaveDeduplicatesAndReportsOmittedLocalTracks() {
+        val tracks = listOf(
+            track("sp1"),
+            track(""),
+            track("sp2"),
+            track("sp1"),
+            track(""),
+        )
+        val ids = LocalMixPlayback.spotifyTrackIdsForSave(tracks)
+        assertEquals(listOf("sp1", "sp2"), ids)
+        assertEquals(3, tracks.size - ids.size)
+    }
 }
