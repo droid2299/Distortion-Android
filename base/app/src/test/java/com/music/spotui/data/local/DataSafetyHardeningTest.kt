@@ -2119,6 +2119,15 @@ class DataSafetyHardeningTest {
             assertFalse("setSaved must return false instead of overwriting partially invalid prefs", prefsSavedStore.setSaved(validEntry, true))
             assertEquals(partialInvalidSaved, prefs.getString("entries", null))
 
+            // Legacy-prefs migration path (non-existent file + corrupt/partial prefs) must fail without migrating or clearing prefs.
+            val migrationTarget = File(dir, "guest_saved_migration_target.json")
+            assertFalse(migrationTarget.exists())
+            val migrationStore = GuestSavedLibraryStore(migrationTarget, prefs)
+            migrationStore.load()
+            assertTrue("Legacy migration with partially invalid prefs must set readFailed", migrationStore.isReadFailed())
+            assertFalse("Failed legacy migration must not create target file", migrationTarget.exists())
+            assertEquals("Failed legacy migration must preserve legacy prefs intact", partialInvalidSaved, prefs.getString("entries", null))
+
             // 4. Clean save commits in ONE serialized write off the main thread and survives restart.
             plFile.delete()
             LocalPlaylists.resetForTest(plFile)
@@ -2136,12 +2145,18 @@ class DataSafetyHardeningTest {
             assertEquals("Committed Mix", LocalPlaylists.playlists[committedId]?.name)
             assertEquals(1, LocalPlaylists.playlists[committedId]?.items?.size)
 
-            // Restart and verify committed playlist + items survive on disk.
+            // Main-thread legacy create() preserves immediate SnapshotStateMap visibility for UI navigation.
             LocalPlaylists.diskWriterForTest = null
+            val immediatePl = LocalPlaylists.create("Immediate UI Playlist")
+            assertEquals("Immediate UI Playlist", LocalPlaylists.playlists[immediatePl.id]?.name)
+            LocalPlaylists.drainPendingWrites()
+
+            // Restart and verify committed playlists + items survive on disk.
             LocalPlaylists.resetForTest(plFile)
             LocalPlaylists.awaitLoaded()
             assertEquals("Committed Mix", LocalPlaylists.playlists[committedId]?.name)
             assertEquals(1, LocalPlaylists.playlists[committedId]?.items?.size)
+            assertEquals("Immediate UI Playlist", LocalPlaylists.playlists[immediatePl.id]?.name)
         } finally {
             LocalPlaylists.diskWriterForTest = null
             LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = null
@@ -2250,6 +2265,62 @@ class DataSafetyHardeningTest {
             LocalPlaylists.resetForTest(plFile)
             LocalPlaylists.awaitLoaded()
             assertEquals(setOf("Coexisting Rename", "Coexisting Mix"), LocalPlaylists.list().map { it.name }.toSet())
+
+            // Subcase 4: Two concurrent durable commits snapshot the SAME baseGen before either writes to disk.
+            // First winner writes & publishes atomically under diskLock -> lock; second's stale persist is
+            // rejected BEFORE writing to disk, retries on latest state, and hits ENOSPC -> zero divergence
+            // between disk and in-memory state, and winner's Result.success matches disk!
+            val bothSnapshotted = java.util.concurrent.CountDownLatch(2)
+            val releaseSubmit = java.util.concurrent.CountDownLatch(1)
+            val snapCalls = java.util.concurrent.atomic.AtomicInteger(0)
+            LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = { _ ->
+                if (snapCalls.incrementAndGet() <= 2) {
+                    bothSnapshotted.countDown()
+                    releaseSubmit.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            }
+            LocalPlaylists.diskWriterForTest = { target, content ->
+                // Let "Overlap Winner" succeed; fail "Overlap Loser" with ENOSPC once it retries on top of winner.
+                if (content.contains("Overlap Loser") && content.contains("Overlap Winner")) {
+                    throw IOException("ENOSPC on loser retry")
+                }
+                com.music.spotui.data.writeTextSafely(target, content)
+            }
+            var winnerRes: Result<LocalPlaylist>? = null
+            var loserRes: Result<LocalPlaylist>? = null
+            val tWinner = Thread {
+                winnerRes = runBlocking { LocalPlaylists.createWithItems("Overlap Winner", listOf(sampleTrack(5L, "Five"))) }
+            }
+            val tLoser = Thread {
+                loserRes = runBlocking { LocalPlaylists.renameDurable(basePlaylist.id, "Overlap Loser") }
+            }
+            tWinner.start()
+            tLoser.start()
+            assertTrue("Both concurrent commits must snapshot the same baseGen", bothSnapshotted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            releaseSubmit.countDown()
+            tWinner.join(5_000)
+            tLoser.join(5_000)
+            LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = null
+            LocalPlaylists.diskWriterForTest = null
+
+            // Exactly whichever thread committed first MUST match disk identically, and whichever hit ENOSPC
+            // must NOT diverge disk vs memory!
+            val inMemoryNames = LocalPlaylists.list().map { it.name }.toSet()
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.awaitLoaded()
+            val onDiskNames = LocalPlaylists.list().map { it.name }.toSet()
+            assertEquals("In-memory state and disk state must NEVER diverge after overlapping commits", onDiskNames, inMemoryNames)
+            assertTrue(
+                "Exactly one overlapping writer must commit while the losing retry hits ENOSPC",
+                (winnerRes?.isSuccess == true) xor (loserRes?.isSuccess == true),
+            )
+            if (winnerRes?.isSuccess == true) {
+                assertTrue("Result.success for Overlap Winner must be present on disk", "Overlap Winner" in onDiskNames)
+                assertFalse("Failed Overlap Loser must not exist on disk", "Overlap Loser" in onDiskNames)
+            } else {
+                assertTrue("Result.success for Overlap Loser must be present on disk", "Overlap Loser" in onDiskNames)
+                assertFalse("Failed Overlap Winner must not exist on disk", "Overlap Winner" in onDiskNames)
+            }
         } finally {
             LocalPlaylists.diskWriterForTest = null
             LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = null

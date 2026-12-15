@@ -33,7 +33,7 @@ class GuestSavedLibraryStore(
     private val state = MutableStateFlow<List<CatalogueEntry>>(emptyList())
     val entries: StateFlow<List<CatalogueEntry>> = state
     private var loaded = false
-    private var readFailed = false
+    @Volatile private var readFailed = false
 
     fun isReadFailed(): Boolean = readFailed
 

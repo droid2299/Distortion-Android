@@ -159,29 +159,33 @@ object LocalPlaylists {
 
     internal fun reloadAfterRecovery(targetFile: File? = null) {
         drainPendingWrites()
-        synchronized(lock) {
-            if (targetFile != null) file = targetFile
-            playlists.clear()
-            additions.clear()
-            loaded = false
-            readFailed = false
-            mutationGen++
-            ensureLoaded()
+        synchronized(diskLock) {
+            synchronized(lock) {
+                if (targetFile != null) file = targetFile
+                playlists.clear()
+                additions.clear()
+                loaded = false
+                readFailed = false
+                mutationGen++
+                ensureLoaded()
+            }
         }
     }
 
     /** Re-initializes the backing file in tests without leaking state across cases. */
     internal fun resetForTest(targetFile: File) {
         drainPendingWrites()
-        synchronized(lock) {
-            file = targetFile
-            playlists.clear()
-            additions.clear()
-            loaded = false
-            readFailed = false
-            mutationGen = 0L
-            writeSeq = 0L
-            synchronized(diskLock) { lastWrittenSeq = 0L }
+        synchronized(diskLock) {
+            synchronized(lock) {
+                file = targetFile
+                playlists.clear()
+                additions.clear()
+                loaded = false
+                readFailed = false
+                mutationGen = 0L
+                writeSeq = 0L
+                lastWrittenSeq = 0L
+            }
         }
     }
 
@@ -315,20 +319,22 @@ object LocalPlaylists {
                     }
                 }
                 if (target == null || snapshot == null) {
-                    val published = synchronized(lock) {
-                        if (mutationGen != baseGen) {
-                            false
-                        } else {
-                            if (allowOverwriteAfterReadError) {
-                                loaded = true
-                                readFailed = false
+                    val published = synchronized(diskLock) {
+                        synchronized(lock) {
+                            if (mutationGen != baseGen) {
+                                false
+                            } else {
+                                if (allowOverwriteAfterReadError) {
+                                    loaded = true
+                                    readFailed = false
+                                }
+                                playlists.clear()
+                                playlists.putAll(nextPlaylists)
+                                additions.clear()
+                                additions.putAll(nextAdditions)
+                                mutationGen++
+                                true
                             }
-                            playlists.clear()
-                            playlists.putAll(nextPlaylists)
-                            additions.clear()
-                            additions.putAll(nextAdditions)
-                            mutationGen++
-                            true
                         }
                     }
                     if (published) return resultValue
@@ -337,6 +343,8 @@ object LocalPlaylists {
 
                 onAfterSnapshotBeforeDiskWriteForTest?.invoke(seq)
 
+                // Disk write and in-memory publication execute atomically under diskLock -> lock so two
+                // concurrent commits sharing baseGen can never overwrite each other on disk or diverge.
                 val persist = java.util.concurrent.Callable<Result<Unit>> {
                     synchronized(diskLock) {
                         val currentGen = synchronized(lock) { mutationGen }
@@ -351,14 +359,32 @@ object LocalPlaylists {
                                 com.music.spotui.data.writeTextSafely(target, snapshot)
                             }
                         }
-                        if (res.isSuccess) {
-                            lastWrittenSeq = seq
-                            Result.success(Unit)
-                        } else {
+                        if (res.isFailure) {
                             val err = res.exceptionOrNull()!!
                             app.myspoti.host.android.Logbook.log("local playlists not saved: ${err.message}")
-                            Result.failure(err)
+                            return@Callable Result.failure(err)
                         }
+                        val published = synchronized(lock) {
+                            if (mutationGen != baseGen) {
+                                false
+                            } else {
+                                if (allowOverwriteAfterReadError) {
+                                    loaded = true
+                                    readFailed = false
+                                }
+                                playlists.clear()
+                                playlists.putAll(nextPlaylists)
+                                additions.clear()
+                                additions.putAll(nextAdditions)
+                                mutationGen++
+                                lastWrittenSeq = seq
+                                true
+                            }
+                        }
+                        if (!published) {
+                            return@Callable Result.failure(StaleGenerationException())
+                        }
+                        Result.success(Unit)
                     }
                 }
 
@@ -368,33 +394,17 @@ object LocalPlaylists {
                     io.submit(persist).get()
                 }
 
-                if (writeOutcome.isFailure) {
-                    val err = writeOutcome.exceptionOrNull()
-                    if (err is StaleGenerationException) {
-                        // Newer generation already committed; retry on top of latest state without stale rollback.
-                        continue
-                    }
-                    throw (err as? java.io.IOException) ?: java.io.IOException("Local playlists write failed", err)
+                if (writeOutcome.isSuccess) {
+                    return resultValue
                 }
-
-                // Publish ONLY after verified disk write and matching generation check.
-                val published = synchronized(lock) {
-                    if (mutationGen != baseGen) {
-                        false
-                    } else {
-                        if (allowOverwriteAfterReadError) {
-                            loaded = true
-                            readFailed = false
-                        }
-                        playlists.clear()
-                        playlists.putAll(nextPlaylists)
-                        additions.clear()
-                        additions.putAll(nextAdditions)
-                        mutationGen++
-                        true
-                    }
+                val err = writeOutcome.exceptionOrNull()
+                if (err is StaleGenerationException) {
+                    // Newer generation already committed; drain any queued main-thread write and retry
+                    // cleanly on top of latest state without stale rollback.
+                    drainPendingWrites()
+                    continue
                 }
-                if (published) return resultValue
+                throw (err as? java.io.IOException) ?: java.io.IOException("Local playlists write failed", err)
             }
             throw java.io.IOException("Local playlists concurrent modification prevented durable commit")
         } finally {
@@ -409,7 +419,7 @@ object LocalPlaylists {
         change: (MutableMap<String, LocalPlaylist>, MutableMap<String, List<LocalItem>>) -> Unit,
     ) {
         // Off the main thread (or whenever callers require durability errors), serialize and verify
-        // disk persistence before publishing to in-memory state.
+        // disk persistence atomically before publishing to in-memory state.
         if (!com.music.spotui.data.AppHttp.isMainThread() || throwOnWriteFailure) {
             val outcome = runCatching {
                 commitDurable(
@@ -425,30 +435,71 @@ object LocalPlaylists {
             return
         }
 
-        // Main-thread UI helper path: acquire fence synchronously (so refusal is immediate and
-        // BackupWriteFence.withRestoreFence waits for queued edits), then serialize & persist off main thread.
+        // Legacy main-thread UI helpers (create/rename/add/remove/move/delete) preserve immediate
+        // synchronous SnapshotStateMap visibility for callers that navigate right away, while
+        // serializing into temporary maps before publication, bumping mutationGen so concurrent
+        // durable writes never overwrite them, and never performing stale rollbacks on disk errors.
         if (!bypassFence && !BackupWriteFence.tryEnterEdit()) {
             app.myspoti.host.android.Logbook.log("local playlists write refused: backup restore or recovery active")
             return
         }
+        var dispatchedAsync = false
         try {
-            io.execute {
-                try {
-                    runCatching {
-                        commitDurable(
-                            allowOverwriteAfterReadError = allowOverwriteAfterReadError,
-                            bypassFence = bypassFence,
-                            alreadyEnteredFence = !bypassFence,
-                            change = change,
-                        )
-                    }
-                } finally {
-                    if (!bypassFence) BackupWriteFence.exitEdit()
+            val target: File?
+            val snapshot: String?
+            val seq: Long
+            synchronized(lock) {
+                ensureLoaded()
+                if (readFailed && !allowOverwriteAfterReadError) {
+                    app.myspoti.host.android.Logbook.log("local playlists write skipped: previous read failed")
+                    return
                 }
+                val nextPlaylists = LinkedHashMap(playlists)
+                val nextAdditions = LinkedHashMap(additions)
+                change(nextPlaylists, nextAdditions)
+                if (::file.isInitialized) {
+                    target = file
+                    snapshot = writeMaps(nextPlaylists, nextAdditions)
+                    seq = ++writeSeq
+                } else {
+                    target = null
+                    snapshot = null
+                    seq = 0L
+                }
+                if (allowOverwriteAfterReadError) {
+                    loaded = true
+                    readFailed = false
+                }
+                playlists.clear()
+                playlists.putAll(nextPlaylists)
+                additions.clear()
+                additions.putAll(nextAdditions)
+                mutationGen++
             }
-        } catch (t: Throwable) {
-            if (!bypassFence) BackupWriteFence.exitEdit()
-            throw t
+            if (target != null && snapshot != null) {
+                io.execute {
+                    try {
+                        synchronized(diskLock) {
+                            if (seq < lastWrittenSeq) return@synchronized
+                            val res = runCatching {
+                                val customWriter = diskWriterForTest
+                                if (customWriter != null) customWriter(target, snapshot)
+                                else com.music.spotui.data.writeTextSafely(target, snapshot)
+                            }
+                            if (res.isSuccess) {
+                                lastWrittenSeq = seq
+                            } else {
+                                app.myspoti.host.android.Logbook.log("local playlists not saved: ${res.exceptionOrNull()?.message}")
+                            }
+                        }
+                    } finally {
+                        if (!bypassFence) BackupWriteFence.exitEdit()
+                    }
+                }
+                dispatchedAsync = true
+            }
+        } finally {
+            if (!bypassFence && !dispatchedAsync) BackupWriteFence.exitEdit()
         }
     }
 
