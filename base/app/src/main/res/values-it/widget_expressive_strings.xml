@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_vibe_label">Distortion Quick Vibe</string>
+    <string name="widget_vibe_description">Avvio rapido Material You per AI DJ, Mood, Distortion Wrapped ed Equalizzatore.</string>
+    <string name="widget_greeting_morning">Buongiorno</string>
+    <string name="widget_greeting_afternoon">Buon pomeriggio</string>
+    <string name="widget_greeting_evening">Buonasera</string>
+    <string name="widget_greeting_night">Ascolto notturno</string>
+    <string name="widget_tile_aidj">AI DJ</string>
+    <string name="widget_tile_aidj_sub">Prompt locale</string>
+    <string name="widget_tile_moods">Mood</string>
+    <string name="widget_tile_moods_sub">Atmosfera rapida</string>
+    <string name="widget_tile_wrapped">Wrapped</string>
+    <string name="widget_tile_wrapped_sub">Storia d’ascolto</string>
+    <string name="widget_tile_eq">Auto-EQ</string>
+    <string name="widget_tile_eq_sub">Suono e spaziale</string>
+</resources>
