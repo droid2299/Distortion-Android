@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="backup_error_scope_mismatch">This backup was created in a different listening mode. Switch to that mode before restoring.</string>
+    <string name="backup_error_account_mismatch">This backup belongs to a different Spotify account. Sign in to that account before restoring.</string>
     <string name="backup_title">Encrypted Backup</string>
     <string name="backup_settings_subtitle">Export or restore your local listening history &amp; playlists</string>
     <string name="backup_scope_account">SIGNED-IN LOCAL DATA</string>

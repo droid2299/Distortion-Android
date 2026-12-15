@@ -664,6 +664,8 @@ private fun backupErrorMessage(context: android.content.Context, error: Throwabl
             context.getString(R.string.backup_error_invalid_file)
         BackupErrorCode.SCOPE_MISMATCH ->
             context.getString(R.string.backup_error_scope_mismatch)
+        BackupErrorCode.ACCOUNT_MISMATCH ->
+            context.getString(R.string.backup_error_account_mismatch)
         BackupErrorCode.FILE_TOO_LARGE ->
             context.getString(R.string.backup_error_too_large)
         BackupErrorCode.IO_ERROR, null ->
