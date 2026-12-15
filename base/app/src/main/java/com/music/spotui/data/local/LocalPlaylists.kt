@@ -98,8 +98,11 @@ object LocalPlaylists {
         }
     }
 
-    /** Newest first. */
-    fun list(): List<LocalPlaylist> = playlists.values.sortedByDescending { it.createdAt }
+    /** Newest first. Returns empty while recovery of an uncertain restore transaction is pending. */
+    fun list(): List<LocalPlaylist> {
+        if (BackupWriteFence.isRecoveryRequired()) return emptyList()
+        return playlists.values.sortedByDescending { it.createdAt }
+    }
 
     /** Wait for the asynchronous disk read before answering external library browsers. */
     suspend fun awaitLoaded() = kotlinx.coroutines.withContext(Dispatchers.IO) { ensureLoaded() }
@@ -108,6 +111,25 @@ object LocalPlaylists {
     internal fun flushPendingWrites() {
         if (!com.music.spotui.data.AppHttp.isMainThread()) {
             io.submit {}.get()
+        }
+    }
+
+    /** Unconditionally drains queued writes on the single-threaded writer (never call while holding [lock]). */
+    internal fun drainPendingWrites() {
+        io.submit {}.get()
+    }
+
+    internal fun backingFile(): File? = synchronized(lock) { if (::file.isInitialized) file else null }
+
+    internal fun reloadAfterRecovery(targetFile: File? = null) {
+        drainPendingWrites()
+        synchronized(lock) {
+            if (targetFile != null) file = targetFile
+            playlists.clear()
+            additions.clear()
+            loaded = false
+            readFailed = false
+            ensureLoaded()
         }
     }
 
@@ -173,68 +195,80 @@ object LocalPlaylists {
     private fun update(
         allowOverwriteAfterReadError: Boolean = false,
         throwOnWriteFailure: Boolean = false,
+        bypassFence: Boolean = false,
         change: () -> Unit,
     ) {
-        val target: File?
-        val snapshot: String?
-        val seq: Long
-        var prevPlaylists: Map<String, LocalPlaylist>? = null
-        var prevAdditions: Map<String, List<LocalItem>>? = null
-        synchronized(lock) {
-            ensureLoaded()
-            if (readFailed && !allowOverwriteAfterReadError) {
-                app.myspoti.host.android.Logbook.log("local playlists write skipped: previous read failed")
-                if (throwOnWriteFailure) throw java.io.IOException("Existing local playlists could not be read safely")
-                return
-            }
-            if (allowOverwriteAfterReadError) {
-                loaded = true
-                readFailed = false
-            }
+        if (!bypassFence && !BackupWriteFence.tryEnterEdit()) {
+            app.myspoti.host.android.Logbook.log("local playlists write refused: backup restore or recovery active")
             if (throwOnWriteFailure) {
-                prevPlaylists = HashMap(playlists)
-                prevAdditions = HashMap(additions)
+                throw java.io.IOException("Local playlists edit refused while backup restore or recovery is active")
             }
-            change()
-            if (::file.isInitialized) {
-                target = file
-                snapshot = write()
-                seq = ++writeSeq
-            } else {
-                target = null
-                snapshot = null
-                seq = 0L
-            }
+            return
         }
-        if (target != null && snapshot != null) {
-            val persist = java.util.concurrent.Callable<Throwable?> {
-                synchronized(diskLock) {
-                    if (seq < lastWrittenSeq) return@Callable null
-                    val res = runCatching { com.music.spotui.data.writeTextSafely(target, snapshot) }
-                    if (res.isSuccess) {
-                        lastWrittenSeq = seq
-                        null
-                    } else {
-                        val err = res.exceptionOrNull()
-                        app.myspoti.host.android.Logbook.log("local playlists not saved: ${err?.message}")
-                        err
+        try {
+            val target: File?
+            val snapshot: String?
+            val seq: Long
+            var prevPlaylists: Map<String, LocalPlaylist>? = null
+            var prevAdditions: Map<String, List<LocalItem>>? = null
+            synchronized(lock) {
+                ensureLoaded()
+                if (readFailed && !allowOverwriteAfterReadError) {
+                    app.myspoti.host.android.Logbook.log("local playlists write skipped: previous read failed")
+                    if (throwOnWriteFailure) throw java.io.IOException("Existing local playlists could not be read safely")
+                    return
+                }
+                if (allowOverwriteAfterReadError) {
+                    loaded = true
+                    readFailed = false
+                }
+                if (throwOnWriteFailure) {
+                    prevPlaylists = HashMap(playlists)
+                    prevAdditions = HashMap(additions)
+                }
+                change()
+                if (::file.isInitialized) {
+                    target = file
+                    snapshot = write()
+                    seq = ++writeSeq
+                } else {
+                    target = null
+                    snapshot = null
+                    seq = 0L
+                }
+            }
+            if (target != null && snapshot != null) {
+                val persist = java.util.concurrent.Callable<Throwable?> {
+                    synchronized(diskLock) {
+                        if (seq < lastWrittenSeq) return@Callable null
+                        val res = runCatching { com.music.spotui.data.writeTextSafely(target, snapshot) }
+                        if (res.isSuccess) {
+                            lastWrittenSeq = seq
+                            null
+                        } else {
+                            val err = res.exceptionOrNull()
+                            app.myspoti.host.android.Logbook.log("local playlists not saved: ${err?.message}")
+                            err
+                        }
+                    }
+                }
+                // All writes run on the single-threaded [io] executor so background writes can never
+                // overtake a queued main-thread snapshot and land out of order.
+                if (com.music.spotui.data.AppHttp.isMainThread() && !throwOnWriteFailure) {
+                    io.execute { persist.call() }
+                } else {
+                    val err = io.submit(persist).get()
+                    if (throwOnWriteFailure && err != null) {
+                        synchronized(lock) {
+                            prevPlaylists?.let { playlists.clear(); playlists.putAll(it) }
+                            prevAdditions?.let { additions.clear(); additions.putAll(it) }
+                        }
+                        throw (err as? java.io.IOException) ?: java.io.IOException("Local playlists write failed", err)
                     }
                 }
             }
-            // All writes run on the single-threaded [io] executor so background writes can never
-            // overtake a queued main-thread snapshot and land out of order.
-            if (com.music.spotui.data.AppHttp.isMainThread() && !throwOnWriteFailure) {
-                io.execute { persist.call() }
-            } else {
-                val err = io.submit(persist).get()
-                if (throwOnWriteFailure && err != null) {
-                    synchronized(lock) {
-                        prevPlaylists?.let { playlists.clear(); playlists.putAll(it) }
-                        prevAdditions?.let { additions.clear(); additions.putAll(it) }
-                    }
-                    throw (err as? java.io.IOException) ?: java.io.IOException("Local playlists write failed", err)
-                }
-            }
+        } finally {
+            if (!bypassFence) BackupWriteFence.exitEdit()
         }
     }
 
@@ -405,9 +439,9 @@ object LocalPlaylists {
     }
 
     /** Applies an already-validated [ParsedBackup] snapshot. */
-    internal fun applyParsed(parsed: ParsedBackup, replace: Boolean): Int {
+    internal fun applyParsed(parsed: ParsedBackup, replace: Boolean, bypassFence: Boolean = false): Int {
         var count = 0
-        update(allowOverwriteAfterReadError = replace, throwOnWriteFailure = true) {
+        update(allowOverwriteAfterReadError = replace, throwOnWriteFailure = true, bypassFence = bypassFence) {
             if (replace) {
                 playlists.clear()
                 additions.clear()

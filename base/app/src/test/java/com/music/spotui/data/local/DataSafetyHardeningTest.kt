@@ -1265,4 +1265,350 @@ class DataSafetyHardeningTest {
             ListenHistory.clear()
         }
     }
+
+    @Test
+    fun bug006A_faultAtEveryDurableBoundaryRecoversExactOldOrCommittedGeneration() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir.apply { mkdirs() }
+        val dir = File(ctx.cacheDir, "bug006a_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        val guestHistoryFile = File(filesDir, "guest_listen_history.jsonl")
+        val guestSavedFile = File(filesDir, GuestSavedLibraryStore.FILE_NAME)
+        val moodFile = File(filesDir, "mood_tags.json")
+        val recoveryDir = File(filesDir, "backup_recovery")
+
+        val oldBookmark = com.music.spotui.data.catalogue.CatalogueEntry(
+            uri = "spotify:track:${"O".repeat(22)}",
+            title = "Old Bookmark",
+            subtitle = "Old Artist",
+            image = "",
+            kind = com.music.spotui.data.catalogue.CatalogueKind.TRACK,
+        )
+        val newBookmark = com.music.spotui.data.catalogue.CatalogueEntry(
+            uri = "spotify:track:${"N".repeat(22)}",
+            title = "New Bookmark",
+            subtitle = "New Artist",
+            image = "",
+            kind = com.music.spotui.data.catalogue.CatalogueKind.TRACK,
+        )
+        val incomingPayload = BackupPayload(
+            isGuestScope = true,
+            guestListens = listOf(ListenHistory.serialize(sampleListen("New Guest Track", at = 1_700_012_060_000L))),
+            localPlaylistsJson = """{"version":1,"playlists":[{"id":"new-pl","name":"New Playlist","created":2,"items":[]}],"additions":{}}""",
+            guestSavedJson = GuestSavedLibraryStore.encode(listOf(newBookmark)),
+            guestSearches = listOf("new search term"),
+            moodTagsJson = """{"new-mood":["HAPPY"]}""",
+        )
+
+        suspend fun seedOldGeneration(includeMoodFile: Boolean = true) {
+            ListeningBackup.onFaultPointForTest = null
+            ListeningBackup.onRecoveryStepForTest = null
+            ListeningBackup.usableSpaceProviderForTest = null
+            recoveryDir.deleteRecursively()
+            BackupWriteFence.clearRecoveryRequired()
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            ListenHistory.importListens(
+                listOf(sampleListen("Old Guest Track", at = 1_700_012_000_000L)),
+                guest = true,
+                replace = true,
+            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                plFile.delete()
+                LocalPlaylists.resetForTest(plFile)
+                LocalPlaylists.create("Old Playlist")
+                LocalPlaylists.drainPendingWrites()
+            }
+            GuestSavedLibrary.init(ctx)
+            GuestSavedLibrary.store.importEntries(listOf(oldBookmark), replace = true)
+            val searches = GuestSearchHistory(ctx)
+            assertTrue(searches.replaceAllCommitted(listOf("old search term")))
+            if (includeMoodFile) {
+                assertTrue(com.music.spotui.data.ai.MoodTagStore.importJson(ctx, """{"old-mood":["CHILL"]}""", replace = true))
+            } else {
+                moodFile.delete()
+                com.music.spotui.data.ai.MoodTagStore.reloadAfterRecovery(ctx)
+            }
+        }
+
+        try {
+            // 1. Insufficient free space aborts before staging with zero mutations.
+            seedOldGeneration()
+            val oldHistoryBytes = guestHistoryFile.readBytes()
+            val oldPlaylistBytes = plFile.readBytes()
+            val oldSavedBytes = guestSavedFile.readBytes()
+            val oldMoodBytes = moodFile.readBytes()
+
+            ListeningBackup.usableSpaceProviderForTest = { 64L }
+            try {
+                ListeningBackup.restoreSnapshot(ctx, incomingPayload, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                fail("Expected IO_ERROR on insufficient storage space")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.IO_ERROR, e.code)
+            } finally {
+                ListeningBackup.usableSpaceProviderForTest = null
+            }
+            assertFalse(recoveryDir.exists())
+            assertTrue(oldHistoryBytes.contentEquals(guestHistoryFile.readBytes()))
+            assertTrue(oldPlaylistBytes.contentEquals(plFile.readBytes()))
+            assertTrue(oldSavedBytes.contentEquals(guestSavedFile.readBytes()))
+            assertTrue(oldMoodBytes.contentEquals(moodFile.readBytes()))
+
+            // 2. Inject ENOSPC IOException right AFTER playlist write -> live rollback restores exact old generation.
+            ListeningBackup.onFaultPointForTest = { point ->
+                if (point == ListeningBackup.RestoreFaultPoint.AFTER_PLAYLISTS_WRITE) {
+                    throw java.io.IOException("ENOSPC: No space left on device")
+                }
+            }
+            try {
+                ListeningBackup.restoreSnapshot(ctx, incomingPayload, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                fail("Expected IO_ERROR on no-space after playlist write")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.IO_ERROR, e.code)
+            } finally {
+                ListeningBackup.onFaultPointForTest = null
+            }
+            assertFalse(ListeningBackup.recoveryRequired.value)
+            assertFalse(recoveryDir.exists())
+            assertTrue(oldHistoryBytes.contentEquals(guestHistoryFile.readBytes()))
+            assertTrue(oldPlaylistBytes.contentEquals(plFile.readBytes()))
+            assertTrue(oldSavedBytes.contentEquals(guestSavedFile.readBytes()))
+            assertTrue(oldMoodBytes.contentEquals(moodFile.readBytes()))
+            assertEquals(listOf("old search term"), GuestSearchHistory(ctx).read())
+
+            // 3. Simulate hard process death (SIGKILL) at EVERY pre-commit boundary -> startup recoverIfNeeded()
+            // leaves 100% exact OLD generation.
+            val preCommitPoints = listOf(
+                ListeningBackup.RestoreFaultPoint.BEFORE_PREPARE,
+                ListeningBackup.RestoreFaultPoint.AFTER_PREPARE_BEFORE_FIRST_WRITE,
+                ListeningBackup.RestoreFaultPoint.AFTER_LISTENS_WRITE,
+                ListeningBackup.RestoreFaultPoint.AFTER_PLAYLISTS_WRITE,
+                ListeningBackup.RestoreFaultPoint.AFTER_SAVED_WRITE,
+                ListeningBackup.RestoreFaultPoint.AFTER_SEARCHES_WRITE,
+                ListeningBackup.RestoreFaultPoint.AFTER_MOODS_WRITE_BEFORE_COMMIT,
+            )
+            for (point in preCommitPoints) {
+                seedOldGeneration()
+                val hBefore = guestHistoryFile.readBytes()
+                val pBefore = plFile.readBytes()
+                val sBefore = guestSavedFile.readBytes()
+                val mBefore = moodFile.readBytes()
+
+                ListeningBackup.onFaultPointForTest = { p ->
+                    if (p == point) throw ListeningBackup.SimulatedProcessDeathError()
+                }
+                try {
+                    ListeningBackup.restoreSnapshot(ctx, incomingPayload, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                    fail("Expected SimulatedProcessDeathError at $point")
+                } catch (_: ListeningBackup.SimulatedProcessDeathError) {
+                    // expected simulated crash
+                } finally {
+                    ListeningBackup.onFaultPointForTest = null
+                }
+
+                // Startup recovery before exposing stores:
+                val outcome = ListeningBackup.recoverIfNeeded(ctx)
+                val expectedOutcome = if (point == ListeningBackup.RestoreFaultPoint.BEFORE_PREPARE) {
+                    RecoveryOutcome.CLEANED_INCOMPLETE_STAGING
+                } else {
+                    RecoveryOutcome.ROLLED_BACK
+                }
+                assertEquals("Unexpected recovery outcome at $point", expectedOutcome, outcome)
+                assertFalse(ListeningBackup.recoveryRequired.value)
+                assertFalse("Recovery dir must be cleaned after $point", recoveryDir.exists())
+                assertTrue("History bytes diverged after $point", hBefore.contentEquals(guestHistoryFile.readBytes()))
+                assertTrue("Playlist bytes diverged after $point", pBefore.contentEquals(plFile.readBytes()))
+                assertTrue("Saved bytes diverged after $point", sBefore.contentEquals(guestSavedFile.readBytes()))
+                assertTrue("Mood bytes diverged after $point", mBefore.contentEquals(moodFile.readBytes()))
+                assertEquals(listOf("Old Guest Track"), ListenHistory.allGuest().map { it.title })
+                assertEquals(listOf("Old Playlist"), LocalPlaylists.list().map { it.name })
+                assertEquals(listOf("old search term"), GuestSearchHistory(ctx).read())
+            }
+
+            // 4. Absent-file marker: when mood_tags.json did NOT exist before restore and crash happens
+            // after writing mood_tags.json, startup recovery removes mood_tags.json back to absent!
+            seedOldGeneration(includeMoodFile = false)
+            assertFalse(moodFile.exists())
+            ListeningBackup.onFaultPointForTest = { p ->
+                if (p == ListeningBackup.RestoreFaultPoint.AFTER_MOODS_WRITE_BEFORE_COMMIT) {
+                    throw ListeningBackup.SimulatedProcessDeathError()
+                }
+            }
+            try {
+                ListeningBackup.restoreSnapshot(ctx, incomingPayload, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                fail("Expected crash after mood write")
+            } catch (_: ListeningBackup.SimulatedProcessDeathError) {
+                // expected
+            } finally {
+                ListeningBackup.onFaultPointForTest = null
+            }
+            assertTrue("mood_tags.json was created before crash", moodFile.exists())
+            assertEquals(RecoveryOutcome.ROLLED_BACK, ListeningBackup.recoverIfNeeded(ctx))
+            assertFalse("Absent mood_tags.json must be deleted on recovery", moodFile.exists())
+
+            // 5. Simulate hard process death AFTER COMMITTED marker and BEFORE cleanup -> startup recovery
+            // verifies committed generation, cleans journal without duplicating imports.
+            seedOldGeneration()
+            ListeningBackup.onFaultPointForTest = { p ->
+                if (p == ListeningBackup.RestoreFaultPoint.AFTER_COMMIT_BEFORE_CLEANUP) {
+                    throw ListeningBackup.SimulatedProcessDeathError()
+                }
+            }
+            try {
+                ListeningBackup.restoreSnapshot(ctx, incomingPayload, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                fail("Expected crash after COMMITTED before cleanup")
+            } catch (_: ListeningBackup.SimulatedProcessDeathError) {
+                // expected
+            } finally {
+                ListeningBackup.onFaultPointForTest = null
+            }
+            assertTrue(recoveryDir.exists())
+            assertEquals(RecoveryOutcome.COMMITTED_CLEANED, ListeningBackup.recoverIfNeeded(ctx))
+            assertFalse(recoveryDir.exists())
+            assertFalse(ListeningBackup.recoveryRequired.value)
+            assertEquals(listOf("New Guest Track"), ListenHistory.allGuest().map { it.title })
+            assertEquals(listOf("New Playlist"), LocalPlaylists.list().map { it.name })
+            assertEquals(listOf("New Bookmark"), GuestSavedLibrary.store.entries.value.map { it.title })
+            assertEquals(listOf("new search term"), GuestSearchHistory(ctx).read())
+            assertEquals("HAPPY", org.json.JSONObject(moodFile.readText()).getJSONArray("new-mood").getString(0))
+        } finally {
+            ListeningBackup.onFaultPointForTest = null
+            ListeningBackup.onRecoveryStepForTest = null
+            ListeningBackup.usableSpaceProviderForTest = null
+            recoveryDir.deleteRecursively()
+            BackupWriteFence.clearRecoveryRequired()
+            dir.deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
+
+    @Test
+    fun bug006B_interruptedRecoveryTwiceRemainsIdempotentAndRefusesSimultaneousPlaylistEdit() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir.apply { mkdirs() }
+        val dir = File(ctx.cacheDir, "bug006b_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        val guestHistoryFile = File(filesDir, "guest_listen_history.jsonl")
+        val recoveryDir = File(filesDir, "backup_recovery")
+
+        try {
+            recoveryDir.deleteRecursively()
+            BackupWriteFence.clearRecoveryRequired()
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            ListenHistory.importListens(
+                listOf(sampleListen("Original Guest Song", at = 1_700_013_000_000L)),
+                guest = true,
+                replace = true,
+            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                LocalPlaylists.resetForTest(plFile)
+                LocalPlaylists.create("Original Playlist")
+                LocalPlaylists.drainPendingWrites()
+            }
+            GuestSavedLibrary.init(ctx)
+            GuestSavedLibrary.store.importEntries(emptyList(), replace = true)
+            GuestSearchHistory(ctx).replaceAllCommitted(listOf("original query"))
+            com.music.spotui.data.ai.MoodTagStore.importJson(ctx, """{"orig":["CHILL"]}""", replace = true)
+
+            val origHistoryBytes = guestHistoryFile.readBytes()
+            val origPlaylistBytes = plFile.readBytes()
+
+            val incoming = BackupPayload(
+                isGuestScope = true,
+                guestListens = listOf(ListenHistory.serialize(sampleListen("Incoming Guest Song", at = 1_700_013_060_000L))),
+                localPlaylistsJson = """{"version":1,"playlists":[{"id":"inc","name":"Incoming Playlist","created":9,"items":[]}],"additions":{}}""",
+                guestSavedJson = "[]",
+                guestSearches = listOf("incoming query"),
+                moodTagsJson = """{"inc":["DARK"]}""",
+            )
+
+            // Crash mid-restore right after writing playlists.
+            ListeningBackup.onFaultPointForTest = { point ->
+                if (point == ListeningBackup.RestoreFaultPoint.AFTER_PLAYLISTS_WRITE) {
+                    throw ListeningBackup.SimulatedProcessDeathError()
+                }
+            }
+            try {
+                ListeningBackup.restoreSnapshot(ctx, incoming, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                fail("Expected crash after playlists write")
+            } catch (_: ListeningBackup.SimulatedProcessDeathError) {
+                // expected
+            } finally {
+                ListeningBackup.onFaultPointForTest = null
+            }
+
+            assertTrue(ListeningBackup.recoveryRequired.value)
+            assertTrue(recoveryDir.exists())
+            // Uncertain scope reads must be blocked until recovery verifies.
+            assertTrue(LocalPlaylists.list().isEmpty())
+            assertTrue(ListenHistory.allGuest().isEmpty())
+
+            // Interruption #1 during recovery + simultaneous playlist edit attempt -> edit explicitly refused!
+            val refusedBefore = BackupWriteFence.refusedEditCount.get()
+            var editAttemptedDuringRecovery = false
+            ListeningBackup.onRecoveryStepForTest = { step ->
+                if (step == "playlists") {
+                    // Simultaneous playlist edit while recovery holds the write fence:
+                    LocalPlaylists.create("Sneaky Simultaneous Edit")
+                    editAttemptedDuringRecovery = true
+                    throw java.io.IOException("Interrupted recovery #1")
+                }
+            }
+            assertEquals(RecoveryOutcome.FAILED_RETAINED, ListeningBackup.recoverIfNeeded(ctx))
+            assertTrue(editAttemptedDuringRecovery)
+            assertTrue("Simultaneous edit must be explicitly refused", BackupWriteFence.refusedEditCount.get() > refusedBefore)
+            assertTrue(ListeningBackup.recoveryRequired.value)
+            assertTrue("Journal must be retained after failed recovery #1", recoveryDir.exists())
+
+            // Also attempt a playlist edit while recoveryRequired is true -> explicitly refused!
+            val refusedBefore2 = BackupWriteFence.refusedEditCount.get()
+            LocalPlaylists.create("Sneaky Pending Edit")
+            assertTrue(BackupWriteFence.refusedEditCount.get() > refusedBefore2)
+
+            // Interruption #2 during recovery (hard crash during listens replay).
+            ListeningBackup.onRecoveryStepForTest = { step ->
+                if (step == "listens") throw ListeningBackup.SimulatedProcessDeathError()
+            }
+            try {
+                ListeningBackup.recoverIfNeeded(ctx)
+                fail("Expected SimulatedProcessDeathError on recovery #2")
+            } catch (_: ListeningBackup.SimulatedProcessDeathError) {
+                // expected
+            } finally {
+                ListeningBackup.onRecoveryStepForTest = null
+            }
+            assertTrue(ListeningBackup.recoveryRequired.value)
+            assertTrue("Journal must be retained after interrupted recovery #2", recoveryDir.exists())
+
+            // Recovery #3 completes cleanly and idempotently!
+            assertEquals(RecoveryOutcome.ROLLED_BACK, ListeningBackup.recoverIfNeeded(ctx))
+            assertFalse(ListeningBackup.recoveryRequired.value)
+            assertFalse(recoveryDir.exists())
+            assertTrue(origHistoryBytes.contentEquals(guestHistoryFile.readBytes()))
+            assertTrue(origPlaylistBytes.contentEquals(plFile.readBytes()))
+            assertEquals(listOf("Original Playlist"), LocalPlaylists.list().map { it.name })
+            assertEquals(listOf("Original Guest Song"), ListenHistory.allGuest().map { it.title })
+            assertEquals(listOf("original query"), GuestSearchHistory(ctx).read())
+
+            // Subsequent recovery call is a clean idempotent no-op.
+            assertEquals(RecoveryOutcome.NONE, ListeningBackup.recoverIfNeeded(ctx))
+
+            // Normal playlist edit now succeeds cleanly after recovery unlocks.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                LocalPlaylists.create("Post Recovery Playlist")
+                LocalPlaylists.drainPendingWrites()
+            }
+            assertTrue(LocalPlaylists.list().any { it.name == "Post Recovery Playlist" })
+            assertFalse(LocalPlaylists.list().any { it.name == "Sneaky Simultaneous Edit" || it.name == "Sneaky Pending Edit" })
+        } finally {
+            ListeningBackup.onFaultPointForTest = null
+            ListeningBackup.onRecoveryStepForTest = null
+            ListeningBackup.usableSpaceProviderForTest = null
+            recoveryDir.deleteRecursively()
+            BackupWriteFence.clearRecoveryRequired()
+            dir.deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
 }

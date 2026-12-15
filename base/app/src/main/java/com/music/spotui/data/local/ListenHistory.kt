@@ -190,39 +190,45 @@ object ListenHistory {
 
     fun record(listen: Listen, guest: Boolean = false, expectedOwnerKey: String? = null) {
         if (listen.playedMs < MIN_PLAYED_MS || listen.title.isBlank()) return
-        val f = (if (guest) guestFile else file) ?: return
-        val line = serialize(listen)
-        synchronized(lock) {
-            if (!guest) {
-                if (!isAccountAccessAllowedLocked()) {
-                    app.myspoti.host.android.Logbook.log("listen history write blocked: account ownership unverified")
+        if (BackupWriteFence.isScopeBlocked(guest)) return
+        if (!BackupWriteFence.tryEnterEdit()) return
+        try {
+            val f = (if (guest) guestFile else file) ?: return
+            val line = serialize(listen)
+            synchronized(lock) {
+                if (!guest) {
+                    if (!isAccountAccessAllowedLocked()) {
+                        app.myspoti.host.android.Logbook.log("listen history write blocked: account ownership unverified")
+                        return
+                    }
+                    if (expectedOwnerKey != null) {
+                        val cleanExpected = expectedOwnerKey.trim()
+                        val activeOwner = ownerKey()
+                        if (cleanExpected.isBlank() || activeOwner != cleanExpected || (expectedOwner != null && expectedOwner != cleanExpected)) {
+                            app.myspoti.host.android.Logbook.log("listen history write blocked: account owner mismatch")
+                            return
+                        }
+                    }
+                }
+                val appended = runCatching { f.appendText(line + "\n") }
+                if (appended.isFailure) {
+                    app.myspoti.host.android.Logbook.log("listen history not saved: ${appended.exceptionOrNull()?.message}")
                     return
                 }
-                if (expectedOwnerKey != null) {
-                    val cleanExpected = expectedOwnerKey.trim()
-                    val activeOwner = ownerKey()
-                    if (cleanExpected.isBlank() || activeOwner != cleanExpected || (expectedOwner != null && expectedOwner != cleanExpected)) {
-                        app.myspoti.host.android.Logbook.log("listen history write blocked: account owner mismatch")
-                        return
+                changed()
+                if (guest) loadedGuest?.let { loadedGuest = it + listen }
+                else loaded?.let { loaded = it + listen }
+                val currentSize = if (guest) loadedGuest?.size ?: 0 else loaded?.size ?: 0
+                val needsCompact = f.length() > MAX_BYTES || currentSize > MAX_ENTRIES
+                if (needsCompact) {
+                    val kept = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
+                    if (kept != null) {
+                        if (guest) loadedGuest = kept else loaded = kept
                     }
                 }
             }
-            val appended = runCatching { f.appendText(line + "\n") }
-            if (appended.isFailure) {
-                app.myspoti.host.android.Logbook.log("listen history not saved: ${appended.exceptionOrNull()?.message}")
-                return
-            }
-            changed()
-            if (guest) loadedGuest?.let { loadedGuest = it + listen }
-            else loaded?.let { loaded = it + listen }
-            val currentSize = if (guest) loadedGuest?.size ?: 0 else loaded?.size ?: 0
-            val needsCompact = f.length() > MAX_BYTES || currentSize > MAX_ENTRIES
-            if (needsCompact) {
-                val kept = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
-                if (kept != null) {
-                    if (guest) loadedGuest = kept else loaded = kept
-                }
-            }
+        } finally {
+            BackupWriteFence.exitEdit()
         }
     }
 
@@ -264,6 +270,7 @@ object ListenHistory {
     private var loadedGuest: List<Listen>? = null
 
     fun all(): List<Listen> = synchronized(lock) {
+        if (BackupWriteFence.isScopeBlocked(guest = false)) return emptyList()
         if (!isAccountAccessAllowedLocked()) return emptyList()
         loaded?.let { return it }
         val f = file?.takeIf { it.isFile } ?: return emptyList()
@@ -275,12 +282,21 @@ object ListenHistory {
 
     /** Guest analytics are separate from account history and are never claimed by Spotify. */
     fun allGuest(): List<Listen> = synchronized(lock) {
+        if (BackupWriteFence.isScopeBlocked(guest = true)) return emptyList()
         loadedGuest?.let { return it }
         val f = guestFile?.takeIf { it.exists() } ?: return emptyList()
         val compacted = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
         val list = compacted ?: read(f)
         loadedGuest = list
         list
+    }
+
+    internal fun backingFile(guest: Boolean): File? = synchronized(lock) { if (guest) guestFile else file }
+
+    internal fun reloadAfterRecovery() = synchronized(lock) {
+        loaded = null
+        loadedGuest = null
+        changed()
     }
 
     private fun read(f: File): List<Listen> = f.readLines().mapNotNull(::parseLine)
@@ -339,6 +355,7 @@ object ListenHistory {
         guest: Boolean,
         replace: Boolean,
         expectedOwnerKey: String? = null,
+        sync: Boolean = false,
     ): Int = synchronized(lock) {
         if (!guest) {
             if (!isAccountAccessAllowedLocked()) {
@@ -356,6 +373,9 @@ object ListenHistory {
             }
         }
         val target = (if (guest) guestFile else file) ?: return@synchronized 0
+        if (target.exists() && !target.isFile) {
+            throw IOException("Listen history target is not a regular file")
+        }
         val valid = incoming.filter { it.playedMs >= MIN_PLAYED_MS && it.title.isNotBlank() }
         val base = if (replace) emptyList() else {
             if (target.isFile) read(target) else emptyList()
@@ -365,7 +385,7 @@ object ListenHistory {
             .sortedBy { it.atMs }
             .takeLast(MAX_ENTRIES)
         val payload = if (combined.isEmpty()) "" else combined.joinToString("\n", postfix = "\n", transform = ::serialize)
-        writeTextSafely(target, payload, sync = false)
+        writeTextSafely(target, payload, sync = sync)
         val kept = compactFileLocked(target, MAX_ENTRIES, MAX_BYTES) ?: combined
         if (guest) loadedGuest = kept else loaded = kept
         changed()

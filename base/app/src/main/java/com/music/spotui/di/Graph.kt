@@ -16,6 +16,8 @@ object Graph {
 
     fun init(application: Application) {
         app = application
+        // Complete or roll back any interrupted local backup restore BEFORE exposing stores to UI.
+        com.music.spotui.data.local.ListeningBackup.recoverIfNeededBlocking(application)
         com.music.spotui.data.GuestSession.init(application)
         com.music.spotui.data.local.GuestListening.init(application)
         com.music.spotui.data.local.GuestSavedLibrary.init(application)

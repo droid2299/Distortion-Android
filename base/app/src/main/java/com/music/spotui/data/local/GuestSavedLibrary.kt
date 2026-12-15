@@ -39,37 +39,60 @@ class GuestSavedLibraryStore(
         mutex.withLock { ensureLoadedLocked() }
     }
 
-    /** Returns false on invalid input, unreadable existing file, or a failed disk write. */
+    /** Returns false on invalid input, unreadable existing file, active backup recovery, or failed disk write. */
     suspend fun setSaved(entry: CatalogueEntry, saved: Boolean): Boolean = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            ensureLoadedLocked()
-            if (readFailed) return@withLock false
-            if (!valid(entry)) return@withLock false
-            val next = state.value.filterNot { it.uri == entry.uri }.let { if (saved) listOf(entry) + it else it }
-            if (next.size > LIMIT) return@withLock false
-            val written = writeLocked(next)
-            if (written) state.value = next
-            written
+        if (BackupWriteFence.isScopeBlocked(guest = true)) return@withContext false
+        if (!BackupWriteFence.tryEnterEdit()) return@withContext false
+        try {
+            mutex.withLock {
+                ensureLoadedLocked()
+                if (readFailed) return@withLock false
+                if (!valid(entry)) return@withLock false
+                val next = state.value.filterNot { it.uri == entry.uri }.let { if (saved) listOf(entry) + it else it }
+                if (next.size > LIMIT) return@withLock false
+                val written = writeLocked(next)
+                if (written) state.value = next
+                written
+            }
+        } finally {
+            BackupWriteFence.exitEdit()
         }
     }
 
     /** Merges or replaces saved catalogue entries from a local encrypted backup. Throws on write failure. */
-    suspend fun importEntries(incoming: List<CatalogueEntry>, replace: Boolean): Int = withContext(Dispatchers.IO) {
+    suspend fun importEntries(incoming: List<CatalogueEntry>, replace: Boolean, bypassFence: Boolean = false): Int = withContext(Dispatchers.IO) {
+        if (!bypassFence && !BackupWriteFence.tryEnterEdit()) {
+            throw java.io.IOException("Saved library edit refused while backup restore or recovery is active")
+        }
+        try {
+            mutex.withLock {
+                ensureLoadedLocked()
+                if (readFailed && !replace) {
+                    throw java.io.IOException("Existing saved library could not be read safely")
+                }
+                val validIncoming = incoming.filter(::valid)
+                val base = if (replace) emptyList() else state.value
+                val merged = (validIncoming + base).distinctBy { it.uri }.take(LIMIT)
+                if (!writeLocked(merged)) {
+                    throw java.io.IOException("Failed to persist guest saved library")
+                }
+                readFailed = false
+                loaded = true
+                state.value = merged
+                state.value.size
+            }
+        } finally {
+            if (!bypassFence) BackupWriteFence.exitEdit()
+        }
+    }
+
+    internal fun backingFile(): File? = file
+
+    internal suspend fun reloadAfterRecovery() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            ensureLoadedLocked()
-            if (readFailed && !replace) {
-                throw java.io.IOException("Existing saved library could not be read safely")
-            }
-            val validIncoming = incoming.filter(::valid)
-            val base = if (replace) emptyList() else state.value
-            val merged = (validIncoming + base).distinctBy { it.uri }.take(LIMIT)
-            if (!writeLocked(merged)) {
-                throw java.io.IOException("Failed to persist guest saved library")
-            }
+            loaded = false
             readFailed = false
-            loaded = true
-            state.value = merged
-            state.value.size
+            ensureLoadedLocked()
         }
     }
 

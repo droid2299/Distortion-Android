@@ -2,6 +2,7 @@ package com.music.spotui.data.local
 
 import android.content.Context
 import android.net.Uri
+import app.myspoti.host.android.Logbook
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -32,6 +33,92 @@ class BackupException(val code: BackupErrorCode, message: String, cause: Throwab
     Exception(message, cause)
 
 enum class BackupRestoreMode { MERGE, REPLACE }
+
+enum class RecoveryOutcome {
+    NONE,
+    CLEANED_INCOMPLETE_STAGING,
+    ROLLED_BACK,
+    COMMITTED_CLEANED,
+    FAILED_RETAINED,
+}
+
+/**
+ * Shared file-writer fence coordinating store edits, backup restores, and crash recovery.
+ *
+ * Lock order: [BackupWriteFence] MUST always be acquired BEFORE any store lock (`ListenHistory`,
+ * `LocalPlaylists`, `GuestSavedLibraryStore`, `MoodTagStore`). Store writers running inside a
+ * restore or recovery pass `bypassFence = true` so locks never nest back into the fence.
+ */
+internal object BackupWriteFence {
+    private val gate = Object()
+    private var activeEdits = 0
+    @Volatile private var restoreActive = false
+    @Volatile private var blockedGuestScope: Boolean? = null
+
+    private val _recoveryRequired = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val recoveryRequired: kotlinx.coroutines.flow.StateFlow<Boolean> = _recoveryRequired
+
+    /** Counter incremented whenever an edit is refused due to an active restore or pending recovery. */
+    val refusedEditCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun isRecoveryRequired(): Boolean = _recoveryRequired.value
+
+    fun isScopeBlocked(guest: Boolean): Boolean {
+        if (!_recoveryRequired.value) return false
+        val scope = blockedGuestScope ?: return true
+        return scope == guest
+    }
+
+    fun markRecoveryRequired(isGuestScope: Boolean?) {
+        blockedGuestScope = isGuestScope
+        _recoveryRequired.value = true
+    }
+
+    fun clearRecoveryRequired() {
+        blockedGuestScope = null
+        _recoveryRequired.value = false
+    }
+
+    /**
+     * Non-blocking, non-thread-affine edit entry: succeeds only when no restore/recovery holds the
+     * fence and no unverified recovery is pending. Refuses explicitly otherwise (never blocks UI).
+     */
+    fun tryEnterEdit(): Boolean = synchronized(gate) {
+        if (_recoveryRequired.value || restoreActive) {
+            refusedEditCount.incrementAndGet()
+            false
+        } else {
+            activeEdits++
+            true
+        }
+    }
+
+    fun exitEdit() = synchronized(gate) {
+        if (activeEdits > 0) activeEdits--
+        if (activeEdits == 0) gate.notifyAll()
+    }
+
+    fun acquireRestoreFence() = synchronized(gate) {
+        while (restoreActive) gate.wait()
+        restoreActive = true
+        while (activeEdits > 0) gate.wait()
+    }
+
+    fun releaseRestoreFence() = synchronized(gate) {
+        restoreActive = false
+        gate.notifyAll()
+    }
+
+    /** Exclusive, non-thread-affine fence for backup restore and crash recovery; never hold over UI pickers. */
+    inline fun <T> withRestoreFence(block: () -> T): T {
+        acquireRestoreFence()
+        return try {
+            block()
+        } finally {
+            releaseRestoreFence()
+        }
+    }
+}
 
 data class LocalBackupSummary(
     val listenCount: Int,
@@ -214,13 +301,38 @@ object ListeningBackup {
     private const val MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
     private const val MAX_PLAINTEXT_BYTES = 16 * 1024 * 1024
     private const val MOOD_TAGS_FILE = "mood_tags.json"
+    private const val RECOVERY_DIR_NAME = "backup_recovery"
+    private const val JOURNAL_FILE_NAME = "journal.json"
+    private const val BEFORE_DIR_NAME = "before"
+    private const val JOURNAL_VERSION = 1
+    private const val MIN_JOURNAL_HEADROOM_BYTES = 256L * 1024L
+
+    val recoveryRequired: kotlinx.coroutines.flow.StateFlow<Boolean>
+        get() = BackupWriteFence.recoveryRequired
+
+    internal enum class RestoreFaultPoint {
+        BEFORE_PREPARE,
+        AFTER_PREPARE_BEFORE_FIRST_WRITE,
+        AFTER_LISTENS_WRITE,
+        AFTER_PLAYLISTS_WRITE,
+        AFTER_SAVED_WRITE,
+        AFTER_SEARCHES_WRITE,
+        AFTER_MOODS_WRITE_BEFORE_COMMIT,
+        AFTER_COMMIT_BEFORE_CLEANUP,
+    }
+
+    /** Thrown by fault-injection tests to simulate hard process death (SIGKILL) without in-process cleanup. */
+    internal class SimulatedProcessDeathError : Error("Simulated process death during restore")
 
     private val secureRandom = SecureRandom()
 
-    /** Test hooks for deterministic account-switch fault injection between decrypt/snapshot and commit. */
+    /** Test hooks for deterministic account-switch and durable-boundary fault injection. */
     internal var onAfterDecryptForTest: (() -> Unit)? = null
     internal var onBeforeCommitForTest: (() -> Unit)? = null
     internal var onBeforeSnapshotReturnForTest: (() -> Unit)? = null
+    internal var onFaultPointForTest: ((RestoreFaultPoint) -> Unit)? = null
+    internal var onRecoveryStepForTest: ((String) -> Unit)? = null
+    internal var usableSpaceProviderForTest: ((File) -> Long)? = null
 
     fun inspectPayload(payload: BackupPayload): BackupPreview = BackupPreview(
         isGuestScope = payload.isGuestScope,
@@ -616,6 +728,312 @@ object ListeningBackup {
         )
     }
 
+    private data class StoreJournalEntry(
+        val name: String,
+        val path: String,
+        val exists: Boolean,
+        val sha256: String,
+        val size: Long,
+        val afterExists: Boolean = false,
+        val afterSha256: String = "",
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("name", name)
+            .put("path", path)
+            .put("exists", exists)
+            .put("sha256", sha256)
+            .put("size", size)
+            .put("afterExists", afterExists)
+            .put("afterSha256", afterSha256)
+
+        companion object {
+            fun fromJson(o: JSONObject): StoreJournalEntry = StoreJournalEntry(
+                name = o.getString("name"),
+                path = o.optString("path", ""),
+                exists = o.getBoolean("exists"),
+                sha256 = o.optString("sha256", ""),
+                size = o.optLong("size", 0L),
+                afterExists = o.optBoolean("afterExists", false),
+                afterSha256 = o.optString("afterSha256", ""),
+            )
+        }
+    }
+
+    private data class RestoreJournal(
+        val version: Int,
+        val txId: String,
+        val state: String,
+        val isGuest: Boolean,
+        val ownerKey: String,
+        val stores: Map<String, StoreJournalEntry>,
+    ) {
+        fun toJson(): String {
+            val storesObj = JSONObject()
+            stores.forEach { (k, v) -> storesObj.put(k, v.toJson()) }
+            return JSONObject()
+                .put("version", version)
+                .put("txId", txId)
+                .put("state", state)
+                .put("isGuest", isGuest)
+                .put("ownerKey", ownerKey)
+                .put("stores", storesObj)
+                .toString()
+        }
+
+        companion object {
+            fun fromJson(raw: String): RestoreJournal {
+                val o = JSONObject(raw)
+                val version = o.getInt("version")
+                if (version != JOURNAL_VERSION) throw java.io.IOException("Unsupported journal version: $version")
+                val storesObj = o.getJSONObject("stores")
+                val map = LinkedHashMap<String, StoreJournalEntry>()
+                val keys = storesObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    map[k] = StoreJournalEntry.fromJson(storesObj.getJSONObject(k))
+                }
+                return RestoreJournal(
+                    version = version,
+                    txId = o.getString("txId"),
+                    state = o.getString("state"),
+                    isGuest = o.getBoolean("isGuest"),
+                    ownerKey = o.optString("ownerKey", ""),
+                    stores = map,
+                )
+            }
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun recoveryDir(app: Context): File = File(app.filesDir, RECOVERY_DIR_NAME)
+
+    private fun restrictPrivateDir(dir: File) {
+        dir.mkdirs()
+        runCatching {
+            dir.setReadable(false, false)
+            dir.setReadable(true, true)
+            dir.setWritable(false, false)
+            dir.setWritable(true, true)
+            dir.setExecutable(false, false)
+            dir.setExecutable(true, true)
+        }
+    }
+
+    private fun stageFileBeforeImage(beforeDir: File, name: String, target: File): StoreJournalEntry {
+        if (target.exists() && !target.isFile) {
+            throw java.io.IOException("Store path is not a regular file: $name")
+        }
+        return if (target.isFile) {
+            val bytes = target.readBytes()
+            val staged = File(beforeDir, "$name.bin")
+            com.music.spotui.data.writeBytesSafely(staged, bytes, sync = true)
+            StoreJournalEntry(
+                name = name,
+                path = target.absolutePath,
+                exists = true,
+                sha256 = sha256Hex(bytes),
+                size = bytes.size.toLong(),
+            )
+        } else {
+            StoreJournalEntry(
+                name = name,
+                path = target.absolutePath,
+                exists = false,
+                sha256 = "",
+                size = 0L,
+            )
+        }
+    }
+
+    private fun stagePrefsBeforeImage(beforeDir: File, raw: String?): StoreJournalEntry {
+        return if (raw != null) {
+            val bytes = raw.toByteArray(Charsets.UTF_8)
+            val staged = File(beforeDir, "guestSearches.json")
+            com.music.spotui.data.writeBytesSafely(staged, bytes, sync = true)
+            StoreJournalEntry(
+                name = "guestSearches",
+                path = "",
+                exists = true,
+                sha256 = sha256Hex(bytes),
+                size = bytes.size.toLong(),
+            )
+        } else {
+            StoreJournalEntry(
+                name = "guestSearches",
+                path = "",
+                exists = false,
+                sha256 = "",
+                size = 0L,
+            )
+        }
+    }
+
+    private fun captureAfterDigest(entry: StoreJournalEntry, app: Context): StoreJournalEntry {
+        if (entry.name == "guestSearches") {
+            val raw = GuestSearchHistory(app).exportRawJson()
+            return if (raw != null) {
+                entry.copy(afterExists = true, afterSha256 = sha256Hex(raw.toByteArray(Charsets.UTF_8)))
+            } else {
+                entry.copy(afterExists = false, afterSha256 = "")
+            }
+        }
+        val target = File(entry.path)
+        return if (target.isFile) {
+            entry.copy(afterExists = true, afterSha256 = sha256Hex(target.readBytes()))
+        } else {
+            entry.copy(afterExists = false, afterSha256 = "")
+        }
+    }
+
+    private fun verifyFileEntry(target: File, expectedExists: Boolean, expectedSha256: String): Boolean {
+        if (!expectedExists) return !target.exists()
+        if (!target.isFile) return false
+        return runCatching { sha256Hex(target.readBytes()) == expectedSha256 }.getOrDefault(false)
+    }
+
+    private fun reloadAllStoresAfterRecovery(app: Context, journal: RestoreJournal) {
+        ListenHistory.init(app)
+        ListenHistory.reloadAfterRecovery()
+        val plPath = journal.stores["playlists"]?.path?.takeIf { it.isNotBlank() }?.let(::File)
+        LocalPlaylists.reloadAfterRecovery(plPath)
+        if (journal.isGuest) {
+            GuestSavedLibrary.init(app)
+            kotlinx.coroutines.runBlocking { GuestSavedLibrary.store.reloadAfterRecovery() }
+        }
+        com.music.spotui.data.ai.MoodTagStore.reloadAfterRecovery(app)
+    }
+
+    /**
+     * Replays before-images for a `PREPARED` journal or verifies/cleans a `COMMITTED` journal.
+     * Caller MUST hold [BackupWriteFence.withRestoreFence]. Idempotent across repeated interruptions.
+     */
+    private fun recoverLocked(app: Context): RecoveryOutcome {
+        val dir = recoveryDir(app)
+        if (!dir.exists()) {
+            BackupWriteFence.clearRecoveryRequired()
+            return RecoveryOutcome.NONE
+        }
+        val journalFile = File(dir, JOURNAL_FILE_NAME)
+        if (!journalFile.isFile) {
+            // Crashed while staging before PREPARED marker was written: no store was mutated.
+            dir.deleteRecursively()
+            BackupWriteFence.clearRecoveryRequired()
+            return RecoveryOutcome.CLEANED_INCOMPLETE_STAGING
+        }
+        val journal = runCatching { RestoreJournal.fromJson(journalFile.readText()) }.getOrNull()
+        if (journal == null) {
+            BackupWriteFence.markRecoveryRequired(null)
+            return RecoveryOutcome.FAILED_RETAINED
+        }
+
+        val beforeDir = File(dir, BEFORE_DIR_NAME)
+        try {
+            when (journal.state) {
+                "COMMITTED" -> {
+                    onRecoveryStepForTest?.invoke("verify_committed")
+                    for ((name, entry) in journal.stores) {
+                        val ok = if (name == "guestSearches") {
+                            val raw = GuestSearchHistory(app).exportRawJson()
+                            if (!entry.afterExists) raw == null
+                            else raw != null && sha256Hex(raw.toByteArray(Charsets.UTF_8)) == entry.afterSha256
+                        } else {
+                            verifyFileEntry(File(entry.path), entry.afterExists, entry.afterSha256)
+                        }
+                        if (!ok) {
+                            BackupWriteFence.markRecoveryRequired(journal.isGuest)
+                            return RecoveryOutcome.FAILED_RETAINED
+                        }
+                    }
+                    reloadAllStoresAfterRecovery(app, journal)
+                    dir.deleteRecursively()
+                    BackupWriteFence.clearRecoveryRequired()
+                    return RecoveryOutcome.COMMITTED_CLEANED
+                }
+                "PREPARED" -> {
+                    // Drain any queued playlist writes before replaying before-images.
+                    LocalPlaylists.drainPendingWrites()
+                    for ((name, entry) in journal.stores) {
+                        onRecoveryStepForTest?.invoke(name)
+                        if (name == "guestSearches") {
+                            val restoredOk = if (entry.exists) {
+                                val staged = File(beforeDir, "guestSearches.json")
+                                if (!staged.isFile) throw java.io.IOException("Missing staged guestSearches before-image")
+                                val bytes = staged.readBytes()
+                                if (sha256Hex(bytes) != entry.sha256) throw java.io.IOException("Corrupt staged guestSearches before-image")
+                                GuestSearchHistory(app).restoreRawJsonCommitted(String(bytes, Charsets.UTF_8))
+                            } else {
+                                GuestSearchHistory(app).restoreRawJsonCommitted(null)
+                            }
+                            if (!restoredOk) throw java.io.IOException("Failed committing recovered guestSearches")
+                        } else {
+                            val target = File(entry.path)
+                            if (entry.exists) {
+                                val staged = File(beforeDir, "$name.bin")
+                                if (!staged.isFile) throw java.io.IOException("Missing staged before-image for $name")
+                                val bytes = staged.readBytes()
+                                if (sha256Hex(bytes) != entry.sha256) throw java.io.IOException("Corrupt staged before-image for $name")
+                                if (target.exists() && !target.isFile) throw java.io.IOException("Recovery target blocked for $name")
+                                com.music.spotui.data.writeBytesSafely(target, bytes, sync = true)
+                            } else if (target.exists()) {
+                                if (!target.delete() && target.exists()) {
+                                    throw java.io.IOException("Could not remove newly created file during recovery for $name")
+                                }
+                            }
+                        }
+                    }
+                    // Verify EVERY replayed store against before-image digests before removing recovery evidence.
+                    for ((name, entry) in journal.stores) {
+                        val verified = if (name == "guestSearches") {
+                            val raw = GuestSearchHistory(app).exportRawJson()
+                            if (!entry.exists) raw == null
+                            else raw != null && sha256Hex(raw.toByteArray(Charsets.UTF_8)) == entry.sha256
+                        } else {
+                            verifyFileEntry(File(entry.path), entry.exists, entry.sha256)
+                        }
+                        if (!verified) {
+                            BackupWriteFence.markRecoveryRequired(journal.isGuest)
+                            return RecoveryOutcome.FAILED_RETAINED
+                        }
+                    }
+                    reloadAllStoresAfterRecovery(app, journal)
+                    dir.deleteRecursively()
+                    BackupWriteFence.clearRecoveryRequired()
+                    return RecoveryOutcome.ROLLED_BACK
+                }
+                else -> {
+                    BackupWriteFence.markRecoveryRequired(journal.isGuest)
+                    return RecoveryOutcome.FAILED_RETAINED
+                }
+            }
+        } catch (death: SimulatedProcessDeathError) {
+            BackupWriteFence.markRecoveryRequired(journal.isGuest)
+            throw death
+        } catch (err: Throwable) {
+            Logbook.log("backup recovery failed; retaining journal: ${err.message}")
+            BackupWriteFence.markRecoveryRequired(journal.isGuest)
+            return RecoveryOutcome.FAILED_RETAINED
+        }
+    }
+
+    /** Blocking startup hook called before exposing stores to UI. Fast no-op when no journal exists. */
+    fun recoverIfNeededBlocking(context: Context): RecoveryOutcome {
+        val app = context.applicationContext
+        if (!recoveryDir(app).exists() && !BackupWriteFence.isRecoveryRequired()) {
+            return RecoveryOutcome.NONE
+        }
+        return BackupWriteFence.withRestoreFence { recoverLocked(app) }
+    }
+
+    /** Coroutine entry point for explicit recovery retry or startup verification on IO. */
+    suspend fun recoverIfNeeded(context: Context): RecoveryOutcome =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            recoverIfNeededBlocking(context)
+        }
+
     suspend fun restoreSnapshot(
         context: Context,
         payload: BackupPayload,
@@ -624,13 +1042,24 @@ object ListeningBackup {
         allowLegacyOwnerlessMerge: Boolean = false,
         expectedSessionGeneration: Long? = null,
         expectedOwnerKey: String? = null,
-    ): BackupRestoreResult {
+    ): BackupRestoreResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (payload.isGuestScope != isGuest) {
             throw BackupException(BackupErrorCode.SCOPE_MISMATCH, "Backup belongs to a different listening mode")
         }
         val app = context.applicationContext
         val replace = mode == BackupRestoreMode.REPLACE
         ListenHistory.init(app)
+
+        // Complete any pending recovery before permitting a new restore.
+        if (recoveryDir(app).exists() || BackupWriteFence.isRecoveryRequired()) {
+            val rec = recoverIfNeededBlocking(app)
+            if (rec == RecoveryOutcome.FAILED_RETAINED || BackupWriteFence.isRecoveryRequired()) {
+                throw BackupException(
+                    BackupErrorCode.IO_ERROR,
+                    "Previous backup restore requires recovery before starting a new restore",
+                )
+            }
+        }
 
         val startGen = expectedSessionGeneration ?: com.music.spotui.di.SessionActions.generation
         val verifiedOwner: String? = if (!isGuest) {
@@ -668,106 +1097,198 @@ object ListeningBackup {
             GuestSavedLibrary.store.load()
         }
 
-        // Snapshot existing state before mutating any store so a later write error can roll back.
-        val prevListens = if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
-        val prevPlaylistsJson = LocalPlaylists.exportJson()
-        val prevSaved = if (isGuest) GuestSavedLibrary.store.entries.value else emptyList()
-        val prevSearches = if (isGuest) GuestSearchHistory(app).read() else emptyList()
-        val moodFile = File(app.filesDir, MOOD_TAGS_FILE)
-        val prevMoodJson = if (moodFile.isFile) runCatching { moodFile.readText() }.getOrNull() else null
-
-        // Re-verify immutable account owner & generation right before the first store mutation.
-        onBeforeCommitForTest?.invoke()
-        if (!isGuest) {
-            if (com.music.spotui.di.SessionActions.generation != startGen || requireVerifiedAccountOwner() != verifiedOwner) {
-                throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Active account changed before backup commit")
-            }
-        }
-
-        var wroteListens = false
-        var wrotePlaylists = false
-        var wroteSaved = false
-        var wroteSearches = false
-        var wroteMoods = false
-
-        try {
-            // Strictly isolate account history vs. guest history.
-            val listensCount = try {
-                ListenHistory.importListens(
-                    incoming = validated.listens,
-                    guest = isGuest,
-                    replace = replace,
-                    expectedOwnerKey = verifiedOwner,
-                )
-            } catch (io: java.io.IOException) {
-                if (!isGuest && (io.message?.contains("owner", ignoreCase = true) == true)) {
-                    throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, io.message ?: "Active account changed before backup commit", io)
+        BackupWriteFence.withRestoreFence {
+            // Re-verify immutable account owner & generation under the write fence before staging or mutating.
+            onBeforeCommitForTest?.invoke()
+            if (!isGuest) {
+                if (com.music.spotui.di.SessionActions.generation != startGen || requireVerifiedAccountOwner() != verifiedOwner) {
+                    throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Active account changed before backup commit")
                 }
-                throw io
             }
-            wroteListens = true
 
-            val playlistsCount = if (validated.playlists != null) {
-                LocalPlaylists.applyParsed(validated.playlists, replace = replace).also { wrotePlaylists = true }
+            // Drain any previously queued store writes before capturing before-images.
+            LocalPlaylists.drainPendingWrites()
+
+            val listensFile = ListenHistory.backingFile(isGuest)
+                ?: throw BackupException(BackupErrorCode.IO_ERROR, "Listening history storage is not initialized")
+            val playlistsFile = LocalPlaylists.backingFile() ?: File(app.filesDir, "local_playlists.json")
+            val savedFile = if (isGuest) {
+                GuestSavedLibrary.store.backingFile() ?: File(app.filesDir, GuestSavedLibraryStore.FILE_NAME)
             } else {
-                LocalPlaylists.list().size
+                null
             }
+            val moodFile = File(app.filesDir, MOOD_TAGS_FILE)
+            val searchStore = if (isGuest) GuestSearchHistory(app) else null
 
-            var savedCount = if (isGuest) GuestSavedLibrary.store.entries.value.size else 0
-            var searchesCount = if (isGuest) GuestSearchHistory(app).read().size else 0
-            if (isGuest) {
-                if (validated.guestSaved != null) {
-                    savedCount = GuestSavedLibrary.store.importEntries(validated.guestSaved, replace = replace)
-                    wroteSaved = true
-                }
-                if (validated.guestSearches != null) {
-                    val searchStore = GuestSearchHistory(app)
-                    if (replace) searchStore.clear()
-                    for (term in validated.guestSearches.asReversed()) {
-                        searchStore.add(term)
-                    }
-                    wroteSearches = true
-                    searchesCount = searchStore.read().size
-                }
-            }
-
-            val moodRestored = if (validated.moodTags != null) {
-                wroteMoods = true
-                val ok = com.music.spotui.data.ai.MoodTagStore.applyParsed(app, validated.moodTags, replace)
-                if (!ok) throw java.io.IOException("Failed to import mood tags from backup")
-                true
-            } else {
-                false
-            }
-
-            return BackupRestoreResult(
-                listensInStore = listensCount,
-                playlistsInStore = playlistsCount,
-                savedBookmarksInStore = savedCount,
-                searchesInStore = searchesCount,
-                moodTagsRestored = moodRestored,
-                exportedAtMs = payload.exportedAtMs,
+            // Check free space for before-images + after-images + journal overhead before staging.
+            val beforeBytesEstimate =
+                (if (listensFile.isFile) listensFile.length() else 0L) +
+                (if (playlistsFile.isFile) playlistsFile.length() else 0L) +
+                (if (savedFile != null && savedFile.isFile) savedFile.length() else 0L) +
+                (if (moodFile.isFile) moodFile.length() else 0L)
+            val afterBytesEstimate = maxOf(
+                beforeBytesEstimate,
+                payload.toJson().toByteArray(Charsets.UTF_8).size.toLong(),
             )
-        } catch (err: Throwable) {
-            if (wroteSearches && isGuest) runCatching {
-                val searchStore = GuestSearchHistory(app)
-                searchStore.clear()
-                for (term in prevSearches.asReversed()) searchStore.add(term)
+            val requiredSpace = beforeBytesEstimate + afterBytesEstimate + MIN_JOURNAL_HEADROOM_BYTES
+            val usableSpace = usableSpaceProviderForTest?.invoke(app.filesDir) ?: app.filesDir.usableSpace
+            if (usableSpace < requiredSpace) {
+                throw BackupException(
+                    BackupErrorCode.IO_ERROR,
+                    "Insufficient storage space for safe backup restore",
+                )
             }
-            if (wroteSaved && isGuest) runCatching {
-                GuestSavedLibrary.store.importEntries(prevSaved, replace = true)
+
+            val dir = recoveryDir(app)
+            val beforeDir = File(dir, BEFORE_DIR_NAME)
+            val journalFile = File(dir, JOURNAL_FILE_NAME)
+            var prepared = false
+
+            try {
+                if (dir.exists()) dir.deleteRecursively()
+                restrictPrivateDir(dir)
+                restrictPrivateDir(beforeDir)
+
+                // Stage durable before-images (with explicit absent-file markers) before PREPARED.
+                val beforeEntries = LinkedHashMap<String, StoreJournalEntry>()
+                beforeEntries["listens"] = stageFileBeforeImage(beforeDir, "listens", listensFile)
+                beforeEntries["playlists"] = stageFileBeforeImage(beforeDir, "playlists", playlistsFile)
+                if (isGuest && savedFile != null && searchStore != null) {
+                    beforeEntries["guestSaved"] = stageFileBeforeImage(beforeDir, "guestSaved", savedFile)
+                    beforeEntries["guestSearches"] = stagePrefsBeforeImage(beforeDir, searchStore.exportRawJson())
+                }
+                beforeEntries["moodTags"] = stageFileBeforeImage(beforeDir, "moodTags", moodFile)
+
+                onFaultPointForTest?.invoke(RestoreFaultPoint.BEFORE_PREPARE)
+
+                val txId = java.util.UUID.randomUUID().toString()
+                val preparedJournal = RestoreJournal(
+                    version = JOURNAL_VERSION,
+                    txId = txId,
+                    state = "PREPARED",
+                    isGuest = isGuest,
+                    ownerKey = verifiedOwner.orEmpty(),
+                    stores = beforeEntries,
+                )
+                com.music.spotui.data.writeTextSafely(journalFile, preparedJournal.toJson(), sync = true)
+                prepared = true
+
+                onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_PREPARE_BEFORE_FIRST_WRITE)
+
+                // Apply staged validated values through existing safe writers.
+                val listensCount = try {
+                    ListenHistory.importListens(
+                        incoming = validated.listens,
+                        guest = isGuest,
+                        replace = replace,
+                        expectedOwnerKey = verifiedOwner,
+                        sync = true,
+                    )
+                } catch (io: java.io.IOException) {
+                    if (!isGuest && (io.message?.contains("owner", ignoreCase = true) == true)) {
+                        throw BackupException(
+                            BackupErrorCode.ACCOUNT_MISMATCH,
+                            io.message ?: "Active account changed before backup commit",
+                            io,
+                        )
+                    }
+                    throw io
+                }
+                onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_LISTENS_WRITE)
+
+                val playlistsCount = if (validated.playlists != null) {
+                    LocalPlaylists.applyParsed(validated.playlists, replace = replace, bypassFence = true)
+                } else {
+                    LocalPlaylists.list().size
+                }
+                onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_PLAYLISTS_WRITE)
+
+                var savedCount = if (isGuest) GuestSavedLibrary.store.entries.value.size else 0
+                var searchesCount = if (isGuest && searchStore != null) searchStore.read().size else 0
+                if (isGuest && searchStore != null) {
+                    if (validated.guestSaved != null) {
+                        savedCount = GuestSavedLibrary.store.importEntries(
+                            validated.guestSaved,
+                            replace = replace,
+                            bypassFence = true,
+                        )
+                    }
+                    onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_SAVED_WRITE)
+
+                    if (validated.guestSearches != null) {
+                        val mergedTerms = if (replace) {
+                            validated.guestSearches
+                        } else {
+                            validated.guestSearches + searchStore.read()
+                        }
+                        if (!searchStore.replaceAllCommitted(mergedTerms, bypassFence = true)) {
+                            throw java.io.IOException("Failed committing guest search history")
+                        }
+                        searchesCount = searchStore.read().size
+                    }
+                    onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_SEARCHES_WRITE)
+                }
+
+                val moodRestored = if (validated.moodTags != null) {
+                    val ok = com.music.spotui.data.ai.MoodTagStore.applyParsed(
+                        app,
+                        validated.moodTags,
+                        replace = replace,
+                        bypassFence = true,
+                        sync = true,
+                    )
+                    if (!ok) throw java.io.IOException("Failed to import mood tags from backup")
+                    true
+                } else {
+                    false
+                }
+                onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_MOODS_WRITE_BEFORE_COMMIT)
+
+                // Verify all store after-images & record COMMITTED marker durably before cleanup.
+                val committedEntries = LinkedHashMap<String, StoreJournalEntry>(beforeEntries.size)
+                for ((k, entry) in beforeEntries) {
+                    committedEntries[k] = captureAfterDigest(entry, app)
+                }
+                val committedJournal = preparedJournal.copy(
+                    state = "COMMITTED",
+                    stores = committedEntries,
+                )
+                com.music.spotui.data.writeTextSafely(journalFile, committedJournal.toJson(), sync = true)
+
+                onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_COMMIT_BEFORE_CLEANUP)
+
+                // Cleanup recovery staging after durable COMMITTED verification.
+                dir.deleteRecursively()
+                BackupWriteFence.clearRecoveryRequired()
+
+                BackupRestoreResult(
+                    listensInStore = listensCount,
+                    playlistsInStore = playlistsCount,
+                    savedBookmarksInStore = savedCount,
+                    searchesInStore = searchesCount,
+                    moodTagsRestored = moodRestored,
+                    exportedAtMs = payload.exportedAtMs,
+                )
+            } catch (death: SimulatedProcessDeathError) {
+                // Hard crash simulation: leave on-disk journal intact for startup recoverIfNeeded().
+                if (prepared) BackupWriteFence.markRecoveryRequired(isGuest)
+                throw death
+            } catch (err: Throwable) {
+                if (prepared) {
+                    val recOutcome = recoverLocked(app)
+                    if (recOutcome != RecoveryOutcome.ROLLED_BACK) {
+                        throw BackupException(
+                            BackupErrorCode.IO_ERROR,
+                            "Backup restore failed and recovery is required",
+                            err,
+                        )
+                    }
+                } else {
+                    runCatching { dir.deleteRecursively() }
+                }
+                if (err is BackupException) throw err
+                throw BackupException(BackupErrorCode.IO_ERROR, "Backup restore failed; previous data was restored", err)
             }
-            if (wrotePlaylists) runCatching {
-                LocalPlaylists.importJson(prevPlaylistsJson, replace = true)
-            }
-            if (wroteListens) runCatching {
-                ListenHistory.importListens(prevListens, guest = isGuest, replace = true, expectedOwnerKey = verifiedOwner)
-            }
-            if (wroteMoods && prevMoodJson != null) runCatching {
-                com.music.spotui.data.ai.MoodTagStore.importJson(app, prevMoodJson, replace = true)
-            }
-            if (err is BackupException) throw err
-            throw BackupException(BackupErrorCode.IO_ERROR, "Backup restore failed; previous data was restored", err)
         }
     }
 
