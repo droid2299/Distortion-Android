@@ -34,6 +34,9 @@ jobs:
       - name: Release tag policy tests
         run: python3 -m unittest discover -s ../tools -p test_check_tag.py
 
+      - name: Required job gate tests
+        run: python3 -m unittest discover -s ../tools -p test_check_required_jobs.py
+
       - name: Discord release script tests
         run: python3 -m unittest discover -s ../tools -p test_discord_release.py
 
@@ -43,6 +46,9 @@ jobs:
 
       - name: Public catalogue bridge tests
         run: node --test ../tools/catalogue_bridge.test.cjs
+
+      - name: Active counter concurrency tests
+        run: node --test ../tools/active_counter.test.mjs
 
       - name: Branch naming
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'main' && github.ref_name != 'master')
@@ -145,17 +151,15 @@ jobs:
     needs: [unit-tests, debug-apk, optimized-apk]
     if: ${{ always() }}
     steps:
+      - uses: actions/checkout@v7
       - name: Verify required jobs succeeded
         working-directory: .
-        run: |
-          if [ "${{ needs.unit-tests.result }}" != "success" ] || [ "${{ needs.optimized-apk.result }}" != "success" ]; then
-            echo "Required job failed: unit-tests=${{ needs.unit-tests.result }}, debug-apk=${{ needs.debug-apk.result }}, optimized-apk=${{ needs.optimized-apk.result }}"
-            exit 1
-          fi
-          if [ "${{ needs.debug-apk.result }}" != "success" ] && [ "${{ needs.debug-apk.result }}" != "skipped" ]; then
-            echo "Required job failed: debug-apk=${{ needs.debug-apk.result }}"
-            exit 1
-          fi
+        env:
+          UNIT_RESULT: ${{ needs.unit-tests.result }}
+          DEBUG_RESULT: ${{ needs.debug-apk.result }}
+          OPTIMIZED_RESULT: ${{ needs.optimized-apk.result }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: python3 tools/check_required_jobs.py
 
   release:
     if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')

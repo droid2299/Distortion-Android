@@ -2,7 +2,6 @@ package com.music.spotui.data.local
 
 import android.content.Context
 import android.net.Uri
-import com.music.spotui.data.writeTextSafely
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -24,6 +23,8 @@ enum class BackupErrorCode {
     INVALID_FORMAT,
     FILE_TOO_LARGE,
     WRONG_PASSPHRASE_OR_CORRUPTED,
+    SCOPE_MISMATCH,
+    ACCOUNT_MISMATCH,
     IO_ERROR,
 }
 
@@ -45,6 +46,8 @@ data class BackupPayload(
     val version: Int = PAYLOAD_VERSION,
     val exportedAtMs: Long = System.currentTimeMillis(),
     val isGuestScope: Boolean = false,
+    /** One-way SHA-256 hash of the signed-in Spotify account owner key; blank for guest or legacy backups. */
+    val accountOwnerHash: String = "",
     val accountListens: List<String> = emptyList(),
     val guestListens: List<String> = emptyList(),
     val localPlaylistsJson: String = "",
@@ -56,6 +59,7 @@ data class BackupPayload(
         .put("version", version)
         .put("exportedAtMs", exportedAtMs)
         .put("isGuestScope", isGuestScope)
+        .put("accountOwnerHash", accountOwnerHash)
         .put("accountListens", JSONArray(accountListens))
         .put("guestListens", JSONArray(guestListens))
         .put("localPlaylistsJson", localPlaylistsJson)
@@ -83,6 +87,7 @@ data class BackupPayload(
                 version = version,
                 exportedAtMs = o.optLong("exportedAtMs", 0L),
                 isGuestScope = o.optBoolean("isGuestScope", false),
+                accountOwnerHash = o.optString("accountOwnerHash", ""),
                 accountListens = stringList("accountListens"),
                 guestListens = stringList("guestListens"),
                 localPlaylistsJson = o.optString("localPlaylistsJson", ""),
@@ -154,14 +159,22 @@ object ListeningBackup {
             .put(iv)
             .array()
 
-        val compressed = gzip(payload.toJson().toByteArray(Charsets.UTF_8))
+        val plainBytes = payload.toJson().toByteArray(Charsets.UTF_8)
+        if (plainBytes.size > MAX_PLAINTEXT_BYTES) {
+            throw BackupException(BackupErrorCode.FILE_TOO_LARGE, "Backup payload exceeds 16 MB safety limit")
+        }
+        val compressed = gzip(plainBytes)
         val keyBytes = deriveKey(trimmed, salt, iterations)
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
             cipher.updateAAD(header)
             val ciphertext = cipher.doFinal(compressed)
-            ByteArray(header.size + ciphertext.size).also { out ->
+            val totalSize = header.size + ciphertext.size
+            if (totalSize > MAX_ARCHIVE_BYTES) {
+                throw BackupException(BackupErrorCode.FILE_TOO_LARGE, "Encrypted backup exceeds 16 MB safety limit")
+            }
+            ByteArray(totalSize).also { out ->
                 System.arraycopy(header, 0, out, 0, header.size)
                 System.arraycopy(ciphertext, 0, out, header.size, ciphertext.size)
             }
@@ -286,6 +299,13 @@ object ListeningBackup {
         )
     }
 
+    internal fun hashAccountOwner(ownerKey: String?): String {
+        val normalized = ownerKey?.trim().orEmpty()
+        if (normalized.isEmpty()) return ""
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     suspend fun createSnapshot(context: Context, isGuest: Boolean): BackupPayload {
         val app = context.applicationContext
         ListenHistory.init(app)
@@ -307,10 +327,12 @@ object ListeningBackup {
 
         val moodFile = File(app.filesDir, MOOD_TAGS_FILE)
         val moodJson = if (moodFile.isFile) runCatching { moodFile.readText() }.getOrDefault("") else ""
+        val ownerHash = if (!isGuest) hashAccountOwner(ListenHistory.currentOwnerKey()) else ""
 
         return BackupPayload(
             exportedAtMs = System.currentTimeMillis(),
             isGuestScope = isGuest,
+            accountOwnerHash = ownerHash,
             accountListens = accountLines,
             guestListens = guestLines,
             localPlaylistsJson = playlistsJson,
@@ -326,75 +348,108 @@ object ListeningBackup {
         isGuest: Boolean,
         mode: BackupRestoreMode,
     ): BackupRestoreResult {
+        if (payload.isGuestScope != isGuest) {
+            throw BackupException(BackupErrorCode.SCOPE_MISMATCH, "Backup belongs to a different listening mode")
+        }
         val app = context.applicationContext
         val replace = mode == BackupRestoreMode.REPLACE
         ListenHistory.init(app)
+        if (!isGuest && payload.accountOwnerHash.isNotBlank()) {
+            val currentHash = hashAccountOwner(ListenHistory.currentOwnerKey())
+            if (currentHash.isNotBlank() && currentHash != payload.accountOwnerHash) {
+                throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Backup belongs to a different Spotify account")
+            }
+        }
         LocalPlaylists.init(app)
         LocalPlaylists.awaitLoaded()
-
-        // Strictly isolate account history vs. guest history.
-        val scopedLines = if (isGuest) payload.guestListens else payload.accountListens
-        val parsedListens = scopedLines.mapNotNull(ListenHistory::parseLine)
-        val listensCount = ListenHistory.importListens(parsedListens, guest = isGuest, replace = replace)
-
-        val playlistsCount = if (payload.localPlaylistsJson.isNotBlank()) {
-            LocalPlaylists.importJson(payload.localPlaylistsJson, replace = replace)
-        } else {
-            LocalPlaylists.list().size
-        }
-
-        var savedCount = 0
-        var searchesCount = 0
         if (isGuest) {
             GuestSavedLibrary.init(app)
-            val entries = if (payload.guestSavedJson.isNotBlank()) {
-                GuestSavedLibraryStore.decode(payload.guestSavedJson)
+            GuestSavedLibrary.store.load()
+        }
+
+        // Snapshot existing state before mutating any store so a later write error can roll back.
+        val prevListens = if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
+        val prevPlaylistsJson = LocalPlaylists.exportJson()
+        val prevSaved = if (isGuest) GuestSavedLibrary.store.entries.value else emptyList()
+        val prevSearches = if (isGuest) GuestSearchHistory(app).read() else emptyList()
+        val moodFile = File(app.filesDir, MOOD_TAGS_FILE)
+        val prevMoodJson = if (moodFile.isFile) runCatching { moodFile.readText() }.getOrNull() else null
+
+        var wroteListens = false
+        var wrotePlaylists = false
+        var wroteSaved = false
+        var wroteSearches = false
+
+        try {
+            // Strictly isolate account history vs. guest history.
+            val scopedLines = if (isGuest) payload.guestListens else payload.accountListens
+            val parsedListens = scopedLines.mapNotNull(ListenHistory::parseLine)
+            val listensCount = ListenHistory.importListens(parsedListens, guest = isGuest, replace = replace)
+            wroteListens = true
+
+            val playlistsCount = if (payload.localPlaylistsJson.isNotBlank()) {
+                LocalPlaylists.importJson(payload.localPlaylistsJson, replace = replace).also { wrotePlaylists = true }
             } else {
-                emptyList()
+                LocalPlaylists.list().size
             }
-            savedCount = GuestSavedLibrary.store.importEntries(entries, replace = replace)
 
-            val searchStore = GuestSearchHistory(app)
-            if (replace) searchStore.clear()
-            for (term in payload.guestSearches.asReversed()) {
-                searchStore.add(term)
-            }
-            searchesCount = searchStore.read().size
-        }
-
-        var moodRestored = false
-        if (payload.moodTagsJson.isNotBlank()) {
-            val validJson = runCatching { JSONObject(payload.moodTagsJson) }.isSuccess
-            if (validJson) {
-                val target = File(app.filesDir, MOOD_TAGS_FILE)
-                if (replace || !target.exists()) {
-                    writeTextSafely(target, payload.moodTagsJson, sync = false)
-                    moodRestored = true
+            var savedCount = 0
+            var searchesCount = 0
+            if (isGuest) {
+                val entries = if (payload.guestSavedJson.isNotBlank()) {
+                    GuestSavedLibraryStore.decode(payload.guestSavedJson)
                 } else {
-                    // Merge JSON keys gently without clobbering newer user pins on this device.
-                    val existing = runCatching { JSONObject(target.readText()) }.getOrNull()
-                    val incoming = runCatching { JSONObject(payload.moodTagsJson) }.getOrNull()
-                    if (existing != null && incoming != null) {
-                        val it = incoming.keys()
-                        while (it.hasNext()) {
-                            val k = it.next()
-                            if (!existing.has(k)) existing.put(k, incoming.get(k))
-                        }
-                        writeTextSafely(target, existing.toString(), sync = false)
-                        moodRestored = true
-                    }
+                    emptyList()
                 }
-            }
-        }
+                savedCount = GuestSavedLibrary.store.importEntries(entries, replace = replace)
+                wroteSaved = true
 
-        return BackupRestoreResult(
-            listensInStore = listensCount,
-            playlistsInStore = playlistsCount,
-            savedBookmarksInStore = savedCount,
-            searchesInStore = searchesCount,
-            moodTagsRestored = moodRestored,
-            exportedAtMs = payload.exportedAtMs,
-        )
+                val searchStore = GuestSearchHistory(app)
+                if (replace) searchStore.clear()
+                for (term in payload.guestSearches.asReversed()) {
+                    searchStore.add(term)
+                }
+                wroteSearches = true
+                searchesCount = searchStore.read().size
+            }
+
+            val moodRestored = if (payload.moodTagsJson.isNotBlank()) {
+                val ok = com.music.spotui.data.ai.MoodTagStore.importJson(app, payload.moodTagsJson, replace)
+                if (!ok) throw java.io.IOException("Failed to import mood tags from backup")
+                true
+            } else {
+                false
+            }
+
+            return BackupRestoreResult(
+                listensInStore = listensCount,
+                playlistsInStore = playlistsCount,
+                savedBookmarksInStore = savedCount,
+                searchesInStore = searchesCount,
+                moodTagsRestored = moodRestored,
+                exportedAtMs = payload.exportedAtMs,
+            )
+        } catch (err: Throwable) {
+            if (wroteSearches && isGuest) runCatching {
+                val searchStore = GuestSearchHistory(app)
+                searchStore.clear()
+                for (term in prevSearches.asReversed()) searchStore.add(term)
+            }
+            if (wroteSaved && isGuest) runCatching {
+                GuestSavedLibrary.store.importEntries(prevSaved, replace = true)
+            }
+            if (wrotePlaylists) runCatching {
+                LocalPlaylists.importJson(prevPlaylistsJson, replace = true)
+            }
+            if (wroteListens) runCatching {
+                ListenHistory.importListens(prevListens, guest = isGuest, replace = true)
+            }
+            if (prevMoodJson != null) runCatching {
+                com.music.spotui.data.ai.MoodTagStore.importJson(app, prevMoodJson, replace = true)
+            }
+            if (err is BackupException) throw err
+            throw BackupException(BackupErrorCode.IO_ERROR, "Backup restore failed; previous data was restored", err)
+        }
     }
 
     suspend fun exportToUri(context: Context, uri: Uri, passphrase: String, isGuest: Boolean): LocalBackupSummary {
