@@ -51,4 +51,14 @@ class GuestListenHistoryTest {
         assertEquals(listOf("eligible"), ListenHistory.allGuest().map { it.title })
         assertEquals(emptyList<ListenHistory.Listen>(), ListenHistory.all())
     }
+
+    @Test fun eligibleGuestAndAccountListensAdvanceRevision() {
+        val before = ListenHistory.revision.value
+        ListenHistory.record(listen("too short", 29_999), guest = true)
+        assertEquals(before, ListenHistory.revision.value)
+        ListenHistory.record(listen("guest"), guest = true)
+        assertEquals(before + 1, ListenHistory.revision.value)
+        ListenHistory.record(listen("account"))
+        assertEquals(before + 2, ListenHistory.revision.value)
+    }
 }

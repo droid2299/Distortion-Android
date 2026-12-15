@@ -48,6 +48,9 @@ object ListenHistory {
     private var file: File? = null
     private var guestFile: File? = null
     private val lock = Any()
+    private val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val revision: kotlinx.coroutines.flow.StateFlow<Long> = changes
+    private fun changed() { changes.value += 1 }
 
     fun init(context: Context) = synchronized(lock) {
         file = File(context.filesDir, "listen_history.jsonl")
@@ -79,6 +82,7 @@ object ListenHistory {
         val line = serialize(listen)
         synchronized(lock) {
             f.appendText(line + "\n")
+            changed()
             if (guest) loadedGuest?.let { loadedGuest = it + listen }
             else loaded?.let { loaded = it + listen }
             val currentSize = if (guest) loadedGuest?.size ?: 0 else loaded?.size ?: 0
@@ -150,7 +154,7 @@ object ListenHistory {
 
     private fun read(f: File): List<Listen> = f.readLines().mapNotNull(::parseLine)
 
-    fun clear() = synchronized(lock) { loaded = null; file?.delete(); owner()?.delete() }
+    fun clear() = synchronized(lock) { loaded = null; file?.delete(); owner()?.delete(); changed() }
 
     /**
      * Imports [incoming] listens into either the account history (`guest = false`) or guest
@@ -172,6 +176,7 @@ object ListenHistory {
         writeTextSafely(target, payload, sync = false)
         val kept = compactFileLocked(target, MAX_ENTRIES, MAX_BYTES) ?: combined
         if (guest) loadedGuest = kept else loaded = kept
+        changed()
         kept.size
     }
 
@@ -200,6 +205,7 @@ object ListenHistory {
         runCatching { if (f.exists()) moveInto(f, parked(owner)!!) }
         owner()?.delete()
         loaded = null
+        changed()
     }
 
     /** The account [key] is signed in: its own history is the one shown; one with no owner yet becomes its own. */
@@ -213,6 +219,7 @@ object ListenHistory {
             owner()?.writeText(key)
         }
         loaded = null
+        changed()
     }
 
     /** The account [key] is removed from the phone: its history put aside goes with it. */
