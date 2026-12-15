@@ -5,13 +5,14 @@
  * Privacy guarantee (auditable right here in the repository):
  * - NEVER reads, logs, hashes, or stores IP addresses, headers, User-Agent, or cookies.
  * - Accepts ONLY `{ "d": boolean, "m": boolean, "v": "major.minor" }` (~28 bytes).
- * - Stores ONLY aggregate integer counters in Cloudflare KV (`COUNTER_KV`):
+ * - Stores ONLY aggregate integer counters in a SQLite Durable Object:
  *     - `dau:YYYY-MM-DD`
  *     - `mau:YYYY-MM`
  *     - `ver:YYYY-MM:<major.minor>`
  *
  * Bindings required in Cloudflare Workers:
- * - KV Namespace: `COUNTER_KV`
+ * - Durable Object namespace: `ACTIVE_COUNTER` (class `ActiveCounter`)
+ * - Optional read-only legacy KV namespace: `COUNTER_KV`
  * - Secret (optional, for uncached /stats): `STATS_TOKEN`
  */
 
@@ -23,10 +24,46 @@ const PUBLIC_CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Authorization",
 };
 
-async function increment(kv, key, ttlSeconds) {
-  const current = parseInt((await kv.get(key)) || "0", 10);
-  const next = Number.isFinite(current) ? current + 1 : 1;
-  await kv.put(key, String(next), ttlSeconds ? { expirationTtl: ttlSeconds } : undefined);
+// The Durable Object uses SQLite increments, so concurrent pings cannot overwrite each other.
+// Legacy KV remains read-only and is added to the new counts when presenting statistics.
+export class ActiveCounter {
+  constructor(state) {
+    this.state = state;
+    this.sql = state.storage.sql;
+    this.sql.exec("CREATE TABLE IF NOT EXISTS counters (key TEXT PRIMARY KEY, value INTEGER NOT NULL)");
+  }
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/increment") {
+      const { keys, cutoff } = await request.json();
+      this.state.storage.transactionSync(() => {
+        for (const key of keys) this.sql.exec("INSERT INTO counters (key, value) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET value = value + 1", key);
+        this.sql.exec("DELETE FROM counters WHERE key LIKE 'dau:%' AND key < ?", `dau:${cutoff}`);
+      });
+      return new Response(null, { status: 204 });
+    }
+    if (request.method === "GET" && url.pathname === "/counts") {
+      return Response.json([...this.sql.exec("SELECT key, value FROM counters")]);
+    }
+    return new Response(null, { status: 404 });
+  }
+}
+
+function counterStub(env) {
+  if (!env.ACTIVE_COUNTER) throw new Error("ACTIVE_COUNTER binding is required");
+  return env.ACTIVE_COUNTER.get(env.ACTIVE_COUNTER.idFromName("global"));
+}
+
+async function combinedCounters(env) {
+  const legacy = env.COUNTER_KV ? await readCounters(env.COUNTER_KV) : { dau: {}, mau: {}, versions: {} };
+  const response = await counterStub(env).fetch("https://counter.internal/counts");
+  if (!response.ok) throw new Error("Counter read failed");
+  for (const { key, value } of await response.json()) {
+    const [prefix, ...parts] = key.split(":");
+    const bucket = prefix === "dau" ? legacy.dau : prefix === "mau" ? legacy.mau : prefix === "ver" ? legacy.versions : null;
+    if (bucket) { const name = parts.join(":"); bucket[name] = (bucket[name] || 0) + value; }
+  }
+  return { ...legacy, generated_at: new Date().toISOString() };
 }
 
 /** Constant-time Bearer token check (hashes both sides to avoid length timing leaks). */
@@ -108,19 +145,21 @@ export default {
         const day = now.toISOString().slice(0, 10);   // YYYY-MM-DD (UTC)
         const month = now.toISOString().slice(0, 7);  // YYYY-MM (UTC)
 
-        const ops = [];
-        // Keep daily keys for 90 days; monthly keys indefinitely.
-        if (d) ops.push(increment(env.COUNTER_KV, `dau:${day}`, 90 * 86400));
-        if (m) ops.push(increment(env.COUNTER_KV, `mau:${month}`));
-        if (m && v) ops.push(increment(env.COUNTER_KV, `ver:${month}:${v}`));
-
-        await Promise.all(ops);
+        const keys = [];
+        if (d) keys.push(`dau:${day}`);
+        if (m) keys.push(`mau:${month}`);
+        if (m && v) keys.push(`ver:${month}:${v}`);
+        const cutoff = new Date(now.getTime() - 90 * 86400000).toISOString().slice(0, 10);
+        const result = await counterStub(env).fetch("https://counter.internal/increment", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keys, cutoff }),
+        });
+        if (!result.ok) throw new Error("Counter increment failed");
         return new Response(null, { status: 204 });
       }
 
       // 2) GET /public-stats — read-only public aggregate counts (edge-cached 60s)
       if (request.method === "GET" && url.pathname === "/public-stats") {
-        const payload = await readCounters(env.COUNTER_KV);
+        const payload = await combinedCounters(env);
         return new Response(JSON.stringify(payload, null, 2), {
           headers: {
             ...PUBLIC_CORS_HEADERS,
@@ -140,7 +179,7 @@ export default {
           });
         }
 
-        const payload = await readCounters(env.COUNTER_KV);
+        const payload = await combinedCounters(env);
         return new Response(JSON.stringify(payload, null, 2), {
           headers: {
             ...PUBLIC_CORS_HEADERS,
