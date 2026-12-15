@@ -71,6 +71,7 @@ class DailyMixUiTest {
 
     @Test fun dailyMixContentRendersHeaderTracksAndActions() {
         var playCalls = 0
+        var pickedIndex = -1
         var saveLocalCalls = 0
         val mix = sampleMix()
         val ctx = ApplicationProvider.getApplicationContext<Application>()
@@ -79,8 +80,13 @@ class DailyMixUiTest {
                 ImmersiveDailyMixContent(
                     mix = mix,
                     isGuest = true,
+                    playingNow = false,
+                    playingHere = false,
+                    currentUri = "",
                     onBack = {},
-                    onPlay = { _, _ -> playCalls++ },
+                    onPlay = { index, _ -> playCalls++; pickedIndex = index },
+                    onPause = {},
+                    onResume = {},
                     onSaveLocal = { saveLocalCalls++ },
                     onSaveSpotify = null,
                 )
@@ -89,12 +95,32 @@ class DailyMixUiTest {
         rule.onAllNodesWithText("Velvet Late-Night Mix").onFirst().assertIsDisplayed()
         rule.onNodeWithText("Yellow").assertIsDisplayed()
         rule.onNodeWithText(ctx.getString(R.string.immersive_shell_play)).performClick()
+        rule.onNodeWithText("Yellow").performClick()
         rule.onNodeWithContentDescription(ctx.getString(R.string.ai_mix_save_local)).performClick()
         rule.onNodeWithContentDescription(ctx.getString(R.string.ai_mix_why_button)).performClick()
         rule.onNodeWithText(ctx.getString(R.string.ai_mix_why_title)).assertIsDisplayed()
         rule.runOnIdle {
-            assertEquals(1, playCalls)
+            assertEquals(2, playCalls)
+            assertEquals(0, pickedIndex)
             assertEquals(1, saveLocalCalls)
         }
+    }
+
+    @Test fun playingMixShowsPauseAndPausesWithoutRestarting() {
+        var pauses = 0
+        var starts = 0
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        rule.setContent {
+            MaterialTheme {
+                ImmersiveDailyMixContent(
+                    mix = sampleMix(), isGuest = true, playingNow = true, playingHere = true,
+                    currentUri = "spotify:track:1234567890123456789012", onBack = {},
+                    onPlay = { _, _ -> starts++ }, onPause = { pauses++ }, onResume = {},
+                    onSaveLocal = {}, onSaveSpotify = null,
+                )
+            }
+        }
+        rule.onNodeWithText(ctx.getString(R.string.notif_action_pause)).performClick()
+        rule.runOnIdle { assertEquals(1, pauses); assertEquals(0, starts) }
     }
 }

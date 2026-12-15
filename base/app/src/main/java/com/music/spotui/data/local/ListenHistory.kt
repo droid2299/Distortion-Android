@@ -48,6 +48,9 @@ object ListenHistory {
     private var file: File? = null
     private var guestFile: File? = null
     private val lock = Any()
+    private val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val revision: kotlinx.coroutines.flow.StateFlow<Long> = changes
+    private fun changed() { changes.value += 1 }
 
     fun init(context: Context) = synchronized(lock) {
         file = File(context.filesDir, "listen_history.jsonl")
@@ -78,7 +81,12 @@ object ListenHistory {
         val f = (if (guest) guestFile else file) ?: return
         val line = serialize(listen)
         synchronized(lock) {
-            f.appendText(line + "\n")
+            val appended = runCatching { f.appendText(line + "\n") }
+            if (appended.isFailure) {
+                app.myspoti.host.android.Logbook.log("listen history not saved: ${appended.exceptionOrNull()?.message}")
+                return
+            }
+            changed()
             if (guest) loadedGuest?.let { loadedGuest = it + listen }
             else loaded?.let { loaded = it + listen }
             val currentSize = if (guest) loadedGuest?.size ?: 0 else loaded?.size ?: 0
@@ -150,7 +158,7 @@ object ListenHistory {
 
     private fun read(f: File): List<Listen> = f.readLines().mapNotNull(::parseLine)
 
-    fun clear() = synchronized(lock) { loaded = null; file?.delete(); owner()?.delete() }
+    fun clear() = synchronized(lock) { loaded = null; file?.delete(); owner()?.delete(); changed() }
 
     /**
      * Imports [incoming] listens into either the account history (`guest = false`) or guest
@@ -172,6 +180,7 @@ object ListenHistory {
         writeTextSafely(target, payload, sync = false)
         val kept = compactFileLocked(target, MAX_ENTRIES, MAX_BYTES) ?: combined
         if (guest) loadedGuest = kept else loaded = kept
+        changed()
         kept.size
     }
 
@@ -184,12 +193,15 @@ object ListenHistory {
     private fun parked(key: String): File? = file?.let { File(it.parentFile, "listen-history/$key.jsonl") }
     private fun ownerKey(): String? = owner()?.takeIf { it.isFile }?.let { runCatching { it.readText().trim() }.getOrNull() }?.ifBlank { null }
 
+    /** Current signed-in owner key stamped on account history, or null if unclaimed. */
+    internal fun currentOwnerKey(): String? = synchronized(lock) { ownerKey() }
+
     /** [from] is put after what [to] already holds (a copy left by an earlier move that went wrong), then removed. */
     private fun moveInto(from: File, to: File) {
         to.parentFile?.mkdirs()
         if (!to.exists() && from.renameTo(to)) return
         to.appendText(from.readText())
-        from.delete()
+        if (!from.delete() && from.exists()) throw java.io.IOException("Could not remove original history file after copy")
         compactFileLocked(to, MAX_ENTRIES, MAX_BYTES)
     }
 
@@ -197,9 +209,21 @@ object ListenHistory {
     fun park(key: String?) = synchronized(lock) {
         val f = file ?: return@synchronized
         val owner = ownerKey() ?: key ?: "unclaimed-${System.currentTimeMillis()}"
-        runCatching { if (f.exists()) moveInto(f, parked(owner)!!) }
-        owner()?.delete()
+        val parkedOk = if (!f.exists()) true else runCatching {
+            moveInto(f, parked(owner)!!)
+            !f.exists()
+        }.onFailure {
+            app.myspoti.host.android.Logbook.log("listen history park failed: ${it.message}")
+        }.getOrDefault(false)
+        // Only drop the owner stamp once the file is actually parked; otherwise keep it so the
+        // next account cannot claim the remaining file as unowned history.
+        if (parkedOk) {
+            owner()?.delete()
+        } else if (ownerKey() == null && key != null) {
+            runCatching { owner()?.writeText(owner) }
+        }
         loaded = null
+        changed()
     }
 
     /** The account [key] is signed in: its own history is the one shown; one with no owner yet becomes its own. */
@@ -213,6 +237,7 @@ object ListenHistory {
             owner()?.writeText(key)
         }
         loaded = null
+        changed()
     }
 
     /** The account [key] is removed from the phone: its history put aside goes with it. */

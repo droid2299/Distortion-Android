@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="taste_dna_title">DNA Musicale</string>
+    <string name="taste_dna_tab_my_dna">Il mio DNA</string>
+    <string name="taste_dna_tab_match">Affinità</string>
+    <string name="taste_dna_eyebrow">IMPRONTA SONORA OFFLINE</string>
+    <string name="taste_dna_metrics_line">%1$d%% Esploratore · %2$d BPM · %3$d ascolti</string>
+    <string name="taste_dna_metrics_line_no_bpm">%1$d%% Esploratore · %2$d ascolti</string>
+    <string name="taste_dna_nickname_label">Nome sulla scheda</string>
+    <string name="taste_dna_qr_cd">Codice QR DNA Musicale offline</string>
+    <string name="taste_dna_qr_hint">Codice 100% offline — nessun ID account o server. Fai scansionare questo QR a un amico o incolla il codice.</string>
+    <string name="taste_dna_copy_code">Copia codice</string>
+    <string name="taste_dna_share_card">Condividi scheda</string>
+    <string name="taste_dna_copied_toast">Codice DNA Musicale copiato</string>
+    <string name="taste_dna_match_prompt">Confronta offline con un amico</string>
+    <string name="taste_dna_scan_qr">Scansiona il QR di un amico</string>
+    <string name="taste_dna_paste_label">Oppure incolla un codice DSTDNA1</string>
+    <string name="taste_dna_compare_button">Calcola affinità</string>
+    <string name="taste_dna_invalid_code">Questo non sembra un codice Distortion Taste DNA valido.</string>
+    <string name="taste_dna_scanner_unavailable">Scanner QR non disponibile su questo dispositivo — incolla invece il codice DSTDNA1.</string>
+    <string name="taste_dna_match_with">AFFINITÀ SONORA CON %1$s</string>
+    <string name="taste_dna_match_breakdown">%1$d%% artisti in comune · %2$d%% orari di ascolto simili</string>
+    <string name="taste_dna_shared_artists">Artisti in comune</string>
+    <string name="taste_dna_discoveries">Nuovi da scoprire da %1$s</string>
+    <string name="taste_dna_share_match">Condividi poster affinità</string>
+    <string name="taste_dna_headline_soulmates">Anime sonore gemelle</string>
+    <string name="taste_dna_headline_high">Alta sintonia</string>
+    <string name="taste_dna_headline_groove">Ritmo condiviso</string>
+    <string name="taste_dna_headline_discovery">Coppia tutta da scoprire</string>
+</resources>

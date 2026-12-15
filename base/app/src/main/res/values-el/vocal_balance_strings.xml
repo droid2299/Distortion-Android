@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vocal_balance_eyebrow">ΤΟΠΙΚΗ ΕΠΕΞΕΡΓΑΣΙΑ ΦΩΝΗΣ</string>
+    <string name="vocal_balance_title">Ισορροπία φωνής</string>
+    <string name="vocal_balance_preset_karaoke">Καραόκε</string>
+    <string name="vocal_balance_preset_balanced">Ισορροπημένο</string>
+    <string name="vocal_balance_preset_podcast">Ενίσχυση Podcast</string>
+    <string name="vocal_balance_state_karaoke">Καραόκε %1$d%%</string>
+    <string name="vocal_balance_state_balanced">Ισορροπημένο</string>
+    <string name="vocal_balance_state_boost">Ενίσχυση +%1$d%%</string>
+    <string name="vocal_balance_scale_reduce">Μείωση φωνητικών</string>
+    <string name="vocal_balance_scale_neutral">0%</string>
+    <string name="vocal_balance_scale_boost">Ενίσχυση ομιλίας</string>
+    <string name="vocal_balance_detail">Μειώνει τα κεντρικά φωνητικά διατηρώντας τα μπάσα κάτω από 180 Hz ή ενισχύει τη σαφήνεια ομιλίας για podcast σε τοπικό ήχο, λήψεις και επεκτάσεις.</string>
+</resources>

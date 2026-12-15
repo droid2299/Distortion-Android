@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hygiene_title">曲库清理</string>
+    <string name="hygiene_settings_detail">在本地查找重复曲目、失效链接和长期未播的下载</string>
+    <string name="hygiene_eyebrow">本地检查</string>
+    <string name="hygiene_scanning">正在扫描本地曲库…</string>
+    <string name="hygiene_hero_clean">你的曲库非常整洁</string>
+    <string name="hygiene_hero_issues">发现 %1$d 项可清理内容</string>
+    <string name="hygiene_hero_summary">健康分 %1$d/100 · 可释放 %2$s</string>
+    <string name="hygiene_rescan_button">重新扫描</string>
+    <string name="hygiene_cat_clean">一切正常，无需清理</string>
+    <string name="hygiene_cat_duplicates">歌单重复曲目</string>
+    <string name="hygiene_cat_duplicates_count">本地歌单中有 %1$d 项完全重复的曲目</string>
+    <string name="hygiene_action_remove_duplicates">移除所选 (%1$d)</string>
+    <string name="hygiene_cat_missing">缺失的本地条目</string>
+    <string name="hygiene_cat_missing_count">%1$d 条歌单记录指向缺失的本地文件</string>
+    <string name="hygiene_action_prune_missing">清理所选 (%1$d)</string>
+    <string name="hygiene_cat_stale">长期未播的离线下载</string>
+    <string name="hygiene_cat_stale_count">%1$d 项下载超过 60 天未播放 (%2$s)</string>
+    <string name="hygiene_action_free_storage">删除所选 (%1$d · %2$s)</string>
+    <string name="hygiene_confirm_title">确认清理</string>
+    <string name="hygiene_confirm_duplicates_body">要从本地歌单移除所选的 %1$d 项重复条目吗？设备上的原始音频文件不会被删除。</string>
+    <string name="hygiene_confirm_missing_body">要从本地歌单移除所选的 %1$d 条失效链接吗？</string>
+    <string name="hygiene_confirm_stale_body">要从 Distortion 存储中删除所选的 %1$d 项离线下载 (%2$s) 吗？</string>
+    <string name="hygiene_confirm_action">移除</string>
+    <string name="hygiene_cancel_action">取消</string>
+    <string name="hygiene_cat_local_dupes">设备重复音频文件</string>
+    <string name="hygiene_cat_local_dupes_count">在设备存储中检测到 %1$d 组重复音频</string>
+    <string name="hygiene_local_readonly_note">仅作提示：Distortion 绝不会自动删除你设备存储中的音频文件。</string>
+    <string name="hygiene_on_device_footer">100% 在手机本地运行，不会修改云端歌单。</string>
+    <string name="hygiene_cleaned_toast">已清理 %1$d 项</string>
+</resources>

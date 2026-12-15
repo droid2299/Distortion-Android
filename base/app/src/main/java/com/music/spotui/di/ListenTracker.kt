@@ -22,8 +22,34 @@ internal class ListenTracker(
     private var tickAt = 0L
     private var wasPlaying = false
     private var wasGuest = false
+    private var recordedCurrent = false
 
-    /** Adds the time played since the last call; a new [nextKey] or [isGuest] closes the previous listen. */
+    private fun flushCurrent() {
+        val s = song ?: return
+        if (recordedCurrent) return
+        if (playedMs < ListenHistory.MIN_PLAYED_MS && key.isBlank()) return
+        onRecord(
+            ListenHistory.Listen(
+                atMs = currentTimeMillis(),
+                key = key,
+                title = s.title,
+                artist = s.singer,
+                album = s.album,
+                cover = s.coverUri,
+                playedMs = playedMs,
+                source = source,
+                artists = ListenHistory.artistsOf(s.singer, s.artistIds),
+                spotifyTrackId = s.spotifyTrackId,
+            ),
+            wasGuest,
+        )
+        if (playedMs >= ListenHistory.MIN_PLAYED_MS) {
+            recordedCurrent = true
+            playedMs = 0L
+        }
+    }
+
+    /** Adds the time played since the last call; a new [nextKey], [isGuest], or an eligible pause flushes the listen. */
     fun update(
         nextKey: String,
         nextSong: SongsModel?,
@@ -34,28 +60,17 @@ internal class ListenTracker(
         val now = elapsedRealtime()
         if (wasPlaying && tickAt > 0) playedMs += (now - tickAt).coerceAtLeast(0L)
         if (nextKey != key || isGuest != wasGuest) {
-            song?.let { s ->
-                onRecord(
-                    ListenHistory.Listen(
-                        atMs = currentTimeMillis(),
-                        key = key,
-                        title = s.title,
-                        artist = s.singer,
-                        album = s.album,
-                        cover = s.coverUri,
-                        playedMs = playedMs,
-                        source = source,
-                        artists = ListenHistory.artistsOf(s.singer, s.artistIds),
-                        spotifyTrackId = s.spotifyTrackId,
-                    ),
-                    wasGuest,
-                )
-            }
+            if (!recordedCurrent) flushCurrent()
             key = nextKey
             song = nextSong
             source = nextSource
             playedMs = 0L
             wasGuest = isGuest
+            recordedCurrent = false
+        } else if (wasPlaying && !isPlaying && !recordedCurrent && playedMs >= ListenHistory.MIN_PLAYED_MS) {
+            // Flush eligible listens on pause so the last song of a session is not lost if
+            // Android terminates the process while paused; [recordedCurrent] prevents double-counting.
+            flushCurrent()
         }
         tickAt = now
         wasPlaying = isPlaying

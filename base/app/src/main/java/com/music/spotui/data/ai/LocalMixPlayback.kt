@@ -21,6 +21,20 @@ import kotlinx.coroutines.withContext
  */
 object LocalMixPlayback {
 
+    internal data class SpotifyMixRequest(val songs: List<SongsModel>, val selected: SongsModel) {
+        val contextUri: String get() = selected.url
+        val order: List<String> get() = songs.map { it.url }
+    }
+
+    internal fun spotifyRequest(tracks: List<DailyMixTrack>, selectedIndex: Int): SpotifyMixRequest? {
+        val picked = tracks.getOrNull(selectedIndex) ?: return null
+        if (picked.spotifyTrackId.isBlank()) return null
+        val songs = tracks.mapIndexedNotNull { index, track ->
+            track.takeIf { it.spotifyTrackId.isNotBlank() }?.let { toSongsModel(it, index) }
+        }
+        return SpotifyMixRequest(songs, toSongsModel(picked, selectedIndex))
+    }
+
     fun toSongsModel(track: DailyMixTrack, index: Int): SongsModel = SongsModel(
         id = track.key.hashCode().let { if (it == 0) index + 1 else it },
         title = track.title,
@@ -49,12 +63,21 @@ object LocalMixPlayback {
         val picked = ordered[safeIndex]
 
         val localIndex = resolveLocalIndex(context)
-        val resolvedLocals = ordered.mapNotNull { resolveLocalTrack(it, localIndex) }
-        val pickedLocal = resolveLocalTrack(picked, localIndex)
+        val resolved = withContext(Dispatchers.IO) { ordered.map { resolveLocalTrack(it, localIndex) } }
+        val resolvedLocals = resolved.filterNotNull()
+        val pickedLocal = resolved[safeIndex]
+
+        if (isGuest) {
+            val queue = buildGuestQueue(ordered, resolved) ?: return false
+            withContext(Dispatchers.Main) {
+                LocalPlayer.play(queue, safeIndex, shuffle = false, context = mixTitle)
+            }
+            return true
+        }
 
         // 1. If the picked track is a local device file or offline download, LocalPlayer plays it in both modes.
         if (pickedLocal != null && pickedLocal.uri.scheme != ExtensionAudio.SCHEME) {
-            val localIdx = resolvedLocals.indexOfFirst { it.id == pickedLocal.id }.coerceAtLeast(0)
+            val localIdx = resolved.take(safeIndex).count { it != null }
             withContext(Dispatchers.Main) {
                 LocalPlayer.play(resolvedLocals, localIdx, shuffle = false, context = mixTitle)
             }
@@ -63,38 +86,36 @@ object LocalMixPlayback {
 
         // 2. Signed-In mode with a Spotify track id: play via SongPlayer with queue context.
         if (!isGuest && picked.spotifyTrackId.isNotBlank()) {
-            val spotifySongs = ordered.mapIndexedNotNull { idx, t ->
-                t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { toSongsModel(t, idx) }
-            }
-            val startSong = spotifySongs.firstOrNull { it.spotifyTrackId == picked.spotifyTrackId } ?: return false
-            val uris = spotifySongs.map { it.url }
+            val request = spotifyRequest(ordered, safeIndex) ?: return false
             withContext(Dispatchers.Main) {
-                SongPlayer.registerContext(uris, "distortion:mix:${mixTitle.hashCode()}")
-                SongPlayer.playSong(startSong.url, context, order = uris, songs = spotifySongs)
+                // A generated mix is not a Spotify playlist. Supply a real track context and
+                // the generated order explicitly so the bridge sends its in-memory page.
+                SongPlayer.registerContextName(request.contextUri, mixTitle)
+                SongPlayer.playSong(request.selected.url, context, contextUri = request.contextUri, order = request.order, songs = request.songs)
             }
             return true
         }
 
-        // 3. Guest mode with a Spotify catalogue track id: play through audio extensions.
-        if (picked.spotifyTrackId.isNotBlank()) {
-            val extSongs = ordered.mapIndexedNotNull { idx, t ->
-                t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { toSongsModel(t, idx) }
-            }
-            val startSong = extSongs.firstOrNull { it.spotifyTrackId == picked.spotifyTrackId } ?: return false
-            return ExtensionAudio.playList(extSongs, startSong, mixTitle, false)
-        }
-
-        // 4. Fallback: if any track in the mix is locally playable, start from it.
-        if (resolvedLocals.isNotEmpty()) {
-            withContext(Dispatchers.Main) {
-                LocalPlayer.play(resolvedLocals, 0, shuffle = shuffle, context = mixTitle)
-            }
-            return true
-        }
+        // Do not silently play a different local track when the selected item is unavailable.
         return false
     }
 
-    /** Saves [tracks] as a local device playlist (available in both Signed-In and Guest modes). */
+    internal fun buildGuestQueue(
+        tracks: List<DailyMixTrack>,
+        resolved: List<LocalTrack?>,
+        catalogueTrack: (DailyMixTrack, Int) -> LocalTrack = { track, index -> ExtensionAudio.localTrack(toSongsModel(track, index)) },
+    ): List<LocalTrack>? {
+        if (tracks.size != resolved.size) return null
+        return tracks.mapIndexed { index, track ->
+            resolved[index] ?: track.spotifyTrackId.takeIf { it.isNotBlank() }?.let {
+                catalogueTrack(track, index)
+            } ?: return null
+        }.takeIf { it.isNotEmpty() }
+    }
+
+    data class SpotifySaveResult(val uri: String, val savedCount: Int, val omittedCount: Int)
+
+    /** Saves [tracks] as a local device playlist in a single batched write (available in both Signed-In and Guest modes). */
     suspend fun saveAsLocalPlaylist(context: Context, name: String, tracks: List<DailyMixTrack>): String? {
         val localIndex = resolveLocalIndex(context)
         val localTracks = tracks.mapIndexedNotNull { idx, t ->
@@ -105,18 +126,26 @@ object LocalMixPlayback {
         if (localTracks.isEmpty()) return null
         return withContext(Dispatchers.Main) {
             val created = LocalPlaylists.create(name)
-            localTracks.forEach { LocalPlaylists.add(created.id, it) }
+            LocalPlaylists.addAll(created.id, localTracks)
             created.id
         }
     }
 
-    /** Saves [tracks] as a private Spotify playlist (Signed-In mode only). Returns playlist URI or null. */
-    suspend fun saveAsSpotifyPlaylist(name: String, tracks: List<DailyMixTrack>): String? {
+    /** Saves [tracks] as a private Spotify playlist (Signed-In mode only), reporting omitted local/duplicate tracks. */
+    suspend fun saveAsSpotifyPlaylistDetailed(name: String, tracks: List<DailyMixTrack>): SpotifySaveResult? {
         if (GuestSession.active) return null
-        val ids = tracks.map { it.spotifyTrackId }.filter { it.isNotBlank() }.distinct()
+        val ids = spotifyTrackIdsForSave(tracks)
         if (ids.isEmpty()) return null
-        return runCatching { SpotifyPlaylistDraft().save(name, ids, makePrivate = true) }.getOrNull()
+        val uri = runCatching { SpotifyPlaylistDraft().save(name, ids, makePrivate = true) }.getOrNull() ?: return null
+        return SpotifySaveResult(uri = uri, savedCount = ids.size, omittedCount = (tracks.size - ids.size).coerceAtLeast(0))
     }
+
+    internal fun spotifyTrackIdsForSave(tracks: List<DailyMixTrack>): List<String> =
+        tracks.map { it.spotifyTrackId }.filter { it.isNotBlank() }.distinct()
+
+    /** Saves [tracks] as a private Spotify playlist (Signed-In mode only). Returns playlist URI or null. */
+    suspend fun saveAsSpotifyPlaylist(name: String, tracks: List<DailyMixTrack>): String? =
+        saveAsSpotifyPlaylistDetailed(name, tracks)?.uri
 
     private suspend fun resolveLocalIndex(context: Context): Map<Long, LocalTrack> = withContext(Dispatchers.IO) {
         val map = LinkedHashMap<Long, LocalTrack>()

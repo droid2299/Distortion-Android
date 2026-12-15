@@ -42,6 +42,7 @@ sealed class Routes(
     object OfflineFavorites : Routes(0, "Offline Favorites", "offline-favorites")
     object MonthlyRecap : Routes(0, "Monthly Recap", "monthly-recap")
     object Wrapped : Routes(0, "Wrapped", "wrapped")
+    object TasteDna : Routes(0, "Taste DNA", "taste-dna")
     object Recap : Routes(0, "Recap", "recap")
     object Recent : Routes(0, "Recent", "recent")
     /** The "What's New" feed behind the bell on Home. */
@@ -49,6 +50,7 @@ sealed class Routes(
     object Friends : Routes(icon = R.drawable.ic_friends_big, label = "Amis", route = "friends", labelRes = R.string.friends_tab)
     object Settings : Routes(0, "Settings", "settings")
     object ListeningBackup : Routes(0, "Encrypted Backup", "listening-backup")
+    object LibraryHygiene : Routes(0, "Library Hygiene", "library-hygiene")
     object AnonymousCounter : Routes(0, "Anonymous User Count", "anonymous-counter")
     object Extensions : Routes(0, "Extensions", "extensions")
     object Extension : Routes(0, "Extension", "extension")
