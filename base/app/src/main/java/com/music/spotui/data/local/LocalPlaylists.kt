@@ -302,14 +302,16 @@ object LocalPlaylists {
 
     private fun items(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { runCatching { itemOf(a!!.getJSONObject(it)) }.getOrNull() }
 
-    internal fun write(): String {
+    internal fun write(includeAdditions: Boolean = true): String {
         val lists = JSONArray()
         playlists.values.forEach { p ->
             lists.put(JSONObject().put("id", p.id).put("name", p.name).put("created", p.createdAt)
                 .put("items", JSONArray().apply { p.items.forEach { put(itemJson(it)) } }))
         }
         val adds = JSONObject()
-        additions.forEach { (id, list) -> adds.put(id, JSONArray().apply { list.forEach { put(itemJson(it)) } }) }
+        if (includeAdditions) {
+            additions.forEach { (id, list) -> adds.put(id, JSONArray().apply { list.forEach { put(itemJson(it)) } }) }
+        }
         return JSONObject().put("version", VERSION).put("playlists", lists).put("additions", adds).toString()
     }
 
@@ -326,12 +328,12 @@ object LocalPlaylists {
     }
 
     /** Serializes current local playlists snapshot after ensuring disk state is loaded. */
-    fun exportJson(): String = synchronized(lock) {
+    fun exportJson(includeAdditions: Boolean = true): String = synchronized(lock) {
         if (BackupWriteFence.isRecoveryRequired()) {
             throw java.io.IOException("Local playlists unavailable while backup recovery is required")
         }
         ensureLoaded()
-        write()
+        write(includeAdditions = includeAdditions)
     }
 
     /**
@@ -461,25 +463,50 @@ object LocalPlaylists {
         return ParsedBackup(parsedLists, parsedAdds)
     }
 
-    /** Applies an already-validated [ParsedBackup] snapshot. */
-    internal fun applyParsed(parsed: ParsedBackup, replace: Boolean, bypassFence: Boolean = false): Int {
+    /**
+     * Applies an already-validated [ParsedBackup] snapshot.
+     *
+     * Shared merges deduplicate strictly by occurrence [LocalItem.key] so intentional repeated URIs
+     * survive while repeat imports add nothing. [importAdditions] and [replaceAdditions] allow guest
+     * restores to leave Spotify playlist additions (and unscoped legacy additions) untouched.
+     */
+    internal fun applyParsed(
+        parsed: ParsedBackup,
+        replace: Boolean,
+        bypassFence: Boolean = false,
+        replacePlaylists: Boolean = replace,
+        replaceAdditions: Boolean = replace,
+        importAdditions: Boolean = true,
+    ): Int {
         var count = 0
-        update(allowOverwriteAfterReadError = replace, throwOnWriteFailure = true, bypassFence = bypassFence) {
-            if (replace) {
+        update(
+            allowOverwriteAfterReadError = replacePlaylists || replaceAdditions,
+            throwOnWriteFailure = true,
+            bypassFence = bypassFence,
+        ) {
+            if (replacePlaylists) {
                 playlists.clear()
+            }
+            if (importAdditions && replaceAdditions) {
                 additions.clear()
             }
             for (p in parsed.playlists) {
                 val existing = playlists[p.id]
-                playlists[p.id] = if (existing == null || replace) {
-                    p
+                playlists[p.id] = if (existing == null || replacePlaylists) {
+                    p.copy(items = mergeItemsByOccurrenceKey(emptyList(), p.items))
                 } else {
-                    existing.copy(items = distinctPlaylistItems(existing.items + p.items))
+                    existing.copy(items = mergeItemsByOccurrenceKey(existing.items, p.items))
                 }
             }
-            for ((id, extra) in parsed.additions) {
-                val existing = additions[id].orEmpty()
-                additions[id] = if (replace) extra else distinctPlaylistItems(existing + extra)
+            if (importAdditions) {
+                for ((id, extra) in parsed.additions) {
+                    val existing = additions[id].orEmpty()
+                    additions[id] = if (replaceAdditions) {
+                        mergeItemsByOccurrenceKey(emptyList(), extra)
+                    } else {
+                        mergeItemsByOccurrenceKey(existing, extra)
+                    }
+                }
             }
             count = playlists.size
         }
@@ -499,6 +526,16 @@ internal fun movePlaylistItem(items: List<LocalItem>, key: String, delta: Int): 
     val to = from + delta
     if (from < 0 || to !in items.indices) return items
     return items.toMutableList().apply { add(to, removeAt(from)) }
+}
+
+internal fun mergeItemsByOccurrenceKey(existing: List<LocalItem>, incoming: List<LocalItem>): List<LocalItem> {
+    val seenKeys = existing.mapTo(HashSet(existing.size)) { it.key }
+    val merged = ArrayList<LocalItem>(existing.size + incoming.size)
+    merged.addAll(existing)
+    for (item in incoming) {
+        if (seenKeys.add(item.key)) merged.add(item)
+    }
+    return merged
 }
 
 internal fun distinctPlaylistItems(items: List<LocalItem>): List<LocalItem> = items.distinctBy { item ->

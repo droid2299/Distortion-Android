@@ -1253,7 +1253,13 @@ class DataSafetyHardeningTest {
             val parsedExplicitEmpty = BackupPayload.fromJson(
                 """{"version":1,"exportedAtMs":1700011120000,"isGuestScope":true,"guestListens":[],"localPlaylistsJson":"{\"version\":1,\"playlists\":[],\"additions\":{}}","guestSearches":[],"moodTagsJson":"{}"}""",
             )
-            val cleared = ListeningBackup.restoreSnapshot(ctx, parsedExplicitEmpty, isGuest = true, mode = BackupRestoreMode.REPLACE)
+            val cleared = ListeningBackup.restoreSnapshot(
+                ctx,
+                parsedExplicitEmpty,
+                isGuest = true,
+                mode = BackupRestoreMode.REPLACE,
+                replaceSharedSections = true,
+            )
             assertEquals(0, cleared.playlistsInStore)
             assertEquals(0, LocalPlaylists.list().size)
             assertEquals(0, cleared.searchesInStore)
@@ -1459,7 +1465,13 @@ class DataSafetyHardeningTest {
                 }
             }
             try {
-                ListeningBackup.restoreSnapshot(ctx, incomingPayload, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                ListeningBackup.restoreSnapshot(
+                    ctx,
+                    incomingPayload,
+                    isGuest = true,
+                    mode = BackupRestoreMode.REPLACE,
+                    replaceSharedSections = true,
+                )
                 fail("Expected crash after COMMITTED before cleanup")
             } catch (_: ListeningBackup.SimulatedProcessDeathError) {
                 // expected
@@ -1711,6 +1723,308 @@ class DataSafetyHardeningTest {
             ListeningBackup.usableSpaceProviderForTest = null
             recoveryDir.deleteRecursively()
             BackupWriteFence.clearRecoveryRequired()
+            dir.deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
+
+    @Test
+    fun bug001A_guestReplacePreservesLaterSignedInPlaylistsMoodOverridesAndSpotifyAdditionsByDefault() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir.apply { mkdirs() }
+        val dir = File(ctx.cacheDir, "bug001a_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+
+        try {
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            ListenHistory.importListens(
+                listOf(sampleListen("Old Guest Song", at = 1_700_014_000_000L)),
+                guest = true,
+                replace = true,
+            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                plFile.delete()
+                LocalPlaylists.resetForTest(plFile)
+                val initialPl = LocalPlaylists.create("Guest Original Playlist")
+                LocalPlaylists.add(
+                    initialPl.id,
+                    LocalTrack(
+                        id = 1L,
+                        uri = android.net.Uri.parse("content://media/external/audio/media/10"),
+                        title = "Guest Track",
+                        artist = "Artist",
+                        album = "Album",
+                        durationMs = 180_000L,
+                        artUri = android.net.Uri.EMPTY,
+                    ),
+                )
+                // Existing unscoped legacy Spotify addition present BEFORE guest export:
+                LocalPlaylists.addToSpotify(
+                    "legacy_spotify_pl",
+                    LocalTrack(
+                        id = 2L,
+                        uri = android.net.Uri.parse("content://media/external/audio/media/11"),
+                        title = "Legacy Addition",
+                        artist = "Artist",
+                        album = "Album",
+                        durationMs = 200_000L,
+                        artUri = android.net.Uri.EMPTY,
+                    ),
+                )
+                LocalPlaylists.drainPendingWrites()
+            }
+            GuestSavedLibrary.init(ctx)
+            GuestSavedLibrary.store.importEntries(emptyList(), replace = true)
+            GuestSearchHistory(ctx).replaceAllCommitted(listOf("guest original"))
+            assertTrue(com.music.spotui.data.ai.MoodTagStore.importJson(ctx, """{"orig-track":["CHILL"]}""", replace = true))
+
+            // 1. Export guest backup -> MUST split Spotify additions OUT of guest export!
+            val guestSnapshot = ListeningBackup.createSnapshot(ctx, isGuest = true)
+            val exportedPlaylistsParsed = LocalPlaylists.parseStrict(guestSnapshot.localPlaylistsJson)
+            assertTrue("Guest export must exclude Spotify additions", exportedPlaylistsParsed.additions.isEmpty())
+            val preview = ListeningBackup.inspectPayload(guestSnapshot)
+            assertTrue(preview.hasSharedSections)
+            assertEquals(1, preview.localPlaylistCount)
+            assertEquals(0, preview.spotifyAdditionsCount)
+            assertEquals(1, preview.moodTagCount)
+
+            // 2. User later adds a signed-in device playlist, a new local Spotify addition, a newer mood
+            // override on an existing track AND a new track mood override, plus a newer guest listen.
+            ListenHistory.importListens(
+                listOf(sampleListen("Newer Guest Song", at = 1_700_014_060_000L)),
+                guest = true,
+                replace = true,
+            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                LocalPlaylists.create("Later Signed-In Playlist")
+                LocalPlaylists.addToSpotify(
+                    "signed_in_sp_pl",
+                    LocalTrack(
+                        id = 3L,
+                        uri = android.net.Uri.parse("content://media/external/audio/media/12"),
+                        title = "Later Spotify Addition",
+                        artist = "Artist",
+                        album = "Album",
+                        durationMs = 210_000L,
+                        artUri = android.net.Uri.EMPTY,
+                    ),
+                )
+                LocalPlaylists.drainPendingWrites()
+            }
+            com.music.spotui.data.ai.MoodTagStore.pinMood(ctx, "orig-track", com.music.spotui.data.ai.TrackMood.ENERGETIC)
+            com.music.spotui.data.ai.MoodTagStore.pinMood(ctx, "later-mood-track", com.music.spotui.data.ai.TrackMood.DARK)
+
+            // 3. Default Guest REPLACE (replaceSharedSections = false):
+            // Guest-scoped history IS replaced, while shared playlists, later mood overrides, and ALL Spotify additions SURVIVE!
+            ListeningBackup.restoreSnapshot(ctx, guestSnapshot, isGuest = true, mode = BackupRestoreMode.REPLACE)
+
+            assertEquals(listOf("Old Guest Song"), ListenHistory.allGuest().map { it.title })
+            val survivingPlaylists = LocalPlaylists.list().map { it.name }.toSet()
+            assertTrue("Original guest playlist must be present", "Guest Original Playlist" in survivingPlaylists)
+            assertTrue("Later signed-in playlist must survive default guest Replace", "Later Signed-In Playlist" in survivingPlaylists)
+            assertEquals(
+                listOf("Legacy Addition"),
+                LocalPlaylists.additions["legacy_spotify_pl"]?.map { it.title },
+            )
+            assertEquals(
+                listOf("Later Spotify Addition"),
+                LocalPlaylists.additions["signed_in_sp_pl"]?.map { it.title },
+            )
+            val savedMoods = org.json.JSONObject(File(filesDir, "mood_tags.json").readText())
+            assertEquals("ENERGETIC", savedMoods.getJSONArray("orig-track").getString(0))
+            assertEquals("DARK", savedMoods.getJSONArray("later-mood-track").getString(0))
+
+            // 3b. Even a legacy guest backup carrying stale Spotify additions never imports or wipes Spotify additions.
+            val legacyGuestWithAdditions = guestSnapshot.copy(
+                localPlaylistsJson = """
+                    {
+                      "version": 1,
+                      "playlists": [],
+                      "additions": {
+                        "stale_legacy_sp_pl": [
+                          {"key":"stale-add-1","uri":"content://media/external/audio/media/99","title":"Stale Guest Addition","artist":"A","album":"B","duration":120000,"art":""}
+                        ]
+                      }
+                    }
+                """.trimIndent(),
+            )
+            ListeningBackup.restoreSnapshot(ctx, legacyGuestWithAdditions, isGuest = true, mode = BackupRestoreMode.REPLACE)
+            assertFalse("Guest restore must not import stale Spotify additions", LocalPlaylists.additions.containsKey("stale_legacy_sp_pl"))
+            assertEquals(listOf("Legacy Addition"), LocalPlaylists.additions["legacy_spotify_pl"]?.map { it.title })
+            assertEquals(listOf("Later Spotify Addition"), LocalPlaylists.additions["signed_in_sp_pl"]?.map { it.title })
+
+            // 4. With explicit consent (replaceSharedSections = true) on REPLACE:
+            // Shared playlists & moods are replaced, while Spotify additions STILL survive untouched!
+            ListeningBackup.restoreSnapshot(
+                ctx,
+                guestSnapshot,
+                isGuest = true,
+                mode = BackupRestoreMode.REPLACE,
+                replaceSharedSections = true,
+            )
+            assertEquals(listOf("Guest Original Playlist"), LocalPlaylists.list().map { it.name })
+            val replacedMoods = org.json.JSONObject(File(filesDir, "mood_tags.json").readText())
+            assertEquals("CHILL", replacedMoods.getJSONArray("orig-track").getString(0))
+            assertFalse(replacedMoods.has("later-mood-track"))
+            assertEquals(
+                listOf("Legacy Addition"),
+                LocalPlaylists.additions["legacy_spotify_pl"]?.map { it.title },
+            )
+            assertEquals(
+                listOf("Later Spotify Addition"),
+                LocalPlaylists.additions["signed_in_sp_pl"]?.map { it.title },
+            )
+        } finally {
+            dir.deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
+
+    @Test
+    fun bug001B_mergingPlaylistWithTwoIntentionalSameUriOccurrencesTwicePreservesBothAndAddsNone() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(ctx.cacheDir, "bug001b_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+
+        try {
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            GuestSavedLibrary.init(ctx)
+            GuestSavedLibrary.store.importEntries(emptyList(), replace = true)
+            GuestSearchHistory(ctx).replaceAllCommitted(emptyList())
+
+            val twoOccurrencesJson = """
+                {
+                  "version": 1,
+                  "playlists": [
+                    {
+                      "id": "pl-repeat-uri",
+                      "name": "Intentional Repeats",
+                      "created": 1700015000000,
+                      "items": [
+                        {"key":"occ-1","uri":"content://media/external/audio/media/77","title":"Reprise","artist":"Artist","album":"Album","duration":180000,"art":""},
+                        {"key":"occ-2","uri":"content://media/external/audio/media/77","title":"Reprise","artist":"Artist","album":"Album","duration":180000,"art":""}
+                      ]
+                    }
+                  ],
+                  "additions": {}
+                }
+            """.trimIndent()
+
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                plFile.delete()
+                LocalPlaylists.resetForTest(plFile)
+                LocalPlaylists.importJson(twoOccurrencesJson, replace = true)
+                LocalPlaylists.drainPendingWrites()
+            }
+            assertEquals(listOf("occ-1", "occ-2"), LocalPlaylists.playlists["pl-repeat-uri"]?.items?.map { it.key })
+
+            val payload = BackupPayload(
+                isGuestScope = true,
+                guestListens = emptyList(),
+                localPlaylistsJson = twoOccurrencesJson,
+                guestSavedJson = "[]",
+                guestSearches = emptyList(),
+            )
+
+            // Merge TWICE (first via MERGE, second via default REPLACE with replaceSharedSections = false):
+            ListeningBackup.restoreSnapshot(ctx, payload, isGuest = true, mode = BackupRestoreMode.MERGE)
+            assertEquals(listOf("occ-1", "occ-2"), LocalPlaylists.playlists["pl-repeat-uri"]?.items?.map { it.key })
+
+            ListeningBackup.restoreSnapshot(ctx, payload, isGuest = true, mode = BackupRestoreMode.REPLACE)
+            assertEquals(listOf("occ-1", "occ-2"), LocalPlaylists.playlists["pl-repeat-uri"]?.items?.map { it.key })
+
+            // Merging a backup with a genuinely new 3rd occurrence key of the same URI appends only occ-3.
+            val thirdOccurrenceJson = """
+                {
+                  "version": 1,
+                  "playlists": [
+                    {
+                      "id": "pl-repeat-uri",
+                      "name": "Intentional Repeats",
+                      "created": 1700015000000,
+                      "items": [
+                        {"key":"occ-1","uri":"content://media/external/audio/media/77","title":"Reprise","artist":"Artist","album":"Album","duration":180000,"art":""},
+                        {"key":"occ-3","uri":"content://media/external/audio/media/77","title":"Reprise","artist":"Artist","album":"Album","duration":180000,"art":""}
+                      ]
+                    }
+                  ],
+                  "additions": {}
+                }
+            """.trimIndent()
+            ListeningBackup.restoreSnapshot(
+                ctx,
+                payload.copy(localPlaylistsJson = thirdOccurrenceJson),
+                isGuest = true,
+                mode = BackupRestoreMode.MERGE,
+            )
+            assertEquals(listOf("occ-1", "occ-2", "occ-3"), LocalPlaylists.playlists["pl-repeat-uri"]?.items?.map { it.key })
+
+            // Preview from encrypted URI reports shared counts without mutating stores,
+            // and signed-in Replace preserves unscoped legacy additions while merging incoming additions by key.
+            val archiveFile = File(dir, "preview.distortion-backup")
+            val signedInOwner = com.music.spotui.data.offline.OfflineAccounts.keyOf("user-bug001")
+            com.music.spotui.data.api.ProfileCache.setIdForTest("user-bug001")
+            assertTrue(ListenHistory.claim(signedInOwner))
+            ListenHistory.importListens(
+                listOf(sampleListen("Signed-In Song", at = 1_700_016_000_000L)),
+                guest = false,
+                replace = true,
+                expectedOwnerKey = signedInOwner,
+            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                LocalPlaylists.addToSpotify(
+                    "unscoped_legacy_sp",
+                    LocalTrack(
+                        id = 51L,
+                        uri = android.net.Uri.parse("content://media/external/audio/media/51"),
+                        title = "Unscoped Legacy Track",
+                        artist = "Artist",
+                        album = "Album",
+                        durationMs = 150_000L,
+                        artUri = android.net.Uri.EMPTY,
+                    ),
+                )
+                LocalPlaylists.drainPendingWrites()
+            }
+            val signedInSnap = ListeningBackup.createSnapshot(ctx, isGuest = false)
+            archiveFile.writeBytes(ListeningBackup.encrypt(signedInSnap, "bug001-passphrase", iterations = 10_000))
+            val uriPreview = ListeningBackup.previewFromUri(ctx, android.net.Uri.fromFile(archiveFile), "bug001-passphrase")
+            assertFalse(uriPreview.isGuestScope)
+            assertTrue(uriPreview.hasSharedSections)
+            assertEquals(1, uriPreview.localPlaylistCount)
+            assertEquals(1, uriPreview.spotifyAdditionsCount)
+
+            // Add another unscoped legacy addition AFTER export, then run signed-in REPLACE with replaceSharedSections=true:
+            // unscoped legacy additions must remain preserved (merged by occurrence key, never wiped).
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                LocalPlaylists.addToSpotify(
+                    "later_unscoped_sp",
+                    LocalTrack(
+                        id = 52L,
+                        uri = android.net.Uri.parse("content://media/external/audio/media/52"),
+                        title = "Later Unscoped Track",
+                        artist = "Artist",
+                        album = "Album",
+                        durationMs = 160_000L,
+                        artUri = android.net.Uri.EMPTY,
+                    ),
+                )
+                LocalPlaylists.drainPendingWrites()
+            }
+            ListeningBackup.restoreFromUri(
+                ctx,
+                android.net.Uri.fromFile(archiveFile),
+                "bug001-passphrase",
+                isGuest = false,
+                mode = BackupRestoreMode.REPLACE,
+                replaceSharedSections = true,
+            )
+            assertEquals(listOf("Unscoped Legacy Track"), LocalPlaylists.additions["unscoped_legacy_sp"]?.map { it.title })
+            assertEquals(listOf("Later Unscoped Track"), LocalPlaylists.additions["later_unscoped_sp"]?.map { it.title })
+        } finally {
+            com.music.spotui.data.api.ProfileCache.setIdForTest(null)
             dir.deleteRecursively()
             ListenHistory.clear()
         }

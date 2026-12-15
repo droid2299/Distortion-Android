@@ -77,7 +77,13 @@ class ListeningBackupTest {
                 accountListens = listOf(ListenHistory.serialize(restoredListen)),
                 moodTagsJson = """{"restored":["CHILL"]}""",
             )
-            ListeningBackup.restoreSnapshot(context, payload, isGuest = false, mode = BackupRestoreMode.REPLACE)
+            ListeningBackup.restoreSnapshot(
+                context,
+                payload,
+                isGuest = false,
+                mode = BackupRestoreMode.REPLACE,
+                replaceSharedSections = true,
+            )
             // Verify live in-memory MoodTagStore cache reflects restored CHILL immediately before any further edit.
             val tagged = MoodTagStore.loadTaggedLibrary(context, isGuest = false)
             assertEquals(listOf(TrackMood.CHILL), tagged.first { it.key == "restored" }.moods)
