@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="taste_dna_title">音乐 DNA</string>
+    <string name="taste_dna_tab_my_dna">我的 DNA</string>
+    <string name="taste_dna_tab_match">好友匹配</string>
+    <string name="taste_dna_eyebrow">离线听歌指纹</string>
+    <string name="taste_dna_metrics_line">%1$d%% 探索度 · %2$d BPM · %3$d 次播放</string>
+    <string name="taste_dna_metrics_line_no_bpm">%1$d%% 探索度 · %2$d 次播放</string>
+    <string name="taste_dna_nickname_label">卡片昵称</string>
+    <string name="taste_dna_qr_cd">离线音乐 DNA 二维码</string>
+    <string name="taste_dna_qr_hint">100% 离线代码——不含账号 ID，也不经服务器。让好友扫码或粘贴你的代码即可匹配。</string>
+    <string name="taste_dna_copy_code">复制代码</string>
+    <string name="taste_dna_share_card">分享卡片</string>
+    <string name="taste_dna_copied_toast">已复制音乐 DNA 代码</string>
+    <string name="taste_dna_match_prompt">与好友离线比对听歌品味</string>
+    <string name="taste_dna_scan_qr">扫描好友二维码</string>
+    <string name="taste_dna_paste_label">或粘贴 DSTDNA1 代码</string>
+    <string name="taste_dna_compare_button">计算音乐匹配度</string>
+    <string name="taste_dna_invalid_code">这看起来不是有效的 Distortion 音乐 DNA 代码。</string>
+    <string name="taste_dna_scanner_unavailable">此设备不支持二维码扫描，请改为粘贴 DSTDNA1 代码。</string>
+    <string name="taste_dna_match_with">与 %1$s 的音乐匹配</string>
+    <string name="taste_dna_match_breakdown">%1$d%% 共同艺人 · %2$d%% 听歌时段同步</string>
+    <string name="taste_dna_shared_artists">共同喜欢的艺人</string>
+    <string name="taste_dna_discoveries">来自 %1$s 的新发现</string>
+    <string name="taste_dna_share_match">分享匹配海报</string>
+    <string name="taste_dna_headline_soulmates">音乐灵魂伴侣</string>
+    <string name="taste_dna_headline_high">高频共振</string>
+    <string name="taste_dna_headline_groove">节奏合拍</string>
+    <string name="taste_dna_headline_discovery">新鲜探索组合</string>
+</resources>
