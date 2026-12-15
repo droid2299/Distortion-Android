@@ -8,6 +8,7 @@
     <string name="ai_mix_save_local">Save to device</string>
     <string name="ai_mix_save_spotify">Save to Spotify</string>
     <string name="ai_mix_saved_local">Saved as a local playlist</string>
+    <string name="ai_mix_saved_spotify_partial">Saved %1$d tracks to Spotify (%2$d local or duplicate skipped)</string>
     <string name="ai_mix_save_failed">Could not save this mix</string>
     <string name="ai_mix_play_failed">No playable source available for this track</string>
     <string name="ai_mix_not_found">This mix has refreshed — reopen from Home</string>

@@ -137,4 +137,18 @@ class DailyMixEngineTest {
         assertEquals(first.daylist?.tracks?.map { it.key }, second.daylist?.tracks?.map { it.key })
         assertEquals(first.dailyMixes.map { it.tracks.map { t -> t.key } }, second.dailyMixes.map { it.tracks.map { t -> t.key } })
     }
+
+    @Test fun marathonDiverseSessionStaysFastWithBoundedArtistCoOccurrence() {
+        val now = ZonedDateTime.of(2026, 12, 4, 15, 0, 0, 0, zone).toInstant().toEpochMilli()
+        // 300 distinct artists in one continuous session (<30m between plays) would create ~45,000
+        // pairs with O(K^2); bounded sliding window keeps this strictly linear and fast.
+        val listens = (0 until 300).map { i ->
+            listen("Song $i", "Artist $i", now - (300 - i) * 180_000L)
+        }
+        val startNs = System.nanoTime()
+        val snap = DailyMixEngine.generate(listens, isGuest = false, nowMs = now, zone = zone)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertNotNull(snap.daylist)
+        assertTrue("Expected marathon session mix generation < 3000ms, took ${elapsedMs}ms", elapsedMs < 3_000L)
+    }
 }

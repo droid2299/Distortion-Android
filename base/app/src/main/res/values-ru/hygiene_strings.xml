@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hygiene_title">Очистка медиатеки</string>
+    <string name="hygiene_settings_detail">Поиск дубликатов, битых ссылок и старых загрузок на устройстве</string>
+    <string name="hygiene_eyebrow">ЛОКАЛЬНАЯ ПРОВЕРКА</string>
+    <string name="hygiene_scanning">Проверка локальной медиатеки…</string>
+    <string name="hygiene_hero_clean">Медиатека в идеальном порядке</string>
+    <string name="hygiene_hero_issues">Найдено %1$d пунктов для очистки</string>
+    <string name="hygiene_hero_summary">Состояние %1$d/100 · можно освободить %2$s</string>
+    <string name="hygiene_rescan_button">Проверить снова</string>
+    <string name="hygiene_cat_clean">Всё чисто — здесь нечего удалять</string>
+    <string name="hygiene_cat_duplicates">Дубликаты в плейлистах</string>
+    <string name="hygiene_cat_duplicates_count">%1$d точных дубликатов в локальных плейлистах</string>
+    <string name="hygiene_action_remove_duplicates">Удалить выбранные (%1$d)</string>
+    <string name="hygiene_cat_missing">Недоступные локальные записи</string>
+    <string name="hygiene_cat_missing_count">%1$d записей указывают на отсутствующие файлы</string>
+    <string name="hygiene_action_prune_missing">Удалить выбранные (%1$d)</string>
+    <string name="hygiene_cat_stale">Старые офлайн-загрузки</string>
+    <string name="hygiene_cat_stale_count">%1$d загрузок не слушались более 60 дней (%2$s)</string>
+    <string name="hygiene_action_free_storage">Удалить выбранные (%1$d · %2$s)</string>
+    <string name="hygiene_confirm_title">Подтвердить очистку</string>
+    <string name="hygiene_confirm_duplicates_body">Удалить %1$d выбранных дубликатов из локальных плейлистов? Исходные аудиофайлы на устройстве не удаляются.</string>
+    <string name="hygiene_confirm_missing_body">Удалить %1$d выбранных битых ссылок из локальных плейлистов?</string>
+    <string name="hygiene_confirm_stale_body">Удалить %1$d выбранных офлайн-загрузок (%2$s) из хранилища Distortion?</string>
+    <string name="hygiene_confirm_action">Удалить</string>
+    <string name="hygiene_cancel_action">Отмена</string>
+    <string name="hygiene_cat_local_dupes">Дубликаты файлов на устройстве</string>
+    <string name="hygiene_cat_local_dupes_count">Найдено %1$d групп дублирующихся аудиофайлов в памяти</string>
+    <string name="hygiene_local_readonly_note">Только для просмотра: Distortion никогда не удаляет файлы из памяти устройства автоматически.</string>
+    <string name="hygiene_on_device_footer">Работает на 100% локально на телефоне, не изменяя облачные плейлисты.</string>
+    <string name="hygiene_cleaned_toast">Очищено элементов: %1$d</string>
+</resources>

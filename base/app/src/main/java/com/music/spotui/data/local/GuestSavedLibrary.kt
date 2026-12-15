@@ -33,15 +33,17 @@ class GuestSavedLibraryStore(
     private val state = MutableStateFlow<List<CatalogueEntry>>(emptyList())
     val entries: StateFlow<List<CatalogueEntry>> = state
     private var loaded = false
+    private var readFailed = false
 
     suspend fun load() = withContext(Dispatchers.IO) {
         mutex.withLock { ensureLoadedLocked() }
     }
 
-    /** Returns false on invalid input or a failed disk write. */
+    /** Returns false on invalid input, unreadable existing file, or a failed disk write. */
     suspend fun setSaved(entry: CatalogueEntry, saved: Boolean): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             ensureLoadedLocked()
+            if (readFailed) return@withLock false
             if (!valid(entry)) return@withLock false
             val next = state.value.filterNot { it.uri == entry.uri }.let { if (saved) listOf(entry) + it else it }
             if (next.size > LIMIT) return@withLock false
@@ -51,14 +53,22 @@ class GuestSavedLibraryStore(
         }
     }
 
-    /** Merges or replaces saved catalogue entries from a local encrypted backup. */
+    /** Merges or replaces saved catalogue entries from a local encrypted backup. Throws on write failure. */
     suspend fun importEntries(incoming: List<CatalogueEntry>, replace: Boolean): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
             ensureLoadedLocked()
+            if (readFailed && !replace) {
+                throw java.io.IOException("Existing saved library could not be read safely")
+            }
             val validIncoming = incoming.filter(::valid)
             val base = if (replace) emptyList() else state.value
             val merged = (validIncoming + base).distinctBy { it.uri }.take(LIMIT)
-            if (writeLocked(merged)) state.value = merged
+            if (!writeLocked(merged)) {
+                throw java.io.IOException("Failed to persist guest saved library")
+            }
+            readFailed = false
+            loaded = true
+            state.value = merged
             state.value.size
         }
     }
@@ -66,9 +76,17 @@ class GuestSavedLibraryStore(
     private fun ensureLoadedLocked() {
         if (loaded) return
         val target = file
-        state.value = if (target != null) {
+        if (target != null) {
             if (target.exists()) {
-                runCatching { decode(target.readText()) }.getOrDefault(emptyList())
+                val parsed = runCatching { decodeStrict(target.readText()) }
+                if (parsed.isSuccess) {
+                    state.value = parsed.getOrThrow()
+                    readFailed = false
+                    loaded = true
+                } else {
+                    readFailed = true
+                    app.myspoti.host.android.Logbook.log("guest saved library not read: ${parsed.exceptionOrNull()?.message}")
+                }
             } else {
                 val legacyRaw = legacyPreferences?.getString(KEY, null)
                 val migrated = if (!legacyRaw.isNullOrBlank()) decode(legacyRaw) else emptyList()
@@ -76,12 +94,15 @@ class GuestSavedLibraryStore(
                     val migratedOk = runCatching { writeTextSafely(target, encode(migrated)); true }.getOrDefault(false)
                     if (migratedOk) legacyPreferences?.edit()?.remove(KEY)?.apply()
                 }
-                migrated
+                state.value = migrated
+                readFailed = false
+                loaded = true
             }
         } else {
-            decode(legacyPreferences?.getString(KEY, "[]").orEmpty())
+            state.value = decode(legacyPreferences?.getString(KEY, "[]").orEmpty())
+            readFailed = false
+            loaded = true
         }
-        loaded = true
     }
 
     private fun writeLocked(entries: List<CatalogueEntry>): Boolean {
@@ -118,9 +139,9 @@ class GuestSavedLibraryStore(
             }
         }.toString()
 
-        internal fun decode(raw: String): List<CatalogueEntry> = runCatching {
+        internal fun decodeStrict(raw: String): List<CatalogueEntry> {
             val array = JSONArray(raw)
-            (0 until minOf(array.length(), LIMIT)).mapNotNull { index ->
+            return (0 until minOf(array.length(), LIMIT)).mapNotNull { index ->
                 runCatching {
                     val value = array.getJSONObject(index)
                     CatalogueEntry(
@@ -129,7 +150,9 @@ class GuestSavedLibraryStore(
                     ).takeIf(::valid)
                 }.getOrNull()
             }.distinctBy { it.uri }
-        }.getOrDefault(emptyList())
+        }
+
+        internal fun decode(raw: String): List<CatalogueEntry> = runCatching { decodeStrict(raw) }.getOrDefault(emptyList())
     }
 }
 
