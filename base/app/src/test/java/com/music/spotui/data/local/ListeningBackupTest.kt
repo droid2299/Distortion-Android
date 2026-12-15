@@ -63,6 +63,7 @@ class ListeningBackupTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ListenHistory.init(context)
         ListenHistory.clear()
+        ListenHistory.claim("acct-mood")
         val restoredListen = ListenHistory.Listen(789, "restored", "Restored Song", "Artist", "", "", 60_000, ListenHistory.Source.SPOTIFY)
         ListenHistory.record(restoredListen)
         try {
@@ -70,6 +71,7 @@ class ListeningBackupTest {
             MoodTagStore.pinMood(context, "restored", TrackMood.DARK)
             val payload = BackupPayload(
                 isGuestScope = false,
+                accountOwnerHash = ListeningBackup.hashAccountOwner("acct-mood"),
                 accountListens = listOf(ListenHistory.serialize(restoredListen)),
                 moodTagsJson = """{"restored":["CHILL"]}""",
             )
