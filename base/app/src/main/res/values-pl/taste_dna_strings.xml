@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="taste_dna_title">DNA muzyczne</string>
+    <string name="taste_dna_tab_my_dna">Moje DNA</string>
+    <string name="taste_dna_tab_match">Dopasowanie</string>
+    <string name="taste_dna_eyebrow">PROFIL BRZMIENIA OFFLINE</string>
+    <string name="taste_dna_metrics_line">%1$d%% Odkrywca · %2$d BPM · %3$d odtworzeń</string>
+    <string name="taste_dna_metrics_line_no_bpm">%1$d%% Odkrywca · %2$d odtworzeń</string>
+    <string name="taste_dna_nickname_label">Pseudonim na karcie</string>
+    <string name="taste_dna_qr_cd">Kod QR DNA muzycznego offline</string>
+    <string name="taste_dna_qr_hint">Kod w 100% offline — bez konta i serwerów. Daj znajomemu zeskanować ten QR lub wklej kod.</string>
+    <string name="taste_dna_copy_code">Kopiuj kod</string>
+    <string name="taste_dna_share_card">Udostępnij kartę</string>
+    <string name="taste_dna_copied_toast">Skopiowano kod DNA muzycznego</string>
+    <string name="taste_dna_match_prompt">Porównaj ze znajomym offline</string>
+    <string name="taste_dna_scan_qr">Skanuj kod QR znajomego</string>
+    <string name="taste_dna_paste_label">Lub wklej kod DSTDNA1</string>
+    <string name="taste_dna_compare_button">Oblicz dopasowanie</string>
+    <string name="taste_dna_invalid_code">To nie wygląda na prawidłowy kod Distortion Taste DNA.</string>
+    <string name="taste_dna_scanner_unavailable">Skaner QR jest niedostępny na tym urządzeniu — wklej kod DSTDNA1.</string>
+    <string name="taste_dna_match_with">DOPASOWANIE MUZYCZNE Z %1$s</string>
+    <string name="taste_dna_match_breakdown">%1$d%% wspólnych artystów · %2$d%% zbieżny rytm dnia</string>
+    <string name="taste_dna_shared_artists">Wspólni artyści</string>
+    <string name="taste_dna_discoveries">Nowości do odkrycia od %1$s</string>
+    <string name="taste_dna_share_match">Udostępnij plakat dopasowania</string>
+    <string name="taste_dna_headline_soulmates">Muzyczne bratnie dusze</string>
+    <string name="taste_dna_headline_high">Wysoka zgodność</string>
+    <string name="taste_dna_headline_groove">Wspólny rytm</string>
+    <string name="taste_dna_headline_discovery">Duet pełen odkryć</string>
+</resources>

@@ -103,21 +103,31 @@ private fun FloatArray.meanOr(fallback: Float): Float {
  */
 object LocalAudioFeatureIndex {
     private const val MAX_CACHE = 512
-    private val cache = object : LinkedHashMap<String, AudioProfile?>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AudioProfile?>?) = size > MAX_CACHE
+    private val cache = object : LinkedHashMap<String, AudioProfile>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AudioProfile>?) = size > MAX_CACHE
     }
 
     /**
      * Looks up a cached [AudioProfile] by Spotify track id or local [LocalTrack] URI.
+     * Only non-null hits are cached so tracks analyzed or downloaded later are picked up immediately.
      * Safe to call from background threads (`Dispatchers.Default` / `Dispatchers.IO`).
      */
     fun lookup(
         trackKey: String,
         spotifyTrackId: String = "",
         localTrack: LocalTrack? = null,
+    ): AudioProfile? = lookup(trackKey, spotifyTrackId, localTrack) { uri ->
+        runCatching { AutoMix.cachedFileAnalysis(uri) }.getOrNull()
+    }
+
+    internal fun lookup(
+        trackKey: String,
+        spotifyTrackId: String = "",
+        localTrack: LocalTrack? = null,
+        analysisLookup: (Uri) -> TrackAnalysis?,
     ): AudioProfile? {
         synchronized(cache) {
-            if (cache.containsKey(trackKey)) return cache[trackKey]
+            cache[trackKey]?.let { return it }
         }
         val uris = buildList<Uri> {
             if (localTrack != null) add(localTrack.uri)
@@ -131,13 +141,15 @@ object LocalAudioFeatureIndex {
         }
         var found: AudioProfile? = null
         for (uri in uris) {
-            val analysis = runCatching { AutoMix.cachedFileAnalysis(uri) }.getOrNull()
+            val analysis = runCatching { analysisLookup(uri) }.getOrNull()
             if (analysis != null) {
                 found = AudioProfile.fromAnalysis(analysis)
                 break
             }
         }
-        synchronized(cache) { cache[trackKey] = found }
+        if (found != null) {
+            synchronized(cache) { cache[trackKey] = found }
+        }
         return found
     }
 

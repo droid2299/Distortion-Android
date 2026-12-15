@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="taste_dna_title">Музыкальная ДНК</string>
+    <string name="taste_dna_tab_my_dna">Моя ДНК</string>
+    <string name="taste_dna_tab_match">Совместимость</string>
+    <string name="taste_dna_eyebrow">ОФЛАЙН-ПРОФИЛЬ ВКУСА</string>
+    <string name="taste_dna_metrics_line">%1$d%% Исследователь · %2$d BPM · %3$d прослушиваний</string>
+    <string name="taste_dna_metrics_line_no_bpm">%1$d%% Исследователь · %2$d прослушиваний</string>
+    <string name="taste_dna_nickname_label">Имя на карточке</string>
+    <string name="taste_dna_qr_cd">Офлайн QR-код Музыкальной ДНК</string>
+    <string name="taste_dna_qr_hint">100% офлайн-код — без аккаунтов и серверов. Покажите этот QR другу или отправьте код.</string>
+    <string name="taste_dna_copy_code">Копировать код</string>
+    <string name="taste_dna_share_card">Поделиться карточкой</string>
+    <string name="taste_dna_copied_toast">Код Музыкальной ДНК скопирован</string>
+    <string name="taste_dna_match_prompt">Сравнить вкусы с другом офлайн</string>
+    <string name="taste_dna_scan_qr">Сканировать QR-код друга</string>
+    <string name="taste_dna_paste_label">Или вставьте код DSTDNA1</string>
+    <string name="taste_dna_compare_button">Вычислить совпадение</string>
+    <string name="taste_dna_invalid_code">Это не похоже на действительный код Distortion Taste DNA.</string>
+    <string name="taste_dna_scanner_unavailable">Сканер QR недоступен на этом устройстве — вставьте код DSTDNA1 вручную.</string>
+    <string name="taste_dna_match_with">СОВПАДЕНИЕ ВКУСОВ С %1$s</string>
+    <string name="taste_dna_match_breakdown">%1$d%% общих артистов · %2$d%% совпадение ритма дня</string>
+    <string name="taste_dna_shared_artists">Общие артисты</string>
+    <string name="taste_dna_discoveries">Новое для вас от %1$s</string>
+    <string name="taste_dna_share_match">Поделиться карточкой совпадения</string>
+    <string name="taste_dna_headline_soulmates">Музыкальные родственные души</string>
+    <string name="taste_dna_headline_high">Высокая синхронизация</string>
+    <string name="taste_dna_headline_groove">На одной волне</string>
+    <string name="taste_dna_headline_discovery">Свежие открытия</string>
+</resources>

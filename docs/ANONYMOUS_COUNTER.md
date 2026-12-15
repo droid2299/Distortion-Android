@@ -1,6 +1,6 @@
 # Zero-ID Anonymous Active-User Counter
 
-Distortion includes an **opt-out, zero-ID anonymous counter** so maintainers can see how many unique people actively use the app each day and month—**without tracking anyone, storing IPs, generating user IDs, or shipping third-party analytics SDKs**.
+Distortion includes an **opt-out, zero-ID anonymous counter** that estimates daily and monthly app activity without storing user identifiers in the counter. It cannot verify unique people: reinstallations, multiple devices, retries and deliberately repeated public requests can inflate the totals.
 
 ## How It Works
 
@@ -19,9 +19,9 @@ Distortion includes an **opt-out, zero-ID anonymous counter** so maintainers can
 
 Cloudflare Workers' free tier handles up to **100,000 requests/day** for free:
 
-1. Create a free Cloudflare account → **Workers & Pages** → **KV** → create a namespace named `COUNTER_KV`.
-2. Create a new Worker and paste [docs/anon_counter_worker.js](anon_counter_worker.js).
-3. Under Worker **Settings → Bindings**, bind your KV namespace as `COUNTER_KV`, and add a secret `STATS_TOKEN` (any random secret string).
+1. Create a Worker from [docs/anon_counter_worker.js](anon_counter_worker.js) and configure a SQLite Durable Object binding named `ACTIVE_COUNTER` for the exported `ActiveCounter` class. Add a Durable Object class migration in the Worker configuration; see [Cloudflare's migration guide](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/).
+2. If upgrading an existing installation, retain its `COUNTER_KV` binding as read-only: historical counts are added to new Durable Object counts. Back up the namespace before deployment and keep it bound for as long as the old history is needed.
+3. Add a secret `STATS_TOKEN` (any random secret string). Deploy and test in a separate staging Worker before replacing a live endpoint. Public counts are estimates: unauthenticated clients can submit repeated pings.
 4. Deploy the Worker (e.g., `https://distortion-count.<your-subdomain>.workers.dev`).
 5. In your GitHub repository **Settings → Secrets and variables → Actions → Variables**, add:
    - Name: `DISTORTION_ANON_COUNTER_URL`

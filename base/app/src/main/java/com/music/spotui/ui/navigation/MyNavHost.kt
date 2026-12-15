@@ -132,6 +132,9 @@ fun MyNavHost(
         page(Routes.Wrapped.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveWrappedScreen(navHostController, isGuest = false)
         }
+        page(Routes.TasteDna.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveTasteDnaScreen(navHostController, isGuest = false)
+        }
         page(Routes.Recap.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveRecapScreen(navHostController)
         }
@@ -160,6 +163,9 @@ fun MyNavHost(
         }
         page(Routes.ListeningBackup.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveBackupScreen(navHostController, isGuest = false)
+        }
+        page(Routes.LibraryHygiene.route) {
+            com.music.spotui.ui.immersive.pages.ImmersiveHygieneScreen(navHostController, isGuest = false)
         }
         page(Routes.AnonymousCounter.route) {
             com.music.spotui.ui.immersive.pages.ImmersiveAnonymousCounterScreen(navHostController)
