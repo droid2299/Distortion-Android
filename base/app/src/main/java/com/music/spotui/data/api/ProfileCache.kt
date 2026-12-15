@@ -20,6 +20,24 @@ object ProfileCache {
     @Volatile var id: String? = null
         private set
 
+    /** Opaque owner key derived from the current verified Spotify user id, or null while uninitialized. */
+    internal fun verifiedAccountKey(): String? =
+        id?.takeIf { it.isNotBlank() }?.let { com.music.spotui.data.offline.OfflineAccounts.keyOf(it) }
+
+    /** True when the signed-in session is not signed out or switching, the profile id is loaded, and it matches a verified [ListenHistory] owner claim. */
+    internal fun isAccountReady(): Boolean {
+        if (com.music.spotui.di.SessionActions.signedOut.value || com.music.spotui.di.SessionActions.switching.value) {
+            return false
+        }
+        val key = verifiedAccountKey() ?: return false
+        return com.music.spotui.data.local.ListenHistory.isOwnerVerified() &&
+            com.music.spotui.data.local.ListenHistory.verifiedOwnerKey() == key
+    }
+
+    internal fun setIdForTest(value: String?) {
+        id = value
+    }
+
     private val fetching = AtomicBoolean(false)
     private val generation = java.util.concurrent.atomic.AtomicLong()
 

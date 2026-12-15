@@ -63,6 +63,9 @@ class ListeningBackupTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ListenHistory.init(context)
         ListenHistory.clear()
+        val ownerKey = com.music.spotui.data.offline.OfflineAccounts.keyOf("acct-mood")
+        com.music.spotui.data.api.ProfileCache.setIdForTest("acct-mood")
+        ListenHistory.claim(ownerKey)
         val restoredListen = ListenHistory.Listen(789, "restored", "Restored Song", "Artist", "", "", 60_000, ListenHistory.Source.SPOTIFY)
         ListenHistory.record(restoredListen)
         try {
@@ -70,6 +73,7 @@ class ListeningBackupTest {
             MoodTagStore.pinMood(context, "restored", TrackMood.DARK)
             val payload = BackupPayload(
                 isGuestScope = false,
+                accountOwnerHash = ListeningBackup.hashAccountOwner(ownerKey),
                 accountListens = listOf(ListenHistory.serialize(restoredListen)),
                 moodTagsJson = """{"restored":["CHILL"]}""",
             )
@@ -84,6 +88,7 @@ class ListeningBackupTest {
             assertEquals("HAPPY", saved.getJSONArray("after-restore").getString(0))
             assertTrue(!saved.has("before-restore"))
         } finally {
+            com.music.spotui.data.api.ProfileCache.setIdForTest(null)
             ListenHistory.clear()
         }
     }

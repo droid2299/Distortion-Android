@@ -108,6 +108,18 @@ data class BackupRestoreResult(
     val exportedAtMs: Long,
 )
 
+data class BackupPreview(
+    val isGuestScope: Boolean,
+    val isLegacyOwnerless: Boolean,
+    val accountOwnerHash: String,
+    val exportedAtMs: Long,
+    val listenCount: Int,
+    val hasLocalPlaylists: Boolean,
+    val hasMoodTags: Boolean,
+    val guestSearchCount: Int,
+    val hasGuestSaved: Boolean,
+)
+
 /**
  * Zero-cloud passphrase-encrypted local backup & restore for Distortion listening data.
  *
@@ -137,6 +149,61 @@ object ListeningBackup {
     private const val MOOD_TAGS_FILE = "mood_tags.json"
 
     private val secureRandom = SecureRandom()
+
+    /** Test hooks for deterministic account-switch fault injection between decrypt/snapshot and commit. */
+    internal var onAfterDecryptForTest: (() -> Unit)? = null
+    internal var onBeforeCommitForTest: (() -> Unit)? = null
+    internal var onBeforeSnapshotReturnForTest: (() -> Unit)? = null
+
+    fun inspectPayload(payload: BackupPayload): BackupPreview = BackupPreview(
+        isGuestScope = payload.isGuestScope,
+        isLegacyOwnerless = !payload.isGuestScope && payload.accountOwnerHash.isBlank(),
+        accountOwnerHash = payload.accountOwnerHash,
+        exportedAtMs = payload.exportedAtMs,
+        listenCount = if (payload.isGuestScope) payload.guestListens.size else payload.accountListens.size,
+        hasLocalPlaylists = payload.localPlaylistsJson.isNotBlank(),
+        hasMoodTags = payload.moodTagsJson.isNotBlank(),
+        guestSearchCount = payload.guestSearches.size,
+        hasGuestSaved = payload.guestSavedJson.isNotBlank(),
+    )
+
+    /**
+     * Resolves the immutable verified account owner key required for signed-in backup export/restore.
+     * Requires a ready signed-in session ([ProfileCache.isAccountReady]): rejects signed-out or
+     * switching sessions, uninitialized [ProfileCache], blank/unclaimed stamps, failed claims/parks,
+     * session-loss unverified state, or any conflict between [ProfileCache] and [ListenHistory].
+     */
+    internal fun requireVerifiedAccountOwner(): String {
+        if (com.music.spotui.di.SessionActions.signedOut.value || com.music.spotui.di.SessionActions.switching.value) {
+            throw BackupException(
+                BackupErrorCode.ACCOUNT_MISMATCH,
+                "Account transition in progress; wait for sign-in to complete and retry",
+            )
+        }
+        val profileOwner = com.music.spotui.data.api.ProfileCache.verifiedAccountKey()
+            ?: throw BackupException(
+                BackupErrorCode.ACCOUNT_MISMATCH,
+                "Signed-in profile is not initialized yet; wait for profile sync and retry",
+            )
+        if (!com.music.spotui.data.api.ProfileCache.isAccountReady()) {
+            throw BackupException(
+                BackupErrorCode.ACCOUNT_MISMATCH,
+                "Signed-in account ownership is not verified yet; wait for profile sync and retry",
+            )
+        }
+        val historyOwner = ListenHistory.verifiedOwnerKey()?.trim()?.ifBlank { null }
+            ?: throw BackupException(
+                BackupErrorCode.ACCOUNT_MISMATCH,
+                "Signed-in account owner is not verified yet",
+            )
+        if (profileOwner != historyOwner) {
+            throw BackupException(
+                BackupErrorCode.ACCOUNT_MISMATCH,
+                "Signed-in profile does not match active listening history owner",
+            )
+        }
+        return historyOwner
+    }
 
     fun encrypt(
         payload: BackupPayload,
@@ -309,6 +376,13 @@ object ListeningBackup {
     suspend fun createSnapshot(context: Context, isGuest: Boolean): BackupPayload {
         val app = context.applicationContext
         ListenHistory.init(app)
+        val startGen = com.music.spotui.di.SessionActions.generation
+        val verifiedOwner = if (!isGuest) requireVerifiedAccountOwner() else null
+        val ownerHash = if (verifiedOwner != null) hashAccountOwner(verifiedOwner) else ""
+        if (!isGuest && ownerHash.isBlank()) {
+            throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Cannot export signed-in backup without a verified account owner")
+        }
+
         LocalPlaylists.init(app)
         LocalPlaylists.awaitLoaded()
 
@@ -327,7 +401,13 @@ object ListeningBackup {
 
         val moodFile = File(app.filesDir, MOOD_TAGS_FILE)
         val moodJson = if (moodFile.isFile) runCatching { moodFile.readText() }.getOrDefault("") else ""
-        val ownerHash = if (!isGuest) hashAccountOwner(ListenHistory.currentOwnerKey()) else ""
+
+        onBeforeSnapshotReturnForTest?.invoke()
+        if (!isGuest) {
+            if (com.music.spotui.di.SessionActions.generation != startGen || requireVerifiedAccountOwner() != verifiedOwner) {
+                throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Account changed while creating backup snapshot")
+            }
+        }
 
         return BackupPayload(
             exportedAtMs = System.currentTimeMillis(),
@@ -347,6 +427,9 @@ object ListeningBackup {
         payload: BackupPayload,
         isGuest: Boolean,
         mode: BackupRestoreMode,
+        allowLegacyOwnerlessMerge: Boolean = false,
+        expectedSessionGeneration: Long? = null,
+        expectedOwnerKey: String? = null,
     ): BackupRestoreResult {
         if (payload.isGuestScope != isGuest) {
             throw BackupException(BackupErrorCode.SCOPE_MISMATCH, "Backup belongs to a different listening mode")
@@ -354,12 +437,33 @@ object ListeningBackup {
         val app = context.applicationContext
         val replace = mode == BackupRestoreMode.REPLACE
         ListenHistory.init(app)
-        if (!isGuest && payload.accountOwnerHash.isNotBlank()) {
-            val currentHash = hashAccountOwner(ListenHistory.currentOwnerKey())
-            if (currentHash.isNotBlank() && currentHash != payload.accountOwnerHash) {
+
+        val startGen = expectedSessionGeneration ?: com.music.spotui.di.SessionActions.generation
+        val verifiedOwner: String? = if (!isGuest) {
+            if (com.music.spotui.di.SessionActions.generation != startGen) {
+                throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Account session changed before backup restore")
+            }
+            val currentOwner = requireVerifiedAccountOwner()
+            if (expectedOwnerKey != null && currentOwner != expectedOwnerKey) {
+                throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Active account changed before backup commit")
+            }
+            val currentHash = hashAccountOwner(currentOwner)
+            val payloadHash = payload.accountOwnerHash.trim()
+            if (payloadHash.isBlank()) {
+                if (!allowLegacyOwnerlessMerge || mode != BackupRestoreMode.MERGE) {
+                    throw BackupException(
+                        BackupErrorCode.ACCOUNT_MISMATCH,
+                        "Backup has no verified account owner; preview and explicit merge approval required",
+                    )
+                }
+            } else if (payloadHash != currentHash) {
                 throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Backup belongs to a different Spotify account")
             }
+            currentOwner
+        } else {
+            null
         }
+
         LocalPlaylists.init(app)
         LocalPlaylists.awaitLoaded()
         if (isGuest) {
@@ -375,16 +479,37 @@ object ListeningBackup {
         val moodFile = File(app.filesDir, MOOD_TAGS_FILE)
         val prevMoodJson = if (moodFile.isFile) runCatching { moodFile.readText() }.getOrNull() else null
 
+        // Re-verify immutable account owner & generation right before the first store mutation.
+        onBeforeCommitForTest?.invoke()
+        if (!isGuest) {
+            if (com.music.spotui.di.SessionActions.generation != startGen || requireVerifiedAccountOwner() != verifiedOwner) {
+                throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Active account changed before backup commit")
+            }
+        }
+
         var wroteListens = false
         var wrotePlaylists = false
         var wroteSaved = false
         var wroteSearches = false
+        var wroteMoods = false
 
         try {
             // Strictly isolate account history vs. guest history.
             val scopedLines = if (isGuest) payload.guestListens else payload.accountListens
             val parsedListens = scopedLines.mapNotNull(ListenHistory::parseLine)
-            val listensCount = ListenHistory.importListens(parsedListens, guest = isGuest, replace = replace)
+            val listensCount = try {
+                ListenHistory.importListens(
+                    incoming = parsedListens,
+                    guest = isGuest,
+                    replace = replace,
+                    expectedOwnerKey = verifiedOwner,
+                )
+            } catch (io: java.io.IOException) {
+                if (!isGuest && (io.message?.contains("owner", ignoreCase = true) == true)) {
+                    throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, io.message ?: "Active account changed before backup commit", io)
+                }
+                throw io
+            }
             wroteListens = true
 
             val playlistsCount = if (payload.localPlaylistsJson.isNotBlank()) {
@@ -414,6 +539,7 @@ object ListeningBackup {
             }
 
             val moodRestored = if (payload.moodTagsJson.isNotBlank()) {
+                wroteMoods = true
                 val ok = com.music.spotui.data.ai.MoodTagStore.importJson(app, payload.moodTagsJson, replace)
                 if (!ok) throw java.io.IOException("Failed to import mood tags from backup")
                 true
@@ -442,9 +568,9 @@ object ListeningBackup {
                 LocalPlaylists.importJson(prevPlaylistsJson, replace = true)
             }
             if (wroteListens) runCatching {
-                ListenHistory.importListens(prevListens, guest = isGuest, replace = true)
+                ListenHistory.importListens(prevListens, guest = isGuest, replace = true, expectedOwnerKey = verifiedOwner)
             }
-            if (prevMoodJson != null) runCatching {
+            if (wroteMoods && prevMoodJson != null) runCatching {
                 com.music.spotui.data.ai.MoodTagStore.importJson(app, prevMoodJson, replace = true)
             }
             if (err is BackupException) throw err
@@ -453,8 +579,21 @@ object ListeningBackup {
     }
 
     suspend fun exportToUri(context: Context, uri: Uri, passphrase: String, isGuest: Boolean): LocalBackupSummary {
+        val app = context.applicationContext
+        val startGen = com.music.spotui.di.SessionActions.generation
+        val startOwner = if (!isGuest) {
+            ListenHistory.init(app)
+            requireVerifiedAccountOwner()
+        } else {
+            null
+        }
         val snapshot = createSnapshot(context, isGuest)
         val encrypted = encrypt(snapshot, passphrase)
+        if (!isGuest) {
+            if (com.music.spotui.di.SessionActions.generation != startGen || requireVerifiedAccountOwner() != startOwner) {
+                throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Account changed before writing backup file")
+            }
+        }
         runCatching {
             val out = context.contentResolver.openOutputStream(uri)
                 ?: throw BackupException(BackupErrorCode.IO_ERROR, "Could not open destination file")
@@ -463,7 +602,22 @@ object ListeningBackup {
             if (err is BackupException) throw err
             throw BackupException(BackupErrorCode.IO_ERROR, "Failed writing encrypted backup", err)
         }
-        return inspectLocalCounts(context, isGuest)
+        val exportedPlaylists = runCatching {
+            if (snapshot.localPlaylistsJson.isBlank()) 0
+            else JSONObject(snapshot.localPlaylistsJson).optJSONArray("playlists")?.length() ?: 0
+        }.getOrDefault(0)
+        val exportedSaved = runCatching {
+            if (!isGuest || snapshot.guestSavedJson.isBlank()) 0
+            else GuestSavedLibraryStore.decode(snapshot.guestSavedJson).size
+        }.getOrDefault(0)
+        return LocalBackupSummary(
+            listenCount = if (isGuest) snapshot.guestListens.size else snapshot.accountListens.size,
+            localPlaylistCount = exportedPlaylists,
+            savedBookmarkCount = exportedSaved,
+            searchHistoryCount = if (isGuest) snapshot.guestSearches.size else 0,
+            hasMoodTags = snapshot.moodTagsJson.isNotBlank(),
+            isGuest = isGuest,
+        )
     }
 
     suspend fun restoreFromUri(
@@ -472,7 +626,16 @@ object ListeningBackup {
         passphrase: String,
         isGuest: Boolean,
         mode: BackupRestoreMode,
+        allowLegacyOwnerlessMerge: Boolean = false,
     ): BackupRestoreResult {
+        val app = context.applicationContext
+        val startGen = com.music.spotui.di.SessionActions.generation
+        val startOwner = if (!isGuest) {
+            ListenHistory.init(app)
+            requireVerifiedAccountOwner()
+        } else {
+            null
+        }
         val bytes = runCatching {
             val input = context.contentResolver.openInputStream(uri)
                 ?: throw BackupException(BackupErrorCode.IO_ERROR, "Could not read selected backup file")
@@ -496,6 +659,15 @@ object ListeningBackup {
             throw BackupException(BackupErrorCode.IO_ERROR, "Failed reading backup file", err)
         }
         val payload = decrypt(bytes, passphrase)
-        return restoreSnapshot(context, payload, isGuest, mode)
+        onAfterDecryptForTest?.invoke()
+        return restoreSnapshot(
+            context = context,
+            payload = payload,
+            isGuest = isGuest,
+            mode = mode,
+            allowLegacyOwnerlessMerge = allowLegacyOwnerlessMerge,
+            expectedSessionGeneration = startGen,
+            expectedOwnerKey = startOwner,
+        )
     }
 }

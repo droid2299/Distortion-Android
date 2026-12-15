@@ -225,12 +225,15 @@ class DataSafetyHardeningTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         ListenHistory.init(ctx)
         ListenHistory.clear()
-        ListenHistory.claim("acct-owner-one")
+        val ownerOneKey = com.music.spotui.data.offline.OfflineAccounts.keyOf("acct-owner-one")
+        val ownerTwoKey = com.music.spotui.data.offline.OfflineAccounts.keyOf("acct-owner-two")
+        com.music.spotui.data.api.ProfileCache.setIdForTest("acct-owner-one")
+        ListenHistory.claim(ownerOneKey)
         ListenHistory.record(sampleListen("Owner One Track"))
         try {
             val foreignPayload = BackupPayload(
                 isGuestScope = false,
-                accountOwnerHash = ListeningBackup.hashAccountOwner("acct-owner-two"),
+                accountOwnerHash = ListeningBackup.hashAccountOwner(ownerTwoKey),
                 accountListens = listOf(ListenHistory.serialize(sampleListen("Owner Two Track"))),
             )
             try {
@@ -241,6 +244,7 @@ class DataSafetyHardeningTest {
             }
             assertEquals(listOf("Owner One Track"), ListenHistory.all().map { it.title })
         } finally {
+            com.music.spotui.data.api.ProfileCache.setIdForTest(null)
             ListenHistory.clear()
         }
     }
@@ -250,7 +254,9 @@ class DataSafetyHardeningTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         ListenHistory.init(ctx)
         ListenHistory.clear()
-        ListenHistory.claim("acct-rollback")
+        val rollbackOwnerKey = com.music.spotui.data.offline.OfflineAccounts.keyOf("acct-rollback")
+        com.music.spotui.data.api.ProfileCache.setIdForTest("acct-rollback")
+        ListenHistory.claim(rollbackOwnerKey)
         ListenHistory.record(sampleListen("Original Track"))
         val dir = File(ctx.cacheDir, "rb_${System.nanoTime()}").apply { mkdirs() }
         val plFile = File(dir, "local_playlists.json")
@@ -261,7 +267,7 @@ class DataSafetyHardeningTest {
         try {
             val failingPayload = BackupPayload(
                 isGuestScope = false,
-                accountOwnerHash = ListeningBackup.hashAccountOwner("acct-rollback"),
+                accountOwnerHash = ListeningBackup.hashAccountOwner(rollbackOwnerKey),
                 accountListens = listOf(ListenHistory.serialize(sampleListen("New Track"))),
                 localPlaylistsJson = """{"version":1,"playlists":[{"id":"new","name":"New Playlist","created":1,"items":[]}],"additions":{}}""",
                 moodTagsJson = "{malformed mood json",
@@ -276,6 +282,7 @@ class DataSafetyHardeningTest {
             assertEquals(listOf("Original Track"), ListenHistory.all().map { it.title })
             assertEquals(listOf("Original Playlist"), LocalPlaylists.list().map { it.name })
         } finally {
+            com.music.spotui.data.api.ProfileCache.setIdForTest(null)
             dir.deleteRecursively()
             ListenHistory.clear()
         }
@@ -672,6 +679,342 @@ class DataSafetyHardeningTest {
             assertEquals(listOf("A Protected"), ListenHistory.all().map { it.title })
         } finally {
             blocker.deleteRecursively()
+            File(filesDir, "listen-history").deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
+
+    @Test
+    fun bug002A_unverifiedOrOwnerlessSignedInBackupMakesZeroMutationsAndBlocksOwnerlessExport() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir.apply { mkdirs() }
+        ListenHistory.init(ctx)
+        ListenHistory.clear()
+        File(filesDir, "listen-history").deleteRecursively()
+        com.music.spotui.data.api.ProfileCache.setIdForTest(null)
+
+        val dir = File(ctx.cacheDir, "bug002a_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.create("Existing Playlist")
+            LocalPlaylists.flushPendingWrites()
+        }
+        val moodFile = File(filesDir, "mood_tags.json").apply { writeText("""{"existing-mood":["CHILL"]}""") }
+        val initialMoodBytes = moodFile.readBytes()
+        val initialPlaylistBytes = plFile.readBytes()
+
+        try {
+            // 1. Account A creates a verified backup archive.
+            val keyA = com.music.spotui.data.offline.OfflineAccounts.keyOf("user-a")
+            com.music.spotui.data.api.ProfileCache.setIdForTest("user-a")
+            assertTrue(ListenHistory.claim(keyA))
+            ListenHistory.record(sampleListen("Account A Track", at = 1_700_008_000_000L))
+            val archiveA = ListeningBackup.createSnapshot(ctx, isGuest = false)
+            assertEquals(ListeningBackup.hashAccountOwner(keyA), archiveA.accountOwnerHash)
+
+            // 1b. Cold-start / uninitialized ProfileCache (id == null) WITH stale on-disk owner stamp
+            // MUST still be rejected as unready (zero mutations and blocked export).
+            val historyBytesWithA = File(filesDir, "listen_history.jsonl").readBytes()
+            com.music.spotui.data.api.ProfileCache.setIdForTest(null)
+            assertFalse(com.music.spotui.data.api.ProfileCache.isAccountReady())
+            try {
+                ListeningBackup.createSnapshot(ctx, isGuest = false)
+                fail("Expected ACCOUNT_MISMATCH when ProfileCache.id is null with stale disk stamp")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.ACCOUNT_MISMATCH, e.code)
+            }
+            for (mode in listOf(BackupRestoreMode.REPLACE, BackupRestoreMode.MERGE)) {
+                try {
+                    ListeningBackup.restoreSnapshot(ctx, archiveA, isGuest = false, mode = mode)
+                    fail("Expected ACCOUNT_MISMATCH when ProfileCache.id is null with stale disk stamp (mode=$mode)")
+                } catch (e: BackupException) {
+                    assertEquals(BackupErrorCode.ACCOUNT_MISMATCH, e.code)
+                }
+            }
+            assertTrue(historyBytesWithA.contentEquals(File(filesDir, "listen_history.jsonl").readBytes()))
+            assertTrue(initialPlaylistBytes.contentEquals(plFile.readBytes()))
+            assertTrue(initialMoodBytes.contentEquals(File(filesDir, "mood_tags.json").readBytes()))
+
+            // 2. Park A -> active stamp is now empty while Account B profile is initializing.
+            ListenHistory.park(keyA)
+            com.music.spotui.data.api.ProfileCache.setIdForTest(null)
+            assertEquals(null, ListenHistory.currentOwnerKey())
+
+            // Direct signed-in importListens without an on-disk owner stamp must fail with IOException.
+            try {
+                ListenHistory.importListens(listOf(sampleListen("Unstamped Import")), guest = false, replace = true)
+                fail("Expected IOException when importing signed-in listens without owner stamp")
+            } catch (_: java.io.IOException) {
+                // expected
+            }
+            assertFalse(File(filesDir, "listen_history.jsonl").exists())
+
+            // Restoring A's archive with empty active stamp (both before and during B ProfileCache init)
+            // MUST throw ACCOUNT_MISMATCH and make ZERO mutations to any store.
+            for (profileId in listOf(null, "user-b")) {
+                com.music.spotui.data.api.ProfileCache.setIdForTest(profileId)
+                for (mode in listOf(BackupRestoreMode.REPLACE, BackupRestoreMode.MERGE)) {
+                    try {
+                        ListeningBackup.restoreSnapshot(ctx, archiveA, isGuest = false, mode = mode)
+                        fail("Expected ACCOUNT_MISMATCH during B init (profile=$profileId, mode=$mode)")
+                    } catch (e: BackupException) {
+                        assertEquals(BackupErrorCode.ACCOUNT_MISMATCH, e.code)
+                    }
+                }
+                // Ownerless signed-in export MUST also be blocked while unverified.
+                try {
+                    ListeningBackup.createSnapshot(ctx, isGuest = false)
+                    fail("Expected ACCOUNT_MISMATCH blocking ownerless export (profile=$profileId)")
+                } catch (e: BackupException) {
+                    assertEquals(BackupErrorCode.ACCOUNT_MISMATCH, e.code)
+                }
+            }
+            assertFalse(File(filesDir, "listen_history.jsonl").exists())
+            assertTrue(initialPlaylistBytes.contentEquals(plFile.readBytes()))
+            assertTrue(initialMoodBytes.contentEquals(File(filesDir, "mood_tags.json").readBytes()))
+
+            // 3. Ready Account B claims cleanly; ownerless legacy archive requires explicit preview & MERGE approval.
+            val keyB = com.music.spotui.data.offline.OfflineAccounts.keyOf("user-b")
+            com.music.spotui.data.api.ProfileCache.setIdForTest("user-b")
+            assertTrue(ListenHistory.claim(keyB))
+            assertTrue(com.music.spotui.data.api.ProfileCache.isAccountReady())
+            ListenHistory.record(sampleListen("Account B Existing", at = 1_700_008_060_000L))
+
+            val legacyOwnerless = BackupPayload(
+                isGuestScope = false,
+                accountOwnerHash = "",
+                accountListens = listOf(ListenHistory.serialize(sampleListen("Legacy Track", at = 1_700_008_120_000L))),
+                localPlaylistsJson = """{"version":1,"playlists":[{"id":"legacy","name":"Legacy Playlist","created":1,"items":[]}],"additions":{}}""",
+            )
+            val preview = ListeningBackup.inspectPayload(legacyOwnerless)
+            assertTrue(preview.isLegacyOwnerless)
+            assertEquals(1, preview.listenCount)
+
+            // Default restore rejects ownerless signed-in archive for both MERGE and REPLACE.
+            for (mode in listOf(BackupRestoreMode.REPLACE, BackupRestoreMode.MERGE)) {
+                try {
+                    ListeningBackup.restoreSnapshot(ctx, legacyOwnerless, isGuest = false, mode = mode)
+                    fail("Expected ACCOUNT_MISMATCH for default ownerless restore mode=$mode")
+                } catch (e: BackupException) {
+                    assertEquals(BackupErrorCode.ACCOUNT_MISMATCH, e.code)
+                }
+            }
+            // Even with allowLegacyOwnerlessMerge = true, REPLACE is still rejected.
+            try {
+                ListeningBackup.restoreSnapshot(
+                    ctx,
+                    legacyOwnerless,
+                    isGuest = false,
+                    mode = BackupRestoreMode.REPLACE,
+                    allowLegacyOwnerlessMerge = true,
+                )
+                fail("Expected ACCOUNT_MISMATCH for ownerless REPLACE")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.ACCOUNT_MISMATCH, e.code)
+            }
+            assertEquals(listOf("Account B Existing"), ListenHistory.all().map { it.title })
+            assertTrue(initialPlaylistBytes.contentEquals(plFile.readBytes()))
+            assertTrue(initialMoodBytes.contentEquals(File(filesDir, "mood_tags.json").readBytes()))
+
+            // Explicit verified MERGE succeeds without deleting B's existing listen.
+            val merged = ListeningBackup.restoreSnapshot(
+                ctx,
+                legacyOwnerless,
+                isGuest = false,
+                mode = BackupRestoreMode.MERGE,
+                allowLegacyOwnerlessMerge = true,
+            )
+            assertEquals(2, merged.listensInStore)
+            assertEquals(listOf("Account B Existing", "Legacy Track"), ListenHistory.all().map { it.title })
+        } finally {
+            com.music.spotui.data.api.ProfileCache.setIdForTest(null)
+            ListeningBackup.onAfterDecryptForTest = null
+            ListeningBackup.onBeforeCommitForTest = null
+            ListeningBackup.onBeforeSnapshotReturnForTest = null
+            dir.deleteRecursively()
+            File(filesDir, "listen-history").deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
+
+    @Test
+    fun bug002B_accountSwitchAfterDecryptAndBeforeCommitAbortsWithZeroStoreMutations() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir.apply { mkdirs() }
+        ListenHistory.init(ctx)
+        ListenHistory.clear()
+        File(filesDir, "listen-history").deleteRecursively()
+
+        val dir = File(ctx.cacheDir, "bug002b_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.create("B Original Playlist")
+            LocalPlaylists.flushPendingWrites()
+        }
+        File(filesDir, "mood_tags.json").writeText("""{"b-mood":["DARK"]}""")
+
+        val keyA = com.music.spotui.data.offline.OfflineAccounts.keyOf("switch-user-a")
+        val keyB = com.music.spotui.data.offline.OfflineAccounts.keyOf("switch-user-b")
+
+        try {
+            // Seed B's parked history so switching A -> B exposes B's real history.
+            com.music.spotui.data.api.ProfileCache.setIdForTest("switch-user-b")
+            assertTrue(ListenHistory.claim(keyB))
+            ListenHistory.record(sampleListen("B Protected Listen", at = 1_700_009_000_000L))
+            ListenHistory.park(keyB)
+
+            // Sign in as A and create A's encrypted archive file.
+            com.music.spotui.data.api.ProfileCache.setIdForTest("switch-user-a")
+            assertTrue(ListenHistory.claim(keyA))
+            ListenHistory.record(sampleListen("A Original Listen", at = 1_700_009_060_000L))
+            val payloadA = BackupPayload(
+                isGuestScope = false,
+                accountOwnerHash = ListeningBackup.hashAccountOwner(keyA),
+                accountListens = listOf(ListenHistory.serialize(sampleListen("A Restored Listen", at = 1_700_009_120_000L))),
+                localPlaylistsJson = """{"version":1,"playlists":[{"id":"overwrite","name":"Overwrite Playlist","created":1,"items":[]}],"additions":{}}""",
+                moodTagsJson = """{"b-mood":["HAPPY"]}""",
+            )
+            val encrypted = ListeningBackup.encrypt(payloadA, "switch-passphrase", iterations = 10_000)
+            val archiveFile = File(dir, "acctA.distortion-backup").apply { writeBytes(encrypted) }
+            val playlistBytesBefore = plFile.readBytes()
+            val moodBytesBefore = File(filesDir, "mood_tags.json").readBytes()
+
+            // Case 1: Switch A -> B AFTER decrypt and BEFORE restoreSnapshot commit in restoreFromUri.
+            ListeningBackup.onAfterDecryptForTest = {
+                ListenHistory.park(keyA)
+                com.music.spotui.data.api.ProfileCache.setIdForTest("switch-user-b")
+                assertTrue(ListenHistory.claim(keyB))
+            }
+            try {
+                ListeningBackup.restoreFromUri(
+                    ctx,
+                    android.net.Uri.fromFile(archiveFile),
+                    "switch-passphrase",
+                    isGuest = false,
+                    mode = BackupRestoreMode.REPLACE,
+                )
+                fail("Expected ACCOUNT_MISMATCH when account switches after decrypt")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.ACCOUNT_MISMATCH, e.code)
+            } finally {
+                ListeningBackup.onAfterDecryptForTest = null
+            }
+
+            // B's history, playlists, and moods must be 100% unchanged!
+            assertEquals(listOf("B Protected Listen"), ListenHistory.all().map { it.title })
+            assertTrue(playlistBytesBefore.contentEquals(plFile.readBytes()))
+            assertTrue(moodBytesBefore.contentEquals(File(filesDir, "mood_tags.json").readBytes()))
+
+            // Case 2: Switch A -> B right BEFORE commit inside restoreSnapshot (after initial owner check).
+            ListenHistory.park(keyB)
+            com.music.spotui.data.api.ProfileCache.setIdForTest("switch-user-a")
+            assertTrue(ListenHistory.claim(keyA))
+            ListeningBackup.onBeforeCommitForTest = {
+                ListenHistory.park(keyA)
+                com.music.spotui.data.api.ProfileCache.setIdForTest("switch-user-b")
+                assertTrue(ListenHistory.claim(keyB))
+            }
+            try {
+                ListeningBackup.restoreSnapshot(ctx, payloadA, isGuest = false, mode = BackupRestoreMode.REPLACE)
+                fail("Expected ACCOUNT_MISMATCH when account switches immediately before commit")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.ACCOUNT_MISMATCH, e.code)
+            } finally {
+                ListeningBackup.onBeforeCommitForTest = null
+            }
+
+            assertEquals(listOf("B Protected Listen"), ListenHistory.all().map { it.title })
+            assertTrue(playlistBytesBefore.contentEquals(plFile.readBytes()))
+            assertTrue(moodBytesBefore.contentEquals(File(filesDir, "mood_tags.json").readBytes()))
+
+            // Case 3: Switch A -> B after decrypt during an approved legacy ownerless MERGE aborts with ACCOUNT_MISMATCH.
+            ListenHistory.park(keyB)
+            com.music.spotui.data.api.ProfileCache.setIdForTest("switch-user-a")
+            assertTrue(ListenHistory.claim(keyA))
+            val legacyPayload = BackupPayload(
+                isGuestScope = false,
+                accountOwnerHash = "",
+                accountListens = listOf(ListenHistory.serialize(sampleListen("Legacy After Switch", at = 1_700_009_180_000L))),
+            )
+            val legacyFile = File(dir, "legacy.distortion-backup").apply {
+                writeBytes(ListeningBackup.encrypt(legacyPayload, "switch-passphrase", iterations = 10_000))
+            }
+            ListeningBackup.onAfterDecryptForTest = {
+                ListenHistory.park(keyA)
+                com.music.spotui.data.api.ProfileCache.setIdForTest("switch-user-b")
+                assertTrue(ListenHistory.claim(keyB))
+            }
+            try {
+                ListeningBackup.restoreFromUri(
+                    ctx,
+                    android.net.Uri.fromFile(legacyFile),
+                    "switch-passphrase",
+                    isGuest = false,
+                    mode = BackupRestoreMode.MERGE,
+                    allowLegacyOwnerlessMerge = true,
+                )
+                fail("Expected ACCOUNT_MISMATCH on account switch after decrypt of legacy merge")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.ACCOUNT_MISMATCH, e.code)
+            } finally {
+                ListeningBackup.onAfterDecryptForTest = null
+            }
+            assertEquals(listOf("B Protected Listen"), ListenHistory.all().map { it.title })
+            assertTrue(playlistBytesBefore.contentEquals(plFile.readBytes()))
+            assertTrue(moodBytesBefore.contentEquals(File(filesDir, "mood_tags.json").readBytes()))
+
+            // Case 4: Session generation change (ABA: sessionLost + reclaim A) after decrypt aborts with ACCOUNT_MISMATCH.
+            ListenHistory.park(keyB)
+            com.music.spotui.data.api.ProfileCache.setIdForTest("switch-user-a")
+            assertTrue(ListenHistory.claim(keyA))
+            ListeningBackup.onAfterDecryptForTest = {
+                com.music.spotui.di.SessionActions.sessionLost()
+                com.music.spotui.data.api.ProfileCache.setIdForTest("switch-user-a")
+                assertTrue(ListenHistory.claim(keyA))
+            }
+            try {
+                ListeningBackup.restoreFromUri(
+                    ctx,
+                    android.net.Uri.fromFile(archiveFile),
+                    "switch-passphrase",
+                    isGuest = false,
+                    mode = BackupRestoreMode.REPLACE,
+                )
+                fail("Expected ACCOUNT_MISMATCH when SessionActions.generation advances after decrypt")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.ACCOUNT_MISMATCH, e.code)
+            } finally {
+                ListeningBackup.onAfterDecryptForTest = null
+            }
+            assertEquals(listOf("A Original Listen"), ListenHistory.all().map { it.title })
+            assertTrue(playlistBytesBefore.contentEquals(plFile.readBytes()))
+            assertTrue(moodBytesBefore.contentEquals(File(filesDir, "mood_tags.json").readBytes()))
+
+            // Case 5: Switch mid-snapshot during createSnapshot aborts with ACCOUNT_MISMATCH.
+            ListenHistory.park(keyA)
+            com.music.spotui.data.api.ProfileCache.setIdForTest("switch-user-b")
+            assertTrue(ListenHistory.claim(keyB))
+            ListeningBackup.onBeforeSnapshotReturnForTest = {
+                ListenHistory.park(keyB)
+                com.music.spotui.data.api.ProfileCache.setIdForTest("switch-user-a")
+                assertTrue(ListenHistory.claim(keyA))
+            }
+            try {
+                ListeningBackup.createSnapshot(ctx, isGuest = false)
+                fail("Expected ACCOUNT_MISMATCH when account switches mid-snapshot")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.ACCOUNT_MISMATCH, e.code)
+            } finally {
+                ListeningBackup.onBeforeSnapshotReturnForTest = null
+            }
+        } finally {
+            com.music.spotui.data.api.ProfileCache.setIdForTest(null)
+            ListeningBackup.onAfterDecryptForTest = null
+            ListeningBackup.onBeforeCommitForTest = null
+            ListeningBackup.onBeforeSnapshotReturnForTest = null
+            dir.deleteRecursively()
             File(filesDir, "listen-history").deleteRecursively()
             ListenHistory.clear()
         }

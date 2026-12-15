@@ -280,9 +280,26 @@ object ListenHistory {
      * while preserving chronological order and bounding file size to [MAX_ENTRIES]/[MAX_BYTES].
      * Returns the number of entries in the resulting store.
      */
-    fun importListens(incoming: List<Listen>, guest: Boolean, replace: Boolean): Int = synchronized(lock) {
-        if (!guest && !isAccountAccessAllowedLocked()) {
-            throw IOException("Account history ownership is not verified")
+    fun importListens(
+        incoming: List<Listen>,
+        guest: Boolean,
+        replace: Boolean,
+        expectedOwnerKey: String? = null,
+    ): Int = synchronized(lock) {
+        if (!guest) {
+            if (!isAccountAccessAllowedLocked()) {
+                throw IOException("Account history ownership is not verified")
+            }
+            val activeOwner = ownerKey()
+            if (activeOwner.isNullOrBlank()) {
+                throw IOException("Account history owner stamp is missing")
+            }
+            if (expectedOwnerKey != null) {
+                val cleanExpected = expectedOwnerKey.trim()
+                if (cleanExpected.isBlank() || activeOwner != cleanExpected || (expectedOwner != null && expectedOwner != cleanExpected)) {
+                    throw IOException("Account history owner changed before commit")
+                }
+            }
         }
         val target = (if (guest) guestFile else file) ?: return@synchronized 0
         val valid = incoming.filter { it.playedMs >= MIN_PLAYED_MS && it.title.isNotBlank() }
