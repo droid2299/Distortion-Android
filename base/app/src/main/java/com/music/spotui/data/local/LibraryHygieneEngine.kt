@@ -20,12 +20,25 @@ enum class UriPresence {
     UNKNOWN,
 }
 
+enum class DuplicateMatchKind {
+    /** Same canonical URI appears multiple times in the same playlist. */
+    EXACT_URI,
+    /** Different URIs share normalized title and artist; requires user verification. */
+    POSSIBLE_METADATA,
+}
+
 data class DuplicatePlaylistEntry(
     val playlistId: String,
     val playlistName: String,
     val itemKey: String,
     val title: String,
     val artist: String,
+    val album: String = "",
+    val uri: String = "",
+    val sourceLabel: String = "",
+    val durationMs: Long = 0L,
+    val occurrenceIndex: Int = 1,
+    val matchKind: DuplicateMatchKind = DuplicateMatchKind.EXACT_URI,
 )
 
 data class MissingPlaylistEntry(
@@ -60,6 +73,12 @@ data class HygieneReport(
     val scannedDownloads: Int,
     val scannedLocalFiles: Int,
 ) {
+    val exactDuplicatePlaylistTracks: List<DuplicatePlaylistEntry>
+        get() = duplicatePlaylistTracks.filter { it.matchKind == DuplicateMatchKind.EXACT_URI }
+
+    val possibleDuplicatePlaylistTracks: List<DuplicatePlaylistEntry>
+        get() = duplicatePlaylistTracks.filter { it.matchKind == DuplicateMatchKind.POSSIBLE_METADATA }
+
     val totalIssues: Int
         get() = duplicatePlaylistTracks.size +
             missingPlaylistEntries.size +
@@ -142,7 +161,7 @@ object LibraryHygieneEngine {
         for (playlist in playlists) {
             val seenUris = HashSet<String>()
             val seenByFingerprint = HashMap<String, MutableList<Long>>()
-            for (item in playlist.items) {
+            playlist.items.forEachIndexed { idx, item ->
                 val uriStr = item.uri.trim()
                 if (uriStr.startsWith("file://") || uriStr.startsWith("content://")) {
                     if (uriPresence(uriStr) == UriPresence.MISSING) {
@@ -154,30 +173,51 @@ object LibraryHygieneEngine {
                             artist = item.artist,
                             uri = uriStr,
                         )
-                        continue
+                        return@forEachIndexed
                     }
                 }
+                val canonUri = canonicalUri(uriStr)
                 val fp = fingerprint(item.title, item.artist)
-                val isExactDup = uriStr.isNotEmpty() && !seenUris.add(uriStr)
-                val isExactMetadataDup = if (fp != "::") {
-                    val prevDurations = seenByFingerprint.getOrPut(fp) { mutableListOf() }
-                    val matchesDuration = prevDurations.any { prevMs ->
-                        item.durationMs <= 0L || prevMs <= 0L ||
-                            abs(item.durationMs - prevMs) <= DUPLICATE_DURATION_TOLERANCE_MS
-                    }
-                    if (!matchesDuration) prevDurations += item.durationMs
-                    matchesDuration
-                } else {
-                    false
-                }
-                if (isExactDup || isExactMetadataDup) {
+                val isExactUriDup = canonUri.isNotEmpty() && !seenUris.add(canonUri)
+                if (isExactUriDup) {
                     dupPlaylistEntries += DuplicatePlaylistEntry(
                         playlistId = playlist.id,
                         playlistName = playlist.name,
                         itemKey = item.key,
                         title = item.title,
                         artist = item.artist,
+                        album = item.album,
+                        uri = uriStr,
+                        sourceLabel = sourceLabelForUri(uriStr),
+                        durationMs = item.durationMs,
+                        occurrenceIndex = idx + 1,
+                        matchKind = DuplicateMatchKind.EXACT_URI,
                     )
+                    return@forEachIndexed
+                }
+                if (fp != "::") {
+                    val prevDurations = seenByFingerprint.getOrPut(fp) { mutableListOf() }
+                    val possibleMatch = prevDurations.any { prevMs ->
+                        item.durationMs <= 0L || prevMs <= 0L ||
+                            abs(item.durationMs - prevMs) <= DUPLICATE_DURATION_TOLERANCE_MS
+                    }
+                    if (possibleMatch) {
+                        dupPlaylistEntries += DuplicatePlaylistEntry(
+                            playlistId = playlist.id,
+                            playlistName = playlist.name,
+                            itemKey = item.key,
+                            title = item.title,
+                            artist = item.artist,
+                            album = item.album,
+                            uri = uriStr,
+                            sourceLabel = sourceLabelForUri(uriStr),
+                            durationMs = item.durationMs,
+                            occurrenceIndex = idx + 1,
+                            matchKind = DuplicateMatchKind.POSSIBLE_METADATA,
+                        )
+                    } else {
+                        prevDurations += item.durationMs
+                    }
                 }
             }
         }
@@ -258,6 +298,29 @@ object LibraryHygieneEngine {
             artist = sample.artist,
             paths = paths,
         )
+    }
+
+    internal fun canonicalUri(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return trimmed
+        if (parsed.scheme == "file") {
+            val path = parsed.path?.takeIf { it.isNotBlank() } ?: return trimmed
+            val normalized = runCatching { File(path).canonicalPath }.getOrElse { File(path).path }
+            return "file://$normalized"
+        }
+        return parsed.toString()
+    }
+
+    internal fun sourceLabelForUri(raw: String): String {
+        val scheme = runCatching { Uri.parse(raw.trim()).scheme?.lowercase() }.getOrNull()
+        return when (scheme) {
+            "file" -> "Local file"
+            "content" -> "Device library"
+            "spotify" -> "Spotify"
+            "extension" -> "Extension"
+            else -> "Local"
+        }
     }
 
     internal fun checkUriPresence(context: Context, uriStr: String): UriPresence {
