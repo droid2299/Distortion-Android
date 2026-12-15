@@ -418,4 +418,176 @@ class DataSafetyHardeningTest {
             ListenHistory.clear()
         }
     }
+
+    @Test
+    fun bug004A_directAccountSwitchBeforePauseRetainsListenForAAndLeaksNoneToB() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = context.filesDir
+        ListenHistory.init(context)
+        ListenHistory.clear()
+        File(filesDir, "listen-history").deleteRecursively()
+
+        var elapsed = 1_000L
+        var wall = 1_700_005_000_000L
+        var gen = 1L
+        var currentOwner: String? = "acct-a"
+        val tracker = com.music.spotui.di.ListenTracker(
+            elapsedRealtime = { elapsed },
+            currentTimeMillis = { wall },
+            currentGeneration = { gen },
+            currentOwnerKey = { currentOwner },
+            requireVerifiedOwner = true,
+            onRecordForOwner = { listen, guest, ownerKey ->
+                ListenHistory.record(listen, guest = guest, expectedOwnerKey = ownerKey)
+            },
+        )
+        val songA = com.music.spotui.data.entity.SongsModel(
+            id = 101,
+            title = "Account A Song",
+            album = "Album A",
+            singer = "Artist A",
+            coverUri = "",
+            url = "spotify:track:acctA1",
+            spotifyTrackId = "acctA1",
+        )
+        val songB = com.music.spotui.data.entity.SongsModel(
+            id = 202,
+            title = "Account B Song",
+            album = "Album B",
+            singer = "Artist B",
+            coverUri = "",
+            url = "spotify:track:acctB1",
+            spotifyTrackId = "acctB1",
+        )
+
+        try {
+            assertTrue(ListenHistory.claim("acct-a"))
+            // Play A for 42s with NO pause callback before switching directly to B.
+            tracker.update("spotify:track:acctA1", songA, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+            elapsed += 42_000L
+            wall += 42_000L
+
+            // Switch A -> B: seal tracker BEFORE parking A's history.
+            val leavingGen = gen
+            gen++
+            tracker.seal(retiredGeneration = leavingGen, flushEligible = true, fallbackOwnerKey = "acct-a")
+            ListenHistory.park("acct-a")
+
+            // Claim B and inject a late callback from A's retired generation before starting B.
+            currentOwner = "acct-b"
+            assertTrue(ListenHistory.claim("acct-b"))
+            tracker.update(
+                "spotify:track:acctA1",
+                songA,
+                ListenHistory.Source.SPOTIFY,
+                isPlaying = false,
+                isGuest = false,
+                generation = leavingGen,
+                ownerKey = "acct-a",
+            )
+            // Start B.
+            elapsed += 15_000L
+            wall += 15_000L
+            tracker.update("spotify:track:acctB1", songB, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+
+            // B must have zero listens from A.
+            assertTrue("Account B must see none of Account A's listens", ListenHistory.all().isEmpty())
+
+            // Switch back to A -> A retains exactly one eligible listen (42s).
+            val leavingB = gen
+            gen++
+            tracker.seal(retiredGeneration = leavingB, flushEligible = true, fallbackOwnerKey = "acct-b")
+            ListenHistory.park("acct-b")
+            currentOwner = "acct-a"
+            assertTrue(ListenHistory.claim("acct-a"))
+            val listensA = ListenHistory.all()
+            assertEquals(1, listensA.size)
+            assertEquals("Account A Song", listensA[0].title)
+            assertEquals(42_000L, listensA[0].playedMs)
+        } finally {
+            File(filesDir, "listen-history").deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
+
+    @Test
+    fun bug004B_forgetADuringPendingFlushNeverResurrectsAAndStartsBAtZeroForSameUri() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = context.filesDir
+        ListenHistory.init(context)
+        ListenHistory.clear()
+        File(filesDir, "listen-history").deleteRecursively()
+
+        var elapsed = 2_000L
+        var wall = 1_700_006_000_000L
+        var gen = 1L
+        var currentOwner: String? = "acct-a"
+        val tracker = com.music.spotui.di.ListenTracker(
+            elapsedRealtime = { elapsed },
+            currentTimeMillis = { wall },
+            currentGeneration = { gen },
+            currentOwnerKey = { currentOwner },
+            requireVerifiedOwner = true,
+            onRecordForOwner = { listen, guest, ownerKey ->
+                ListenHistory.record(listen, guest = guest, expectedOwnerKey = ownerKey)
+            },
+        )
+        val sharedSong = com.music.spotui.data.entity.SongsModel(
+            id = 303,
+            title = "Shared Track",
+            album = "Shared Album",
+            singer = "Shared Artist",
+            coverUri = "",
+            url = "spotify:track:shared99",
+            spotifyTrackId = "shared99",
+        )
+
+        try {
+            assertTrue(ListenHistory.claim("acct-a"))
+            tracker.update("spotify:track:shared99", sharedSong, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+            elapsed += 42_000L
+            wall += 42_000L
+
+            // Forget A while its 42s listen is pending in the tracker.
+            val leavingGen = gen
+            gen++
+            tracker.seal(retiredGeneration = leavingGen, flushEligible = false, fallbackOwnerKey = "acct-a")
+            ListenHistory.clearForAccount("acct-a")
+
+            // Stale owner-scoped record after forget must NOT resurrect A's history.
+            ListenHistory.record(
+                sampleListen("Resurrected A", at = wall),
+                guest = false,
+                expectedOwnerKey = "acct-a",
+            )
+            assertFalse("Active history file must not be resurrected after forget", File(filesDir, "listen_history.jsonl").exists())
+            assertFalse("Parked history file for A must not exist after forget", File(filesDir, "listen-history/acct-a.jsonl").exists())
+
+            // Claim B and play the EXACT SAME URI for 10s -> must start at zero (not inherit A's 42s).
+            currentOwner = "acct-b"
+            assertTrue(ListenHistory.claim("acct-b"))
+            elapsed += 30_000L
+            wall += 30_000L
+            tracker.update("spotify:track:shared99", sharedSong, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+            elapsed += 10_000L
+            wall += 10_000L
+            tracker.update("spotify:track:shared99", sharedSong, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
+            assertEquals(0, ListenHistory.all().size)
+
+            // Verify clearForAccount for another owner (or null) cannot delete B's verified history.
+            ListenHistory.record(sampleListen("B Own Song", at = wall + 1_000L), guest = false, expectedOwnerKey = "acct-b")
+            ListenHistory.clearForAccount("acct-a")
+            ListenHistory.clearForAccount(null)
+            assertTrue(ListenHistory.claim("acct-b"))
+            assertEquals(listOf("B Own Song"), ListenHistory.all().map { it.title })
+
+            // Re-claiming A confirms A was never resurrected.
+            ListenHistory.park("acct-b")
+            assertTrue(ListenHistory.claim("acct-a"))
+            assertTrue("Forgotten account A must have zero listens", ListenHistory.all().isEmpty())
+        } finally {
+            File(filesDir, "listen-history").deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
 }

@@ -117,14 +117,24 @@ object ListenHistory {
         )
     }.getOrNull()
 
-    fun record(listen: Listen, guest: Boolean = false) {
+    fun record(listen: Listen, guest: Boolean = false, expectedOwnerKey: String? = null) {
         if (listen.playedMs < MIN_PLAYED_MS || listen.title.isBlank()) return
         val f = (if (guest) guestFile else file) ?: return
         val line = serialize(listen)
         synchronized(lock) {
-            if (!guest && !isAccountAccessAllowedLocked()) {
-                app.myspoti.host.android.Logbook.log("listen history write blocked: account ownership unverified")
-                return
+            if (!guest) {
+                if (!isAccountAccessAllowedLocked()) {
+                    app.myspoti.host.android.Logbook.log("listen history write blocked: account ownership unverified")
+                    return
+                }
+                if (expectedOwnerKey != null) {
+                    val cleanExpected = expectedOwnerKey.trim()
+                    val activeOwner = ownerKey()
+                    if (cleanExpected.isBlank() || activeOwner != cleanExpected || (expectedOwner != null && expectedOwner != cleanExpected)) {
+                        app.myspoti.host.android.Logbook.log("listen history write blocked: account owner mismatch")
+                        return
+                    }
+                }
             }
             val appended = runCatching { f.appendText(line + "\n") }
             if (appended.isFailure) {
@@ -211,6 +221,32 @@ object ListenHistory {
         parkFailedOwner = null
         file?.delete()
         owner()?.delete()
+        changed()
+    }
+
+    /**
+     * Removes only verified history belonging to [key] (active file if stamped for [key] or
+     * unowned without a blocked transfer, plus any parked copy for [key]). Never deletes another
+     * account's stamped history.
+     */
+    fun clearForAccount(key: String?) = synchronized(lock) {
+        val cleanKey = key?.trim()?.ifBlank { null }
+        val activeOwner = ownerKey()
+        val ownsActive = when {
+            cleanKey != null -> activeOwner == cleanKey || (activeOwner == null && parkFailedOwner == null && claimFailedKey == null)
+            else -> activeOwner == null && parkFailedOwner == null && claimFailedKey == null
+        }
+        if (ownsActive) {
+            file?.delete()
+            owner()?.delete()
+            if (parkFailedOwner == cleanKey) parkFailedOwner = null
+        }
+        if (cleanKey != null) {
+            parked(cleanKey)?.delete()
+        }
+        loaded = null
+        expectedOwner = null
+        claimFailedKey = null
         changed()
     }
 

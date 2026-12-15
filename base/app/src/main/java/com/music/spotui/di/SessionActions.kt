@@ -50,16 +50,23 @@ object SessionActions {
      * Extensions are the app's and keep running; their settings and the quality are the account's (ProfilePrefs).
      */
     private fun leaveAccount(app: android.content.Context, forget: Boolean) {
-        generation++
+        val leavingGeneration = generation
         // This account's downloads go aside: the next account on the phone sees none of them.
         val account = com.music.spotui.data.api.ProfileCache.id
         val key = account?.let { com.music.spotui.data.offline.OfflineAccounts.keyOf(it) } ?: MyspotiRuntime.host.accounts.list.value.current?.key
+        generation++
+        // Freeze session updates and seal the listen tracker BEFORE stopping playback or parking/clearing history.
+        app.getSharedPreferences("myspoti_prefs", android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean("LoggedIn", false).remove("CurrentAccountName").apply()
+        SongPlayer.sealListenSession(
+            retiredGeneration = leavingGeneration,
+            flushEligible = !forget,
+            ownerKey = key,
+        )
         MyspotiRuntime.scope.launch {
             runCatching { com.music.spotui.data.offline.OfflineAccounts.park(app, account) }
                 .onFailure { Logbook.log("offline: sign-out park failed: ${it.message}") }
         }
-        app.getSharedPreferences("myspoti_prefs", android.content.Context.MODE_PRIVATE)
-            .edit().putBoolean("LoggedIn", false).remove("CurrentAccountName").apply()
         // Nothing of the account keeps playing or showing: local songs, the clip, the notification.
         LocalPlayer.stop()
         com.music.spotui.video.MusicVideoController.clearSession()
@@ -82,7 +89,7 @@ object SessionActions {
             "LikedSongsFromSpotify", "LikedAlbums", "FollowedArtists").forEach { name ->
             app.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).edit().clear().apply()
         }
-        if (forget) com.music.spotui.data.local.ListenHistory.clear()
+        if (forget) com.music.spotui.data.local.ListenHistory.clearForAccount(key)
         else com.music.spotui.data.local.ListenHistory.park(key)
         AutoBrowser.clearSession()
         // The API's token, username and Jam, and the plan: the next account's are read.
@@ -168,7 +175,15 @@ object SessionActions {
      * (OfflineAccounts.claim puts another account's aside then). Nothing else of a sign-out is done.
      */
     fun sessionLost() {
+        val leavingGeneration = generation
+        val account = com.music.spotui.data.api.ProfileCache.id
+        val key = account?.let { com.music.spotui.data.offline.OfflineAccounts.keyOf(it) } ?: MyspotiRuntime.host.accounts.list.value.current?.key
         generation++
+        SongPlayer.sealListenSession(
+            retiredGeneration = leavingGeneration,
+            flushEligible = true,
+            ownerKey = key,
+        )
         Logbook.log("session lost without a sign-out: the account is read again at the next session")
         com.music.spotui.data.api.ProfileCache.clearSession()
         com.music.spotui.data.LibraryOutbox.signedOut()

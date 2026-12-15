@@ -101,4 +101,149 @@ class ListenTrackerTest {
         tracker.update("spotify:track:2", second, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
         assertEquals(1, recorded.size)
     }
+
+    @Test
+    fun sealBeforeAccountSwitchFlushesEligibleListenRetiresLateCallbacksAndResetsTimebase() {
+        var elapsed = 10_000L
+        var wall = 1_700_000_000_000L
+        var generation = 1L
+        var owner: String? = "acct-a"
+        val recorded = mutableListOf<Triple<ListenHistory.Listen, Boolean, String?>>()
+        val tracker = ListenTracker(
+            elapsedRealtime = { elapsed },
+            currentTimeMillis = { wall },
+            currentGeneration = { generation },
+            currentOwnerKey = { owner },
+            requireVerifiedOwner = true,
+            onRecordForOwner = { listen, guest, ownerKey ->
+                recorded += Triple(listen, guest, ownerKey)
+            },
+        )
+
+        val trackA = song(1, "Account A Track")
+        val trackB = song(2, "Account B Track")
+
+        // Play A for 42s with NO pause callback before switching directly to B.
+        tracker.update("spotify:track:a", trackA, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+        elapsed += 42_000L
+        wall += 42_000L
+
+        // Seal retiring generation 1 before parking A.
+        val leavingGen = generation
+        generation++
+        tracker.seal(retiredGeneration = leavingGen, flushEligible = true, fallbackOwnerKey = "acct-a")
+
+        assertEquals(1, recorded.size)
+        assertEquals("Account A Track", recorded[0].first.title)
+        assertEquals(42_000L, recorded[0].first.playedMs)
+        assertEquals("acct-a", recorded[0].third)
+
+        // Late callback from retired generation 1 must be discarded completely.
+        elapsed += 120_000L
+        tracker.update(
+            "spotify:track:a",
+            trackA,
+            ListenHistory.Source.SPOTIFY,
+            isPlaying = false,
+            isGuest = false,
+            generation = leavingGen,
+            ownerKey = "acct-a",
+        )
+        assertEquals(1, recorded.size)
+
+        // Start B on generation 2: B starts at zero and receives nothing from A.
+        owner = "acct-b"
+        tracker.update("spotify:track:b", trackB, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+        elapsed += 10_000L
+        tracker.update("spotify:track:b", trackB, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
+        assertEquals(1, recorded.size)
+
+        // Blank owner is never authorization when verified owner is required.
+        owner = ""
+        tracker.update("spotify:track:anon", song(3, "Anon Track"), ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+        elapsed += 40_000L
+        tracker.update("spotify:track:anon", song(3, "Anon Track"), ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
+        assertEquals(1, recorded.size)
+    }
+
+    @Test
+    fun forgetDuringInFlightFlushDrainsWriteCancelsPendingAndResetsSameUriForNextAccount() {
+        var elapsed = 1_000L
+        var wall = 1_700_000_000_000L
+        var generation = 1L
+        var owner: String? = "acct-a"
+
+        val flushEntered = java.util.concurrent.CountDownLatch(1)
+        val allowFlushToFinish = java.util.concurrent.CountDownLatch(1)
+        val flushFinishedBeforeClear = java.util.concurrent.atomic.AtomicBoolean(false)
+        val clearExecuted = java.util.concurrent.atomic.AtomicBoolean(false)
+        val recorded = java.util.Collections.synchronizedList(mutableListOf<Triple<ListenHistory.Listen, Boolean, String?>>())
+
+        val tracker = ListenTracker(
+            elapsedRealtime = { elapsed },
+            currentTimeMillis = { wall },
+            currentGeneration = { generation },
+            currentOwnerKey = { owner },
+            requireVerifiedOwner = true,
+            onRecordForOwner = { listen, guest, ownerKey ->
+                if (ownerKey == "acct-a") {
+                    flushEntered.countDown()
+                    allowFlushToFinish.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    if (!clearExecuted.get()) flushFinishedBeforeClear.set(true)
+                }
+                recorded += Triple(listen, guest, ownerKey)
+            },
+        )
+
+        val sharedTrack = song(9, "Shared URI Track")
+        tracker.update("spotify:track:shared", sharedTrack, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+        elapsed += 42_000L
+
+        // Start a pending flush for A on a background thread (pause triggers flush).
+        val bgFlush = Thread {
+            tracker.update("spotify:track:shared", sharedTrack, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
+        }
+        bgFlush.start()
+        assertTrue(flushEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+        // Concurrently run forget A: seal(flushEligible = false) MUST drain the in-flight write
+        // before clear runs so the write cannot resurrect A after clear.
+        val sealFinished = java.util.concurrent.CountDownLatch(1)
+        val forgetThread = Thread {
+            val leavingGen = generation
+            generation++
+            tracker.seal(retiredGeneration = leavingGen, flushEligible = false, fallbackOwnerKey = "acct-a")
+            clearExecuted.set(true)
+            recorded.removeAll { it.third == "acct-a" }
+            sealFinished.countDown()
+        }
+        forgetThread.start()
+
+        // While in-flight write is still blocked, seal must not have completed yet.
+        assertFalse(sealFinished.await(150, java.util.concurrent.TimeUnit.MILLISECONDS))
+        allowFlushToFinish.countDown()
+        assertTrue(sealFinished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        bgFlush.join(5_000)
+        forgetThread.join(5_000)
+
+        assertTrue("In-flight write must drain before clear executes", flushFinishedBeforeClear.get())
+        assertTrue("No A listens may survive forget", recorded.none { it.third == "acct-a" })
+
+        // Account B reuses the EXACT SAME URI: timebase must start at zero (10s is ineligible).
+        owner = "acct-b"
+        elapsed += 60_000L
+        tracker.update("spotify:track:shared", sharedTrack, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+        elapsed += 10_000L
+        tracker.update("spotify:track:shared", sharedTrack, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
+        assertEquals(0, recorded.size)
+
+        // Playing 35s in B records only B's 35s listen.
+        elapsed += 5_000L
+        tracker.update("spotify:track:shared", sharedTrack, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+        elapsed += 25_000L
+        tracker.update("spotify:track:shared", sharedTrack, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
+        assertEquals(1, recorded.size)
+        assertEquals("acct-b", recorded[0].third)
+        assertEquals(35_000L, recorded[0].first.playedMs)
+    }
 }

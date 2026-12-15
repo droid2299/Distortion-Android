@@ -157,14 +157,16 @@ object SongPlayer {
         // A command still on its way: its own end puts the screen right (see [transport]).
         fun leftAlone() = !acceptsSessionUpdates() || LocalPlayer.active.value || transportsInFlight.get() > 0
         if (leftAlone()) return
+        val callbackGeneration = SessionActions.generation
+        val callbackSessionGen = sessionGen.get()
         scope.launch {
             // Read again first: the page's last push can be lost on the way (its events buffer
             // drops the oldest when its main thread stalls), and the screen must not go back to
             // "paused" over a song that plays.
             kotlinx.coroutines.withTimeoutOrNull(RECONCILE_READ_MS) { runCatching { MyspotiRuntime.spotify.player.refresh() } }
-            if (leftAlone()) return@launch
+            if (leftAlone() || callbackGeneration != SessionActions.generation || callbackSessionGen != sessionGen.get()) return@launch
             val s = Graph.playback.state.value
-            if (s != null) { applyState(s); return@launch }
+            if (s != null) { applyState(s, callbackGeneration); return@launch }
             // The page never reported anything (it did not load): nothing plays, whatever was tapped.
             if (playing) {
                 playing = false
@@ -518,6 +520,7 @@ object SongPlayer {
         // session that ends: it is dropped, not sent once the next account's page is ready.
         sessionGen.incrementAndGet()
         transportGen.incrementAndGet()
+        listenTracker.resetAndDrain()
         runningTransport?.cancel()
         pendingTrackId = null
         pendingItemUri = null
@@ -671,8 +674,9 @@ object SongPlayer {
     /** The autoplay item already paused on, so it is paused once, not on every state. */
     private var autoplayHandledUri = ""
 
-    private fun applyState(s: PlayerState?) {
+    private fun applyState(s: PlayerState?, callbackGeneration: Long = SessionActions.generation) {
         if (s == null) return
+        if (!acceptsSessionUpdates() || callbackGeneration != SessionActions.generation) return
         stateSeen = true
         if (LocalPlayer.active.value && engineWhileLocal(s)) return
         // Spotify's server still shows the song played before the local-player session saved at exit.
@@ -809,7 +813,7 @@ object SongPlayer {
         )
         pushNotification(song, liked)
         saveLastTrack(song, uri, liked, s.contextUri.orEmpty(), s.contextName.orEmpty(), queue = spotifyQueueOf(id))
-        trackListen(uri, song, com.music.spotui.data.local.ListenHistory.Source.SPOTIFY, playing)
+        trackListen(uri, song, com.music.spotui.data.local.ListenHistory.Source.SPOTIFY, playing, callbackGeneration)
         // A song never asked about (the one restored at launch is not a change): its state is asked
         // once, not read as "not liked" until the next song. A failed ask is not repeated by every state.
         if (!trackChanged && library[uri] == null) refreshCurrentLiked(fromState = true)
@@ -948,11 +952,46 @@ object SongPlayer {
     }
 
     // ── Listen history (in-app recap) ──
-    private val listenTracker = ListenTracker()
+    private val listenTracker = ListenTracker(
+        currentGeneration = { SessionActions.generation },
+        currentOwnerKey = {
+            com.music.spotui.data.api.ProfileCache.id
+                ?.takeIf { it.isNotBlank() }
+                ?.let { com.music.spotui.data.offline.OfflineAccounts.keyOf(it) }
+                ?: com.music.spotui.data.local.ListenHistory.currentOwnerKey()
+        },
+        requireVerifiedOwner = true,
+        onRecordForOwner = { listen, guest, ownerKey ->
+            com.music.spotui.data.local.ListenHistory.record(listen, guest = guest, expectedOwnerKey = ownerKey)
+        },
+    )
 
     /** Adds the time played since the last call; a new [key] closes the previous listen. */
-    private fun trackListen(key: String, song: SongsModel?, source: com.music.spotui.data.local.ListenHistory.Source, isPlaying: Boolean) {
-        listenTracker.update(key, song, source, isPlaying, com.music.spotui.data.GuestSession.active)
+    private fun trackListen(
+        key: String,
+        song: SongsModel?,
+        source: com.music.spotui.data.local.ListenHistory.Source,
+        isPlaying: Boolean,
+        generation: Long = SessionActions.generation,
+    ) {
+        listenTracker.update(key, song, source, isPlaying, com.music.spotui.data.GuestSession.active, generation = generation)
+    }
+
+    /**
+     * Seals [listenTracker] before parking or clearing account history on logout/switch/session loss:
+     * commits any eligible listen when [flushEligible] is true, cancels pending account flushes when
+     * false, drains in-flight writes, retires [retiredGeneration], and resets the playback timebase.
+     */
+    internal fun sealListenSession(
+        retiredGeneration: Long,
+        flushEligible: Boolean,
+        ownerKey: String? = null,
+    ) {
+        listenTracker.seal(
+            retiredGeneration = retiredGeneration,
+            flushEligible = flushEligible,
+            fallbackOwnerKey = ownerKey,
+        )
     }
 
     // ── Commands ──
@@ -3102,8 +3141,11 @@ object SongPlayer {
 
     /** The local player's track / state, shown like any other (player, mini player, notification). */
     fun onLocalState(t: com.music.spotui.data.local.LocalTrack, isPlaying: Boolean, pos: Long, dur: Long) {
+        val callbackSessionGen = sessionGen.get()
+        val callbackGeneration = SessionActions.generation
         main.post {
-            // A state of what played before the song now being asked for, or of a song already left.
+            // A state from a retired session, of what played before the song now being asked for, or of a song already left.
+            if (callbackSessionGen != sessionGen.get() || callbackGeneration != SessionActions.generation) return@post
             if (routing || LocalPlayer.current() !== t) return@post
             val trackId = streamedTrackId(t)
             // A download keeps its Spotify id too (likes, menu): only a file of the device has none.
@@ -3135,7 +3177,7 @@ object SongPlayer {
             ConnectMirror.onLocal(t, isPlaying, pos, dur)
             val source = if (t.uri.scheme == "file") com.music.spotui.data.local.ListenHistory.Source.DOWNLOAD
                 else com.music.spotui.data.local.ListenHistory.Source.LOCAL
-            trackListen("local:${t.id}", song, source, isPlaying)
+            trackListen("local:${t.id}", song, source, isPlaying, callbackGeneration)
             // An extension's stream or a download (it has a Spotify id): kept to come back to at launch.
             if (likeUri != null) {
                 val rest = LocalPlayer.upcoming().map { localSong(it.second) }.filter { it.spotifyTrackId.isNotBlank() }
