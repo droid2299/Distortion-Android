@@ -212,9 +212,16 @@ internal fun ImmersiveDailyMixScreen(
         onSaveSpotify = if (!isGuest && currentMix.tracks.any { it.spotifyTrackId.isNotBlank() }) {
             {
                 scope.launch {
-                    val uri = LocalMixPlayback.saveAsSpotifyPlaylist(currentMix.title, currentMix.tracks)
-                    if (uri != null) {
-                        navController.navigate(playlistRoute(uri.substringAfterLast(':'), currentMix.title))
+                    val saved = LocalMixPlayback.saveAsSpotifyPlaylistDetailed(currentMix.title, currentMix.tracks)
+                    if (saved != null) {
+                        if (saved.omittedCount > 0) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.ai_mix_saved_spotify_partial, saved.savedCount, saved.omittedCount),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        navController.navigate(playlistRoute(saved.uri.substringAfterLast(':'), currentMix.title))
                     } else {
                         Toast.makeText(context, R.string.ai_mix_save_failed, Toast.LENGTH_SHORT).show()
                     }

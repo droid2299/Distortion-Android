@@ -113,7 +113,9 @@ object LocalMixPlayback {
         }.takeIf { it.isNotEmpty() }
     }
 
-    /** Saves [tracks] as a local device playlist (available in both Signed-In and Guest modes). */
+    data class SpotifySaveResult(val uri: String, val savedCount: Int, val omittedCount: Int)
+
+    /** Saves [tracks] as a local device playlist in a single batched write (available in both Signed-In and Guest modes). */
     suspend fun saveAsLocalPlaylist(context: Context, name: String, tracks: List<DailyMixTrack>): String? {
         val localIndex = resolveLocalIndex(context)
         val localTracks = tracks.mapIndexedNotNull { idx, t ->
@@ -124,18 +126,26 @@ object LocalMixPlayback {
         if (localTracks.isEmpty()) return null
         return withContext(Dispatchers.Main) {
             val created = LocalPlaylists.create(name)
-            localTracks.forEach { LocalPlaylists.add(created.id, it) }
+            LocalPlaylists.addAll(created.id, localTracks)
             created.id
         }
     }
 
-    /** Saves [tracks] as a private Spotify playlist (Signed-In mode only). Returns playlist URI or null. */
-    suspend fun saveAsSpotifyPlaylist(name: String, tracks: List<DailyMixTrack>): String? {
+    /** Saves [tracks] as a private Spotify playlist (Signed-In mode only), reporting omitted local/duplicate tracks. */
+    suspend fun saveAsSpotifyPlaylistDetailed(name: String, tracks: List<DailyMixTrack>): SpotifySaveResult? {
         if (GuestSession.active) return null
-        val ids = tracks.map { it.spotifyTrackId }.filter { it.isNotBlank() }.distinct()
+        val ids = spotifyTrackIdsForSave(tracks)
         if (ids.isEmpty()) return null
-        return runCatching { SpotifyPlaylistDraft().save(name, ids, makePrivate = true) }.getOrNull()
+        val uri = runCatching { SpotifyPlaylistDraft().save(name, ids, makePrivate = true) }.getOrNull() ?: return null
+        return SpotifySaveResult(uri = uri, savedCount = ids.size, omittedCount = (tracks.size - ids.size).coerceAtLeast(0))
     }
+
+    internal fun spotifyTrackIdsForSave(tracks: List<DailyMixTrack>): List<String> =
+        tracks.map { it.spotifyTrackId }.filter { it.isNotBlank() }.distinct()
+
+    /** Saves [tracks] as a private Spotify playlist (Signed-In mode only). Returns playlist URI or null. */
+    suspend fun saveAsSpotifyPlaylist(name: String, tracks: List<DailyMixTrack>): String? =
+        saveAsSpotifyPlaylistDetailed(name, tracks)?.uri
 
     private suspend fun resolveLocalIndex(context: Context): Map<Long, LocalTrack> = withContext(Dispatchers.IO) {
         val map = LinkedHashMap<Long, LocalTrack>()
