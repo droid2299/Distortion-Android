@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vocal_balance_eyebrow">LOKALES STIMM-DSP</string>
+    <string name="vocal_balance_title">Stimmbalance</string>
+    <string name="vocal_balance_preset_karaoke">Karaoke</string>
+    <string name="vocal_balance_preset_balanced">Ausgewogen</string>
+    <string name="vocal_balance_preset_podcast">Sprachklarheit</string>
+    <string name="vocal_balance_state_karaoke">Karaoke %1$d%%</string>
+    <string name="vocal_balance_state_balanced">Ausgewogen</string>
+    <string name="vocal_balance_state_boost">Verstärkt +%1$d%%</string>
+    <string name="vocal_balance_scale_reduce">Gesang senken</string>
+    <string name="vocal_balance_scale_neutral">0%</string>
+    <string name="vocal_balance_scale_boost">Sprache anheben</string>
+    <string name="vocal_balance_detail">Senkt zentrierten Gesang unter Erhalt der Bässe unter 180 Hz ab oder hebt Sprachklarheit für Podcasts bei lokalen Dateien, Downloads und Erweiterungen an.</string>
+</resources>

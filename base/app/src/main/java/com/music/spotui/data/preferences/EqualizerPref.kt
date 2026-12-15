@@ -8,6 +8,7 @@ import com.music.spotui.di.EqBands
 import com.music.spotui.di.EqTuning
 import com.music.spotui.di.Equalizer
 import com.music.spotui.di.Spatial
+import com.music.spotui.di.VocalBalance
 
 /** The equalizer's ready-made curves: ten band gains and the preamp that keeps them under full scale, in dB. */
 enum class EqPreset(val gains: FloatArray, val preamp: Float) {
@@ -61,6 +62,8 @@ object EqualizerPref {
     var spatial by mutableStateOf(p.getBoolean("spatial", false))
         private set
     var spatialWidth by mutableStateOf(p.getFloat("spatial_width", Spatial.DEFAULT_WIDTH).coerceIn(Spatial.MIN_WIDTH, Spatial.MAX_WIDTH))
+        private set
+    var vocalBalance by mutableStateOf(p.getFloat("vocal_balance", VocalBalance.NEUTRAL).coerceIn(VocalBalance.MIN, VocalBalance.MAX))
         private set
     @Volatile private var adaptiveOffset: FloatArray? = null
 
@@ -175,7 +178,16 @@ object EqualizerPref {
         if (save) prefs(c).edit().putFloat("spatial_width", spatialWidth).apply()
     }
 
-    /** Hands the curve and the width to the players' audio stages (read on their audio threads). */
+    /** Real-time karaoke vocal reduction (-1f) to vocal/podcast boost (+1f), gliding smoothly. */
+    fun setVocalBalance(c: Context, value: Float, save: Boolean = true) {
+        val clamped = value.coerceIn(VocalBalance.MIN, VocalBalance.MAX)
+        // Snap near-zero values cleanly to 0f so bit-exact bypass engages reliably.
+        vocalBalance = if (kotlin.math.abs(clamped) < 0.04f) VocalBalance.NEUTRAL else clamped
+        push()
+        if (save) prefs(c).edit().putFloat("vocal_balance", vocalBalance).apply()
+    }
+
+    /** Hands the curve, vocal balance, and width to the players' audio stages (read on their audio threads). */
     private fun push() {
         val offset = adaptiveOffset
         val effectiveGains = if (offset != null && offset.size == EqBands.COUNT) {
@@ -186,6 +198,7 @@ object EqualizerPref {
             gains
         }
         Equalizer.current = if (enabled) EqTuning(effectiveGains, preamp) else null
+        VocalBalance.current = vocalBalance
         Spatial.current = if (spatial) spatialWidth else null
     }
 }

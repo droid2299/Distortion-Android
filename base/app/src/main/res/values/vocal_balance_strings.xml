@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vocal_balance_eyebrow">ON-DEVICE VOCAL DSP</string>
+    <string name="vocal_balance_title">Vocal Balance</string>
+    <string name="vocal_balance_preset_karaoke">Karaoke</string>
+    <string name="vocal_balance_preset_balanced">Balanced</string>
+    <string name="vocal_balance_preset_podcast">Podcast Boost</string>
+    <string name="vocal_balance_state_karaoke">Karaoke %1$d%%</string>
+    <string name="vocal_balance_state_balanced">Balanced</string>
+    <string name="vocal_balance_state_boost">Boost +%1$d%%</string>
+    <string name="vocal_balance_scale_reduce">Reduce vocals</string>
+    <string name="vocal_balance_scale_neutral">0%</string>
+    <string name="vocal_balance_scale_boost">Boost speech</string>
+    <string name="vocal_balance_detail">Reduces centered vocals while preserving bass under 180 Hz, or lifts speech clarity for podcasts on local audio, downloads, and extensions.</string>
+</resources>
