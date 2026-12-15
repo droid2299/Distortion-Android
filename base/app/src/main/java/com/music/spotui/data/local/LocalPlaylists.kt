@@ -47,6 +47,13 @@ data class LocalPlaylist(val id: String, val name: String, val items: List<Local
  */
 object LocalPlaylists {
     private const val VERSION = 1
+    private const val MAX_PLAYLISTS = 5_000
+    private const val MAX_ITEMS_PER_LIST = 50_000
+
+    internal data class ParsedBackup(
+        val playlists: List<LocalPlaylist>,
+        val additions: Map<String, List<LocalItem>>,
+    )
     private lateinit var file: File
     private val lock = Any()
     private val diskLock = Any()
@@ -271,31 +278,141 @@ object LocalPlaylists {
     }
 
     /**
-     * Merges or replaces local playlists from a backup JSON snapshot.
-     * Returns the count of playlists present after import.
+     * Strictly decodes and validates a local playlists backup document into immutable values before
+     * any store mutation. Rejects unknown schema versions, missing required arrays, and malformed
+     * nested playlist or track records with section and row count diagnostics.
      */
-    fun importJson(text: String, replace: Boolean): Int {
-        val o = runCatching { JSONObject(text) }.getOrNull() ?: return playlists.size
-        if (o.optInt("version") != VERSION) return playlists.size
-        val lists = o.optJSONArray("playlists") ?: JSONArray()
-        val parsedLists = (0 until lists.length()).mapNotNull { i ->
-            runCatching {
-                val p = lists.getJSONObject(i)
-                LocalPlaylist(p.getString("id"), p.optString("name"), items(p.optJSONArray("items")), p.optLong("created"))
-            }.getOrNull()
+    internal fun parseStrict(text: String): ParsedBackup {
+        val o = try {
+            JSONObject(text)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("Invalid backup section 'localPlaylists': malformed JSON object", e)
         }
-        val adds = o.optJSONObject("additions") ?: JSONObject()
+        val versionRaw = o.opt("version")
+        if (versionRaw !is Int || versionRaw != VERSION) {
+            throw IllegalArgumentException(
+                "Invalid backup section 'localPlaylists': unsupported schema version '$versionRaw' (expected $VERSION)",
+            )
+        }
+        val allowedRootKeys = setOf("version", "playlists", "additions")
+        val rootKeys = o.keys()
+        while (rootKeys.hasNext()) {
+            val k = rootKeys.next()
+            if (k !in allowedRootKeys) {
+                throw IllegalArgumentException("Invalid backup section 'localPlaylists': unknown schema field '$k'")
+            }
+        }
+        val lists = o.opt("playlists") as? JSONArray
+            ?: throw IllegalArgumentException("Invalid backup section 'localPlaylists': missing or non-array 'playlists'")
+        if (lists.length() > MAX_PLAYLISTS) {
+            throw IllegalArgumentException(
+                "Invalid backup section 'localPlaylists' (total ${lists.length()} rows): exceeds limit $MAX_PLAYLISTS",
+            )
+        }
+
+        fun parseItemStrict(raw: Any?, section: String, row: Int, total: Int, itemIdx: Int): LocalItem {
+            val itemObj = raw as? JSONObject
+                ?: throw IllegalArgumentException("Invalid backup section '$section' at row $row (total $total rows): item $itemIdx is not a JSON object")
+            val key = (itemObj.opt("key") as? String)?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("Invalid backup section '$section' at row $row (total $total rows): item $itemIdx missing or blank 'key'")
+            val uri = (itemObj.opt("uri") as? String)?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("Invalid backup section '$section' at row $row (total $total rows): item $itemIdx missing or blank 'uri'")
+            fun optStr(field: String): String {
+                if (!itemObj.has(field) || itemObj.isNull(field)) return ""
+                return itemObj.opt(field) as? String
+                    ?: throw IllegalArgumentException("Invalid backup section '$section' at row $row (total $total rows): item $itemIdx non-string '$field'")
+            }
+            val duration = if (!itemObj.has("duration") || itemObj.isNull("duration")) {
+                0L
+            } else {
+                val n = itemObj.opt("duration") as? Number
+                    ?: throw IllegalArgumentException("Invalid backup section '$section' at row $row (total $total rows): item $itemIdx non-numeric 'duration'")
+                n.toLong().also {
+                    if (it < 0L) throw IllegalArgumentException("Invalid backup section '$section' at row $row (total $total rows): item $itemIdx negative 'duration'")
+                }
+            }
+            return LocalItem(
+                key = key,
+                uri = uri,
+                title = optStr("title"),
+                artist = optStr("artist"),
+                album = optStr("album"),
+                durationMs = duration,
+                artUri = optStr("art"),
+            )
+        }
+
+        val parsedLists = ArrayList<LocalPlaylist>(lists.length())
+        for (i in 0 until lists.length()) {
+            val p = lists.opt(i) as? JSONObject
+                ?: throw IllegalArgumentException("Invalid backup section 'localPlaylists' at row $i (total ${lists.length()} rows): expected JSON object")
+            val id = (p.opt("id") as? String)?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("Invalid backup section 'localPlaylists' at row $i (total ${lists.length()} rows): missing or blank 'id'")
+            val name = if (!p.has("name") || p.isNull("name")) "" else {
+                p.opt("name") as? String
+                    ?: throw IllegalArgumentException("Invalid backup section 'localPlaylists' at row $i (total ${lists.length()} rows): non-string 'name'")
+            }
+            val created = if (!p.has("created") || p.isNull("created")) 0L else {
+                val n = p.opt("created") as? Number
+                    ?: throw IllegalArgumentException("Invalid backup section 'localPlaylists' at row $i (total ${lists.length()} rows): non-numeric 'created'")
+                n.toLong().also {
+                    if (it < 0L) throw IllegalArgumentException("Invalid backup section 'localPlaylists' at row $i (total ${lists.length()} rows): negative 'created'")
+                }
+            }
+            val itemsArr = p.opt("items") as? JSONArray
+                ?: throw IllegalArgumentException("Invalid backup section 'localPlaylists' at row $i (total ${lists.length()} rows): missing or non-array 'items'")
+            if (itemsArr.length() > MAX_ITEMS_PER_LIST) {
+                throw IllegalArgumentException(
+                    "Invalid backup section 'localPlaylists' at row $i (total ${lists.length()} rows): item count ${itemsArr.length()} exceeds limit $MAX_ITEMS_PER_LIST",
+                )
+            }
+            val parsedItems = ArrayList<LocalItem>(itemsArr.length())
+            for (j in 0 until itemsArr.length()) {
+                parsedItems += parseItemStrict(itemsArr.opt(j), "localPlaylists", i, lists.length(), j)
+            }
+            parsedLists += LocalPlaylist(id, name, parsedItems, created)
+        }
+
         val parsedAdds = LinkedHashMap<String, List<LocalItem>>()
-        adds.keys().forEach { id ->
-            items(adds.optJSONArray(id)).takeIf { it.isNotEmpty() }?.let { parsedAdds[id] = it }
+        if (o.has("additions") && !o.isNull("additions")) {
+            val adds = o.opt("additions") as? JSONObject
+                ?: throw IllegalArgumentException("Invalid backup section 'localPlaylists.additions': expected JSON object")
+            val addCount = adds.length()
+            if (addCount > MAX_PLAYLISTS) {
+                throw IllegalArgumentException("Invalid backup section 'localPlaylists.additions' (total $addCount rows): exceeds limit $MAX_PLAYLISTS")
+            }
+            var addRow = 0
+            val addKeys = adds.keys()
+            while (addKeys.hasNext()) {
+                val playlistId = addKeys.next()
+                if (playlistId.isBlank()) {
+                    throw IllegalArgumentException("Invalid backup section 'localPlaylists.additions' at row $addRow (total $addCount rows): blank playlist id")
+                }
+                val arr = adds.opt(playlistId) as? JSONArray
+                    ?: throw IllegalArgumentException("Invalid backup section 'localPlaylists.additions' at row $addRow (total $addCount rows): expected JSON array")
+                if (arr.length() > MAX_ITEMS_PER_LIST) {
+                    throw IllegalArgumentException("Invalid backup section 'localPlaylists.additions' at row $addRow (total $addCount rows): item count exceeds limit")
+                }
+                val list = ArrayList<LocalItem>(arr.length())
+                for (j in 0 until arr.length()) {
+                    list += parseItemStrict(arr.opt(j), "localPlaylists.additions", addRow, addCount, j)
+                }
+                if (list.isNotEmpty()) parsedAdds[playlistId] = list
+                addRow++
+            }
         }
+        return ParsedBackup(parsedLists, parsedAdds)
+    }
+
+    /** Applies an already-validated [ParsedBackup] snapshot. */
+    internal fun applyParsed(parsed: ParsedBackup, replace: Boolean): Int {
         var count = 0
         update(allowOverwriteAfterReadError = replace, throwOnWriteFailure = true) {
             if (replace) {
                 playlists.clear()
                 additions.clear()
             }
-            for (p in parsedLists) {
+            for (p in parsed.playlists) {
                 val existing = playlists[p.id]
                 playlists[p.id] = if (existing == null || replace) {
                     p
@@ -303,7 +420,7 @@ object LocalPlaylists {
                     existing.copy(items = distinctPlaylistItems(existing.items + p.items))
                 }
             }
-            for ((id, extra) in parsedAdds) {
+            for ((id, extra) in parsed.additions) {
                 val existing = additions[id].orEmpty()
                 additions[id] = if (replace) extra else distinctPlaylistItems(existing + extra)
             }
@@ -311,6 +428,12 @@ object LocalPlaylists {
         }
         return count
     }
+
+    /**
+     * Strictly validates then merges or replaces local playlists from a backup JSON snapshot.
+     * Returns the count of playlists present after import.
+     */
+    fun importJson(text: String, replace: Boolean): Int = applyParsed(parseStrict(text), replace)
 }
 
 internal fun movePlaylistItem(items: List<LocalItem>, key: String, delta: Int): List<LocalItem> {

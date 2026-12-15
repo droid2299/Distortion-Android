@@ -134,6 +134,60 @@ object ListenHistory {
         )
     }.getOrNull()
 
+    /**
+     * Strictly parses and validates a single JSONL listen record for backup import.
+     * Throws [IllegalArgumentException] on malformed JSON, missing/invalid fields, unknown source enum,
+     * or durations below [MIN_PLAYED_MS].
+     */
+    internal fun parseLineStrict(line: String): Listen {
+        val o = try {
+            JSONObject(line)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("malformed JSON listen record", e)
+        }
+        val atNum = o.opt("at") as? Number ?: throw IllegalArgumentException("missing numeric 'at'")
+        val atMs = atNum.toLong()
+        if (atMs < 0L) throw IllegalArgumentException("negative 'at' timestamp")
+        val key = (o.opt("key") as? String)?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("missing or blank 'key'")
+        val title = (o.opt("title") as? String)?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("missing or blank 'title'")
+        fun optStringStrict(field: String): String {
+            if (!o.has(field) || o.isNull(field)) return ""
+            return o.opt(field) as? String ?: throw IllegalArgumentException("non-string '$field'")
+        }
+        val artist = optStringStrict("artist")
+        val album = optStringStrict("album")
+        val cover = optStringStrict("cover")
+        val trackId = optStringStrict("trackId")
+        val msNum = o.opt("ms") as? Number ?: throw IllegalArgumentException("missing numeric 'ms'")
+        val playedMs = msNum.toLong()
+        if (playedMs < MIN_PLAYED_MS) throw IllegalArgumentException("'ms' below minimum ($MIN_PLAYED_MS)")
+        val srcRaw = o.opt("src") as? String ?: throw IllegalArgumentException("missing string 'src'")
+        val source = Source.entries.firstOrNull { it.name == srcRaw }
+            ?: throw IllegalArgumentException("unknown listen source '$srcRaw'")
+        val parsedArtists: List<String>? = if (o.has("artists") && !o.isNull("artists")) {
+            val arr = o.opt("artists") as? JSONArray ?: throw IllegalArgumentException("non-array 'artists'")
+            List(arr.length()) { idx ->
+                arr.opt(idx) as? String ?: throw IllegalArgumentException("non-string artist at index $idx")
+            }.filter { it.isNotBlank() }
+        } else {
+            null
+        }
+        return Listen(
+            atMs = atMs,
+            key = key,
+            title = title,
+            artist = artist,
+            album = album,
+            cover = cover,
+            playedMs = playedMs,
+            source = source,
+            artists = parsedArtists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()),
+            spotifyTrackId = trackId,
+        )
+    }
+
     fun record(listen: Listen, guest: Boolean = false, expectedOwnerKey: String? = null) {
         if (listen.playedMs < MIN_PLAYED_MS || listen.title.isBlank()) return
         val f = (if (guest) guestFile else file) ?: return

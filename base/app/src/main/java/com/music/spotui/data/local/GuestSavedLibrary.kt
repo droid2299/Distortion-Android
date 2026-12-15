@@ -152,21 +152,70 @@ class GuestSavedLibraryStore(
             }.distinctBy { it.uri }
         }
 
+        /**
+         * Strictly decodes and validates every bookmark record for backup import without dropping
+         * invalid rows or silently truncating past [LIMIT].
+         */
+        internal fun decodeValidated(raw: String): List<CatalogueEntry> {
+            val array = try {
+                JSONArray(raw)
+            } catch (e: Exception) {
+                throw IllegalArgumentException("Invalid backup section 'guestSaved': expected JSON array", e)
+            }
+            val total = array.length()
+            if (total > LIMIT) {
+                throw IllegalArgumentException("Invalid backup section 'guestSaved' (total $total rows): exceeds limit $LIMIT")
+            }
+            val result = ArrayList<CatalogueEntry>(total)
+            for (index in 0 until total) {
+                val value = array.opt(index) as? JSONObject
+                    ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): expected JSON object")
+                val uri = value.opt("uri") as? String
+                    ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): missing string 'uri'")
+                val title = value.opt("title") as? String
+                    ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): missing string 'title'")
+                val subtitle = if (!value.has("subtitle") || value.isNull("subtitle")) "" else {
+                    value.opt("subtitle") as? String
+                        ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): non-string 'subtitle'")
+                }
+                val image = if (!value.has("image") || value.isNull("image")) "" else {
+                    value.opt("image") as? String
+                        ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): non-string 'image'")
+                }
+                val kindRaw = value.opt("kind") as? String
+                    ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): missing string 'kind'")
+                val kind = CatalogueKind.entries.firstOrNull { it.name == kindRaw }
+                    ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): unknown kind '$kindRaw'")
+                val entry = CatalogueEntry(uri, title, subtitle, image, kind)
+                if (!valid(entry)) {
+                    throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): invalid bookmark identifier or field bounds")
+                }
+                result += entry
+            }
+            return result.distinctBy { it.uri }
+        }
+
         internal fun decode(raw: String): List<CatalogueEntry> = runCatching { decodeStrict(raw) }.getOrDefault(emptyList())
     }
 }
 
 object GuestSavedLibrary {
+    private val lock = Any()
+    private var currentFile: File? = null
     lateinit var store: GuestSavedLibraryStore
         private set
 
-    fun init(context: Context) {
-        if (!::store.isInitialized) {
-            val app = context.applicationContext
-            store = GuestSavedLibraryStore(
-                file = File(app.filesDir, GuestSavedLibraryStore.FILE_NAME),
-                legacyPreferences = app.getSharedPreferences(GuestSavedLibraryStore.LEGACY_PREFS_NAME, Context.MODE_PRIVATE),
-            )
-        }
+    fun init(context: Context) = synchronized(lock) {
+        val app = context.applicationContext
+        val nextFile = File(app.filesDir, GuestSavedLibraryStore.FILE_NAME)
+        val sameTarget = ::store.isInitialized && runCatching {
+            currentFile?.canonicalFile == nextFile.canonicalFile
+        }.getOrDefault(false)
+        if (sameTarget) return@synchronized
+        currentFile = nextFile
+        store = GuestSavedLibraryStore(
+            file = nextFile,
+            legacyPreferences = app.getSharedPreferences(GuestSavedLibraryStore.LEGACY_PREFS_NAME, Context.MODE_PRIVATE),
+        )
     }
 }

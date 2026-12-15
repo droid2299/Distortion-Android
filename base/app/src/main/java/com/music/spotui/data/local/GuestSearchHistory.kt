@@ -19,7 +19,9 @@ class GuestSearchHistory(context: Context) {
 
     companion object {
         private const val KEY = "queries"
-        private const val LIMIT = 20
+        internal const val LIMIT = 20
+        internal const val MIN_TERM_LENGTH = 2
+        internal const val MAX_TERM_LENGTH = 200
         internal fun merge(current: List<String>, query: String): List<String> {
             val value = query.trim().take(200)
             if (value.length < 2) return current

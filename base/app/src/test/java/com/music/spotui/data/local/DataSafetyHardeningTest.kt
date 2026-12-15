@@ -264,17 +264,23 @@ class DataSafetyHardeningTest {
         LocalPlaylists.create("Original Playlist")
         LocalPlaylists.flushPendingWrites()
 
+        val moodBlocker = File(ctx.filesDir, "mood_tags.json")
         try {
+            // Block mood_tags.json with a non-empty directory so a valid backup fails on real I/O
+            // AFTER listens and playlists have been written, verifying rollback of earlier stores.
+            moodBlocker.delete()
+            moodBlocker.mkdirs()
+            File(moodBlocker, "lock").writeText("block")
             val failingPayload = BackupPayload(
                 isGuestScope = false,
                 accountOwnerHash = ListeningBackup.hashAccountOwner(rollbackOwnerKey),
                 accountListens = listOf(ListenHistory.serialize(sampleListen("New Track"))),
                 localPlaylistsJson = """{"version":1,"playlists":[{"id":"new","name":"New Playlist","created":1,"items":[]}],"additions":{}}""",
-                moodTagsJson = "{malformed mood json",
+                moodTagsJson = """{"k1":["CHILL"]}""",
             )
             try {
                 ListeningBackup.restoreSnapshot(ctx, failingPayload, isGuest = false, mode = BackupRestoreMode.REPLACE)
-                fail("Expected IO_ERROR on malformed mood tags failure")
+                fail("Expected IO_ERROR when mood tags persistence fails")
             } catch (e: BackupException) {
                 assertEquals(BackupErrorCode.IO_ERROR, e.code)
             }
@@ -282,6 +288,7 @@ class DataSafetyHardeningTest {
             assertEquals(listOf("Original Track"), ListenHistory.all().map { it.title })
             assertEquals(listOf("Original Playlist"), LocalPlaylists.list().map { it.name })
         } finally {
+            moodBlocker.deleteRecursively()
             com.music.spotui.data.api.ProfileCache.setIdForTest(null)
             dir.deleteRecursively()
             ListenHistory.clear()
@@ -1016,6 +1023,245 @@ class DataSafetyHardeningTest {
             ListeningBackup.onBeforeSnapshotReturnForTest = null
             dir.deleteRecursively()
             File(filesDir, "listen-history").deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
+
+    @Test
+    fun bug005A_invalidRowsOrUnknownSchemaKeepAllStoresByteIdenticalAndNameSection() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir.apply { mkdirs() }
+        ListenHistory.init(ctx)
+        ListenHistory.clear()
+        ListenHistory.importListens(
+            listOf(sampleListen("Keep Guest Song", at = 1_700_010_000_000L)),
+            guest = true,
+            replace = true,
+        )
+
+        val dir = File(ctx.cacheDir, "bug005a_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.create("Keep Playlist")
+            LocalPlaylists.flushPendingWrites()
+        }
+
+        GuestSavedLibrary.init(ctx)
+        val keptBookmark = com.music.spotui.data.catalogue.CatalogueEntry(
+            uri = "spotify:track:${"K".repeat(22)}",
+            title = "Keep Bookmark",
+            subtitle = "Artist",
+            image = "",
+            kind = com.music.spotui.data.catalogue.CatalogueKind.TRACK,
+        )
+        GuestSavedLibrary.store.importEntries(listOf(keptBookmark), replace = true)
+        val searchStore = GuestSearchHistory(ctx)
+        searchStore.clear()
+        searchStore.add("keep search")
+        com.music.spotui.data.ai.MoodTagStore.importJson(ctx, """{"keep-track":["CHILL"]}""", replace = true)
+
+        val guestHistoryFile = File(filesDir, "guest_listen_history.jsonl")
+        val guestSavedFile = File(filesDir, GuestSavedLibraryStore.FILE_NAME)
+        val moodFile = File(filesDir, "mood_tags.json")
+        val historyBytes = guestHistoryFile.readBytes()
+        val playlistBytes = plFile.readBytes()
+        val savedBytes = guestSavedFile.readBytes()
+        val moodBytes = moodFile.readBytes()
+
+        fun assertAllStoresByteIdentical() {
+            assertTrue("guest_listen_history.jsonl changed", historyBytes.contentEquals(guestHistoryFile.readBytes()))
+            assertTrue("local_playlists.json changed", playlistBytes.contentEquals(plFile.readBytes()))
+            assertTrue("guest_saved_library.json changed", savedBytes.contentEquals(guestSavedFile.readBytes()))
+            assertTrue("mood_tags.json changed", moodBytes.contentEquals(moodFile.readBytes()))
+            assertEquals(listOf("keep search"), searchStore.read())
+        }
+
+        val validListenLine = ListenHistory.serialize(sampleListen("Valid Row", at = 1_700_010_060_000L))
+        val badListenLine = """{"at":1700010120000,"key":"bad","title":"Broken","ms":60000,"src":"UNKNOWN_ENUM"}"""
+        val badBookmarkJson = """[{"uri":"https://evil.example/not-spotify","title":"Bad","subtitle":"","image":"","kind":"TRACK"}]"""
+
+        try {
+            // 1. Authenticated fixture with one broken listen AND one invalid bookmark -> rejected naming guestListens.
+            val brokenBoth = BackupPayload(
+                isGuestScope = true,
+                guestListens = listOf(validListenLine, badListenLine),
+                guestSavedJson = badBookmarkJson,
+                localPlaylistsJson = """{"version":1,"playlists":[],"additions":{}}""",
+                moodTagsJson = """{"other":["HAPPY"]}""",
+            )
+            val encryptedBroken = ListeningBackup.encrypt(brokenBoth, "bug005-passphrase", iterations = 10_000)
+            val decryptedBroken = ListeningBackup.decrypt(encryptedBroken, "bug005-passphrase")
+            try {
+                ListeningBackup.restoreSnapshot(ctx, decryptedBroken, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                fail("Expected INVALID_FORMAT for broken listen row")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.INVALID_FORMAT, e.code)
+                assertTrue("Error must name guestListens section: ${e.message}", e.message!!.contains("guestListens"))
+                assertTrue("Error must include row count: ${e.message}", e.message!!.contains("2"))
+            }
+            assertAllStoresByteIdentical()
+
+            // 2. Valid listens + invalid bookmark -> rejected naming guestSaved with row count, zero mutations.
+            val brokenBookmark = BackupPayload(
+                isGuestScope = true,
+                guestListens = listOf(validListenLine),
+                guestSavedJson = badBookmarkJson,
+            )
+            try {
+                ListeningBackup.restoreSnapshot(ctx, brokenBookmark, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                fail("Expected INVALID_FORMAT for invalid bookmark row")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.INVALID_FORMAT, e.code)
+                assertTrue("Error must name guestSaved section: ${e.message}", e.message!!.contains("guestSaved"))
+                assertTrue("Error must include row count: ${e.message}", e.message!!.contains("1"))
+            }
+            assertAllStoresByteIdentical()
+
+            // 3. Unsupported localPlaylists schema version -> rejected naming localPlaylists, zero mutations.
+            val badPlaylistVersion = BackupPayload(
+                isGuestScope = true,
+                guestListens = listOf(validListenLine),
+                localPlaylistsJson = """{"version":999,"playlists":[],"additions":{}}""",
+            )
+            try {
+                ListeningBackup.restoreSnapshot(ctx, badPlaylistVersion, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                fail("Expected INVALID_FORMAT for unsupported playlist schema version")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.INVALID_FORMAT, e.code)
+                assertTrue("Error must name localPlaylists section: ${e.message}", e.message!!.contains("localPlaylists"))
+            }
+            assertAllStoresByteIdentical()
+
+            // 4. Unknown TrackMood enum in moodTagsJson -> rejected naming moodTags, zero mutations.
+            val badMood = BackupPayload(
+                isGuestScope = true,
+                guestListens = listOf(validListenLine),
+                moodTagsJson = """{"k1":["NOT_A_VALID_MOOD"]}""",
+            )
+            try {
+                ListeningBackup.restoreSnapshot(ctx, badMood, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                fail("Expected INVALID_FORMAT for unknown mood enum")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.INVALID_FORMAT, e.code)
+                assertTrue("Error must name moodTags section: ${e.message}", e.message!!.contains("moodTags"))
+            }
+            assertAllStoresByteIdentical()
+
+            // 5. Invalid guestSearches row -> rejected naming guestSearches with row count, zero mutations.
+            val badSearch = BackupPayload(
+                isGuestScope = true,
+                guestListens = listOf(validListenLine),
+                guestSearches = listOf("ok term", "x"),
+            )
+            try {
+                ListeningBackup.restoreSnapshot(ctx, badSearch, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                fail("Expected INVALID_FORMAT for invalid search term")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.INVALID_FORMAT, e.code)
+                assertTrue("Error must name guestSearches section: ${e.message}", e.message!!.contains("guestSearches"))
+                assertTrue("Error must include row count: ${e.message}", e.message!!.contains("2"))
+            }
+            assertAllStoresByteIdentical()
+
+            // 6. Unknown top-level schema key rejected on parse naming the unknown section.
+            try {
+                BackupPayload.fromJson("""{"version":1,"isGuestScope":true,"guestListens":[],"futureSection":[1,2]}""")
+                fail("Expected INVALID_FORMAT for unknown schema section")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.INVALID_FORMAT, e.code)
+                assertTrue("Error must name unknown section: ${e.message}", e.message!!.contains("futureSection"))
+            }
+
+            // 7. Missing required scoped listens array rejected naming guestListens, zero mutations.
+            val missingRequired = BackupPayload.fromJson("""{"version":1,"isGuestScope":true}""")
+            try {
+                ListeningBackup.restoreSnapshot(ctx, missingRequired, isGuest = true, mode = BackupRestoreMode.REPLACE)
+                fail("Expected INVALID_FORMAT for missing required guestListens array")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.INVALID_FORMAT, e.code)
+                assertTrue("Error must name guestListens section: ${e.message}", e.message!!.contains("guestListens"))
+            }
+            assertAllStoresByteIdentical()
+        } finally {
+            dir.deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
+
+    @Test
+    fun bug005B_explicitEmptySectionClearsWhileAbsentOptionalMoodAndSectionsArePreserved() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir.apply { mkdirs() }
+        ListenHistory.init(ctx)
+        ListenHistory.clear()
+        ListenHistory.importListens(
+            listOf(sampleListen("Old Guest Song", at = 1_700_011_000_000L)),
+            guest = true,
+            replace = true,
+        )
+
+        val dir = File(ctx.cacheDir, "bug005b_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.create("Preserved Playlist")
+            LocalPlaylists.flushPendingWrites()
+        }
+
+        GuestSavedLibrary.init(ctx)
+        val existingBookmark = com.music.spotui.data.catalogue.CatalogueEntry(
+            uri = "spotify:track:${"P".repeat(22)}",
+            title = "Bookmark To Clear",
+            subtitle = "Artist",
+            image = "",
+            kind = com.music.spotui.data.catalogue.CatalogueKind.TRACK,
+        )
+        GuestSavedLibrary.store.importEntries(listOf(existingBookmark), replace = true)
+        val searchStore = GuestSearchHistory(ctx)
+        searchStore.clear()
+        searchStore.add("preserved search")
+        assertTrue(com.music.spotui.data.ai.MoodTagStore.importJson(ctx, """{"keep-mood":["DARK"]}""", replace = true))
+
+        try {
+            // Archive has EXPLICIT valid empty guestListens ([]) and guestSavedJson ("[]"),
+            // while moodTagsJson, localPlaylistsJson, and guestSearches are ABSENT.
+            val parsedPartial = BackupPayload.fromJson(
+                """{"version":1,"exportedAtMs":1700011060000,"isGuestScope":true,"guestListens":[],"guestSavedJson":"[]"}""",
+            )
+            assertFalse(parsedPartial.hasGuestSearches)
+            assertEquals("", parsedPartial.moodTagsJson)
+            assertEquals("", parsedPartial.localPlaylistsJson)
+
+            val result = ListeningBackup.restoreSnapshot(ctx, parsedPartial, isGuest = true, mode = BackupRestoreMode.REPLACE)
+            // Explicitly empty scoped sections are cleared:
+            assertEquals(0, result.listensInStore)
+            assertEquals(0, ListenHistory.allGuest().size)
+            assertEquals(0, result.savedBookmarksInStore)
+            assertEquals(0, GuestSavedLibrary.store.entries.value.size)
+
+            // Absent optional sections are preserved intact:
+            assertEquals(1, result.playlistsInStore)
+            assertEquals(listOf("Preserved Playlist"), LocalPlaylists.list().map { it.name })
+            assertEquals(1, result.searchesInStore)
+            assertEquals(listOf("preserved search"), searchStore.read())
+            assertFalse(result.moodTagsRestored)
+            val preservedMoodJson = org.json.JSONObject(File(filesDir, "mood_tags.json").readText())
+            assertEquals("DARK", preservedMoodJson.getJSONArray("keep-mood").getString(0))
+
+            // Explicit valid empty moodTagsJson ("{}"), localPlaylistsJson, and guestSearches ([]) DO clear on REPLACE:
+            val parsedExplicitEmpty = BackupPayload.fromJson(
+                """{"version":1,"exportedAtMs":1700011120000,"isGuestScope":true,"guestListens":[],"localPlaylistsJson":"{\"version\":1,\"playlists\":[],\"additions\":{}}","guestSearches":[],"moodTagsJson":"{}"}""",
+            )
+            val cleared = ListeningBackup.restoreSnapshot(ctx, parsedExplicitEmpty, isGuest = true, mode = BackupRestoreMode.REPLACE)
+            assertEquals(0, cleared.playlistsInStore)
+            assertEquals(0, LocalPlaylists.list().size)
+            assertEquals(0, cleared.searchesInStore)
+            assertTrue(searchStore.read().isEmpty())
+            assertTrue(cleared.moodTagsRestored)
+            assertEquals(0, org.json.JSONObject(File(filesDir, "mood_tags.json").readText()).length())
+        } finally {
+            dir.deleteRecursively()
             ListenHistory.clear()
         }
     }
