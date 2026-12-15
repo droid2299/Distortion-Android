@@ -13,7 +13,7 @@ import androidx.compose.ui.test.performScrollToNode
 import com.music.spotui.data.local.DuplicatePlaylistEntry
 import com.music.spotui.data.local.HygieneReport
 import com.music.spotui.data.local.StaleDownloadEntry
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,12 +27,12 @@ class HygieneUiTest {
     val rule = createComposeRule()
 
     @Test
-    fun rendersIssuesAndTriggersDuplicateCleanup() {
-        var cleanedDupes = false
+    fun requiresSelectionAndConfirmationBeforeRemovingDuplicates() {
+        var cleanedEntries: List<DuplicatePlaylistEntry> = emptyList()
+        val firstDup = DuplicatePlaylistEntry("p1", "Workout", "k2", "Blinding Lights", "The Weeknd")
+        val secondDup = DuplicatePlaylistEntry("p1", "Workout", "k3", "Save Your Tears", "The Weeknd")
         val report = HygieneReport(
-            duplicatePlaylistTracks = listOf(
-                DuplicatePlaylistEntry("p1", "Workout", "k2", "Blinding Lights", "The Weeknd"),
-            ),
+            duplicatePlaylistTracks = listOf(firstDup, secondDup),
             missingPlaylistEntries = emptyList(),
             staleDownloads = listOf(
                 StaleDownloadEntry("t1", "Old Song", "Artist", 10L * 1024L * 1024L, 75),
@@ -51,7 +51,7 @@ class HygieneUiTest {
                     isGuest = false,
                     onBack = {},
                     onRescan = {},
-                    onCleanDuplicates = { cleanedDupes = true },
+                    onCleanDuplicates = { cleanedEntries = it },
                     onPruneMissing = {},
                     onCleanStaleDownloads = {},
                 )
@@ -59,9 +59,18 @@ class HygieneUiTest {
         }
 
         rule.onAllNodesWithText("Library Hygiene").onFirst().assertIsDisplayed()
-        rule.onNodeWithText("2 cleanup opportunities found").assertIsDisplayed()
-        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Remove duplicates"))
-        rule.onNodeWithText("Remove duplicates").performClick()
-        assertTrue(cleanedDupes)
+        rule.onNodeWithText("3 cleanup opportunities found").assertIsDisplayed()
+
+        // Uncheck the second duplicate so only the first is removed.
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Remove selected (2)"))
+        rule.onNodeWithText("Save Your Tears · Workout").performClick()
+        rule.onNodeWithText("Remove selected (1)").performClick()
+
+        // Confirmation dialog must appear and nothing should be cleaned until confirmed.
+        assertEquals(emptyList<DuplicatePlaylistEntry>(), cleanedEntries)
+        rule.onNodeWithText("Confirm cleanup").assertIsDisplayed()
+        rule.onNodeWithText("Remove").performClick()
+
+        assertEquals(listOf(firstDup), cleanedEntries)
     }
 }

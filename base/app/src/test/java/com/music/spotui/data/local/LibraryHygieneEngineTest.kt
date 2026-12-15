@@ -3,6 +3,7 @@ package com.music.spotui.data.local
 import android.net.Uri
 import com.music.spotui.data.offline.OfflineTrack
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -14,14 +15,22 @@ import org.robolectric.annotation.Config
 class LibraryHygieneEngineTest {
 
     @Test
-    fun normalizeTitleStripsRemasterDeluxeAndFeatMarkers() {
-        assertEquals("bohemian rhapsody", LibraryHygieneEngine.normalizeTitle("Bohemian Rhapsody (Remastered 2011)"))
-        assertEquals("bohemian rhapsody", LibraryHygieneEngine.normalizeTitle("Bohemian Rhapsody - Radio Edit"))
-        assertEquals("starboy", LibraryHygieneEngine.normalizeTitle("Starboy [Deluxe] feat. Daft Punk"))
+    fun normalizeTitlePreservesDistinctEditionsLikeLiveRadioEditAndRemastered() {
+        val studio = LibraryHygieneEngine.normalizeTitle("Bohemian Rhapsody")
+        val live = LibraryHygieneEngine.normalizeTitle("Bohemian Rhapsody (Live)")
+        val radioEdit = LibraryHygieneEngine.normalizeTitle("Bohemian Rhapsody - Radio Edit")
+        val remaster = LibraryHygieneEngine.normalizeTitle("Bohemian Rhapsody (Remastered 2011)")
+
+        assertEquals("bohemian rhapsody", studio)
+        assertNotEquals(studio, live)
+        assertNotEquals(studio, radioEdit)
+        assertNotEquals(studio, remaster)
+        // Case/punctuation differences alone still normalize cleanly.
+        assertEquals(studio, LibraryHygieneEngine.normalizeTitle("  Bohemian   Rhapsody! "))
     }
 
     @Test
-    fun auditDetectsDuplicatesMissingLinksStaleDownloadsAndLocalDupes() {
+    fun auditPreservesLiveAndRemasterVariantsAndIgnoresUnknownUriErrors() {
         val now = 1_800_000_000_000L
         val oldMs = now - 90L * 86_400_000L
         val recentMs = now - 10L * 86_400_000L
@@ -31,9 +40,16 @@ class LibraryHygieneEngineTest {
             name = "Road Trip",
             createdAt = now,
             items = listOf(
-                LocalItem("k1", "file:///music/a.flac", "Dreams", "Fleetwood Mac", "Rumours", 257_000L, ""),
-                LocalItem("k2", "file:///music/a_remaster.flac", "Dreams (Remastered 2004)", "Fleetwood Mac", "Rumours", 257_500L, ""),
+                LocalItem("k1", "file:///music/dreams.flac", "Dreams", "Fleetwood Mac", "Rumours", 257_000L, ""),
+                // Exact duplicate (same title/artist/duration) -> flagged
+                LocalItem("k2", "file:///music/dreams_copy.flac", "dreams!", "Fleetwood Mac", "Rumours", 257_500L, ""),
+                // Distinct Live & Remastered editions -> MUST NOT be flagged as duplicates
+                LocalItem("k_live", "file:///music/dreams_live.flac", "Dreams (Live)", "Fleetwood Mac", "Live", 290_000L, ""),
+                LocalItem("k_remaster", "file:///music/dreams_2004.flac", "Dreams (Remastered 2004)", "Fleetwood Mac", "Rumours", 257_000L, ""),
+                // Confirmed missing file -> flagged
                 LocalItem("k3", "file:///music/deleted.mp3", "Ghost Track", "Unknown", "", 180_000L, ""),
+                // Permission/provider error (UNKNOWN) -> MUST NOT be flagged as missing
+                LocalItem("k4", "content://media/external/audio/media/999", "Permission Gated", "Artist", "", 200_000L, ""),
             ),
         )
 
@@ -65,7 +81,8 @@ class LibraryHygieneEngineTest {
 
         val locals = listOf(
             LocalTrack(1L, Uri.parse("content://media/1"), "Dreams", "Fleetwood Mac", "Rumours", 257_000L, Uri.EMPTY, folder = "Music/A"),
-            LocalTrack(2L, Uri.parse("content://media/2"), "Dreams (Remastered)", "Fleetwood Mac", "Rumours", 258_000L, Uri.EMPTY, folder = "Music/B"),
+            LocalTrack(2L, Uri.parse("content://media/2"), "Dreams", "Fleetwood Mac", "Rumours", 258_000L, Uri.EMPTY, folder = "Music/B"),
+            LocalTrack(3L, Uri.parse("content://media/3"), "Dreams (Live)", "Fleetwood Mac", "Live", 258_000L, Uri.EMPTY, folder = "Music/C"),
         )
 
         val report = LibraryHygieneEngine.audit(
@@ -75,17 +92,21 @@ class LibraryHygieneEngineTest {
             listens = listens,
             isGuest = false,
             nowMs = now,
-            uriExists = { it != "file:///music/deleted.mp3" },
+            uriPresence = { uri ->
+                when (uri) {
+                    "file:///music/deleted.mp3" -> UriPresence.MISSING
+                    "content://media/external/audio/media/999" -> UriPresence.UNKNOWN
+                    else -> UriPresence.EXISTS
+                }
+            },
         )
 
-        assertEquals(1, report.duplicatePlaylistTracks.size)
-        assertEquals("k2", report.duplicatePlaylistTracks.first().itemKey)
-        assertEquals(1, report.missingPlaylistEntries.size)
-        assertEquals("k3", report.missingPlaylistEntries.first().itemKey)
-        assertEquals(1, report.staleDownloads.size)
-        assertEquals("t_stale", report.staleDownloads.first().trackId)
+        assertEquals(listOf("k2"), report.duplicatePlaylistTracks.map { it.itemKey })
+        assertEquals(listOf("k3"), report.missingPlaylistEntries.map { it.itemKey })
+        assertEquals(listOf("t_stale"), report.staleDownloads.map { it.trackId })
         assertEquals(10L * 1024L * 1024L, report.reclaimableBytes)
         assertEquals(1, report.duplicateLocalFiles.size)
+        assertEquals(2, report.duplicateLocalFiles.first().paths.size)
         assertTrue(report.healthScore in 1..99)
     }
 

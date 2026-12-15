@@ -7,7 +7,18 @@ import com.music.spotui.data.offline.OfflineTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
 import kotlin.math.abs
+
+/**
+ * Tri-state URI existence check so transient permission or provider failures
+ * ([UNKNOWN]) are never mistaken for confirmed-deleted files ([MISSING]).
+ */
+enum class UriPresence {
+    EXISTS,
+    MISSING,
+    UNKNOWN,
+}
 
 data class DuplicatePlaylistEntry(
     val playlistId: String,
@@ -74,31 +85,21 @@ object LibraryHygieneEngine {
     private const val DAY_MS = 86_400_000L
     private const val DUPLICATE_DURATION_TOLERANCE_MS = 3_000L
 
-    private val PAREN_EDITION_RE = Regex(
-        """[\(\[]\s*(?:remaster(?:ed)?|deluxe|bonus|radio\s*edit|live|mono|stereo|explicit|clean|version|edit|feat\.?|ft\.?)[^\)\]]*[\)\]]""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val DASH_EDITION_RE = Regex(
-        """\s*[-–—]\s*(?:remaster(?:ed)?|deluxe|radio\s*edit|single\s*version|album\s*version|live|bonus\s*track|\d{4}\s*remaster).*$""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val FEAT_SUFFIX_RE = Regex("""\s+(?:feat\.?|ft\.?|featuring)\s+.*$""", RegexOption.IGNORE_CASE)
     private val NON_ALNUM_RE = Regex("""[^\p{L}\p{Nd}\s]""")
     private val MULTISPACE_RE = Regex("""\s+""")
 
+    /**
+     * Conservative title normalization: folds case, punctuation, and whitespace only.
+     * Deliberately preserves edition markers (Live, Radio Edit, Remastered, Acoustic, Remix, etc.)
+     * so distinct recordings are never collapsed as duplicates.
+     */
     fun normalizeTitle(raw: String): String {
-        var s = raw.trim()
-        s = PAREN_EDITION_RE.replace(s, " ")
-        s = DASH_EDITION_RE.replace(s, " ")
-        s = FEAT_SUFFIX_RE.replace(s, " ")
-        s = NON_ALNUM_RE.replace(s, " ")
+        val s = NON_ALNUM_RE.replace(raw.trim(), " ")
         return MULTISPACE_RE.replace(s, " ").trim().lowercase()
     }
 
     fun normalizeArtist(raw: String): String {
-        var s = raw.substringBefore(",").trim()
-        s = FEAT_SUFFIX_RE.replace(s, " ")
-        s = NON_ALNUM_RE.replace(s, " ")
+        val s = NON_ALNUM_RE.replace(raw.trim(), " ")
         return MULTISPACE_RE.replace(s, " ").trim().lowercase()
     }
 
@@ -121,7 +122,7 @@ object LibraryHygieneEngine {
             listens = listens,
             isGuest = isGuest,
             nowMs = System.currentTimeMillis(),
-            uriExists = { uriStr -> checkUriExists(context, uriStr) },
+            uriPresence = { uriStr -> checkUriPresence(context, uriStr) },
         )
     }
 
@@ -133,18 +134,18 @@ object LibraryHygieneEngine {
         listens: List<ListenHistory.Listen>,
         isGuest: Boolean,
         nowMs: Long = System.currentTimeMillis(),
-        uriExists: (String) -> Boolean = { true },
+        uriPresence: (String) -> UriPresence = { UriPresence.EXISTS },
     ): HygieneReport {
         val dupPlaylistEntries = mutableListOf<DuplicatePlaylistEntry>()
         val missingEntries = mutableListOf<MissingPlaylistEntry>()
 
         for (playlist in playlists) {
             val seenUris = HashSet<String>()
-            val seenFingerprints = HashSet<String>()
+            val seenByFingerprint = HashMap<String, MutableList<Long>>()
             for (item in playlist.items) {
                 val uriStr = item.uri.trim()
                 if (uriStr.startsWith("file://") || uriStr.startsWith("content://")) {
-                    if (!uriExists(uriStr)) {
+                    if (uriPresence(uriStr) == UriPresence.MISSING) {
                         missingEntries += MissingPlaylistEntry(
                             playlistId = playlist.id,
                             playlistName = playlist.name,
@@ -158,8 +159,18 @@ object LibraryHygieneEngine {
                 }
                 val fp = fingerprint(item.title, item.artist)
                 val isExactDup = uriStr.isNotEmpty() && !seenUris.add(uriStr)
-                val isFuzzyDup = fp != "::" && !seenFingerprints.add(fp)
-                if (isExactDup || isFuzzyDup) {
+                val isExactMetadataDup = if (fp != "::") {
+                    val prevDurations = seenByFingerprint.getOrPut(fp) { mutableListOf() }
+                    val matchesDuration = prevDurations.any { prevMs ->
+                        item.durationMs <= 0L || prevMs <= 0L ||
+                            abs(item.durationMs - prevMs) <= DUPLICATE_DURATION_TOLERANCE_MS
+                    }
+                    if (!matchesDuration) prevDurations += item.durationMs
+                    matchesDuration
+                } else {
+                    false
+                }
+                if (isExactDup || isExactMetadataDup) {
                     dupPlaylistEntries += DuplicatePlaylistEntry(
                         playlistId = playlist.id,
                         playlistName = playlist.name,
@@ -249,14 +260,53 @@ object LibraryHygieneEngine {
         )
     }
 
-    private fun checkUriExists(context: Context, uriStr: String): Boolean = runCatching {
-        val uri = Uri.parse(uriStr)
-        when (uri.scheme) {
-            "file" -> uri.path?.let { File(it).exists() } ?: false
-            "content" -> context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
-            else -> true
+    internal fun checkUriPresence(context: Context, uriStr: String): UriPresence {
+        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return UriPresence.UNKNOWN
+        return when (uri.scheme) {
+            "file" -> {
+                val path = uri.path ?: return UriPresence.UNKNOWN
+                try {
+                    val file = File(path)
+                    if (file.exists()) {
+                        UriPresence.EXISTS
+                    } else {
+                        val parent = file.parentFile
+                        // Only treat as confirmed missing if we can actually read the parent directory;
+                        // otherwise a storage permission gap could masquerade as a missing file.
+                        if (parent != null && parent.exists() && parent.canRead()) {
+                            UriPresence.MISSING
+                        } else {
+                            UriPresence.UNKNOWN
+                        }
+                    }
+                } catch (_: SecurityException) {
+                    UriPresence.UNKNOWN
+                } catch (_: Throwable) {
+                    UriPresence.UNKNOWN
+                }
+            }
+            "content" -> {
+                if (uri.authority == "media" && !LocalMusic.hasPermission(context)) {
+                    return UriPresence.UNKNOWN
+                }
+                try {
+                    val afd = context.contentResolver.openAssetFileDescriptor(uri, "r")
+                    if (afd != null) {
+                        afd.use { UriPresence.EXISTS }
+                    } else {
+                        UriPresence.UNKNOWN
+                    }
+                } catch (_: FileNotFoundException) {
+                    UriPresence.MISSING
+                } catch (_: SecurityException) {
+                    UriPresence.UNKNOWN
+                } catch (_: Throwable) {
+                    UriPresence.UNKNOWN
+                }
+            }
+            else -> UriPresence.EXISTS
         }
-    }.getOrDefault(false)
+    }
 
     /** Safe user-triggered cleanup: removes only the identified duplicate item keys from local playlists. */
     fun cleanDuplicatePlaylistEntries(entries: List<DuplicatePlaylistEntry>): Int {
