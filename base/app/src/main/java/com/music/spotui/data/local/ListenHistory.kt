@@ -1,10 +1,12 @@
 package com.music.spotui.data.local
 
 import android.content.Context
+import com.music.spotui.data.writeBytesSafely
 import com.music.spotui.data.writeTextSafely
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
 /**
  * Every listen on this phone, whatever the source (Spotify, downloads, local files), for the
@@ -52,12 +54,45 @@ object ListenHistory {
     val revision: kotlinx.coroutines.flow.StateFlow<Long> = changes
     private fun changed() { changes.value += 1 }
 
+    /** Signed-in account key that last requested [claim], or null if unowned/guest/test. */
+    private var expectedOwner: String? = null
+    /** Non-null when [claim] failed and reads/writes must stay blocked until retried cleanly. */
+    private var claimFailedKey: String? = null
+    /** Non-null when [park] failed to move the leaving account's history aside. */
+    private var parkFailedOwner: String? = null
+
+    /** Test hooks for deterministic fault injection (always reset on [init]). */
+    internal var allowFastRenameForTest: Boolean = true
+    internal var deleteFileForTest: (File) -> Boolean = { it.delete() }
+
     fun init(context: Context) = synchronized(lock) {
         file = File(context.filesDir, "listen_history.jsonl")
         guestFile = File(context.filesDir, "guest_listen_history.jsonl")
         loaded = null
         loadedGuest = null
+        expectedOwner = null
+        claimFailedKey = null
+        parkFailedOwner = null
+        allowFastRenameForTest = true
+        deleteFileForTest = { it.delete() }
     }
+
+    /**
+     * Account history reads and writes are allowed only when no ownership transfer is failed/blocked
+     * and, if an account owner was claimed, the on-disk owner stamp matches [expectedOwner].
+     */
+    private fun isAccountAccessAllowedLocked(): Boolean {
+        if (claimFailedKey != null) return false
+        if (parkFailedOwner != null) return false
+        val expected = expectedOwner ?: return true
+        return ownerKey() == expected
+    }
+
+    /** True when account history ownership is verified and not blocked by a failed transfer. */
+    fun isOwnerVerified(): Boolean = synchronized(lock) { isAccountAccessAllowedLocked() }
+
+    /** True when a prior [claim] failed and can be retried via [retryClaim]. */
+    fun hasPendingClaimRetry(): Boolean = synchronized(lock) { claimFailedKey != null }
 
     internal fun serialize(listen: Listen): String = JSONObject()
         .put("at", listen.atMs).put("key", listen.key).put("title", listen.title).put("artist", listen.artist)
@@ -81,6 +116,10 @@ object ListenHistory {
         val f = (if (guest) guestFile else file) ?: return
         val line = serialize(listen)
         synchronized(lock) {
+            if (!guest && !isAccountAccessAllowedLocked()) {
+                app.myspoti.host.android.Logbook.log("listen history write blocked: account ownership unverified")
+                return
+            }
             val appended = runCatching { f.appendText(line + "\n") }
             if (appended.isFailure) {
                 app.myspoti.host.android.Logbook.log("listen history not saved: ${appended.exceptionOrNull()?.message}")
@@ -138,8 +177,9 @@ object ListenHistory {
     private var loadedGuest: List<Listen>? = null
 
     fun all(): List<Listen> = synchronized(lock) {
+        if (!isAccountAccessAllowedLocked()) return emptyList()
         loaded?.let { return it }
-        val f = file?.takeIf { it.exists() } ?: return emptyList()
+        val f = file?.takeIf { it.isFile } ?: return emptyList()
         val compacted = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
         val list = compacted ?: read(f)
         loaded = list
@@ -158,7 +198,15 @@ object ListenHistory {
 
     private fun read(f: File): List<Listen> = f.readLines().mapNotNull(::parseLine)
 
-    fun clear() = synchronized(lock) { loaded = null; file?.delete(); owner()?.delete(); changed() }
+    fun clear() = synchronized(lock) {
+        loaded = null
+        expectedOwner = null
+        claimFailedKey = null
+        parkFailedOwner = null
+        file?.delete()
+        owner()?.delete()
+        changed()
+    }
 
     /**
      * Imports [incoming] listens into either the account history (`guest = false`) or guest
@@ -167,6 +215,9 @@ object ListenHistory {
      * Returns the number of entries in the resulting store.
      */
     fun importListens(incoming: List<Listen>, guest: Boolean, replace: Boolean): Int = synchronized(lock) {
+        if (!guest && !isAccountAccessAllowedLocked()) {
+            throw IOException("Account history ownership is not verified")
+        }
         val target = (if (guest) guestFile else file) ?: return@synchronized 0
         val valid = incoming.filter { it.playedMs >= MIN_PLAYED_MS && it.title.isNotBlank() }
         val base = if (replace) emptyList() else {
@@ -196,13 +247,65 @@ object ListenHistory {
     /** Current signed-in owner key stamped on account history, or null if unclaimed. */
     internal fun currentOwnerKey(): String? = synchronized(lock) { ownerKey() }
 
-    /** [from] is put after what [to] already holds (a copy left by an earlier move that went wrong), then removed. */
+    /**
+     * Atomically stages and verifies [from] into [to] without duplicating events across retries,
+     * and removes [from] only after [to] is verified on disk.
+     */
     private fun moveInto(from: File, to: File) {
+        if (!from.isFile) throw IOException("Source history file is not a regular file: ${from.name}")
+        if (to.exists() && !to.isFile) throw IOException("Target history path is not a regular file: ${to.name}")
         to.parentFile?.mkdirs()
-        if (!to.exists() && from.renameTo(to)) return
-        to.appendText(from.readText())
-        if (!from.delete() && from.exists()) throw java.io.IOException("Could not remove original history file after copy")
-        compactFileLocked(to, MAX_ENTRIES, MAX_BYTES)
+        if (allowFastRenameForTest && !to.exists() && from.renameTo(to)) return
+
+        val fromBytes = from.readBytes()
+        val toBytes = if (to.isFile) to.readBytes() else ByteArray(0)
+        val mergedBytes = when {
+            toBytes.isEmpty() -> fromBytes
+            toBytes.contentEquals(fromBytes) -> toBytes
+            else -> mergeHistoryBytes(toBytes, fromBytes)
+        }
+        writeBytesSafely(to, mergedBytes, sync = true)
+        if (!to.isFile || !to.readBytes().contentEquals(mergedBytes)) {
+            throw IOException("Verified copy check failed for ${to.name}")
+        }
+        if (!deleteFileForTest(from) && from.exists()) {
+            throw IOException("Could not remove original history file after copy")
+        }
+        if (to.length() > MAX_BYTES) {
+            compactFileLocked(to, MAX_ENTRIES, MAX_BYTES)
+        }
+    }
+
+    /** Deduplicates JSONL lines by exact line and parsed `(atMs, key)` while preserving order. */
+    private fun mergeHistoryBytes(existing: ByteArray, incoming: ByteArray): ByteArray {
+        val existingLines = String(existing, Charsets.UTF_8).lines().filter { it.isNotBlank() }
+        val incomingLines = String(incoming, Charsets.UTF_8).lines().filter { it.isNotBlank() }
+        val seenRaw = HashSet<String>(existingLines.size + incomingLines.size)
+        val seenEventKeys = HashSet<String>(existingLines.size + incomingLines.size)
+        val merged = ArrayList<String>(existingLines.size + incomingLines.size)
+
+        fun appendUnique(lines: List<String>) {
+            for (line in lines) {
+                if (!seenRaw.add(line)) continue
+                val parsed = parseLine(line)
+                if (parsed != null) {
+                    val eventKey = "${parsed.atMs}|${parsed.key}"
+                    if (!seenEventKeys.add(eventKey)) continue
+                }
+                merged += line
+            }
+        }
+        appendUnique(existingLines)
+        appendUnique(incomingLines)
+        if (merged.isEmpty()) return ByteArray(0)
+        return (merged.joinToString("\n", postfix = "\n")).toByteArray(Charsets.UTF_8)
+    }
+
+    private fun failClaimLocked(key: String): Boolean {
+        claimFailedKey = key
+        loaded = null
+        changed()
+        return false
     }
 
     /** Leaving the account [key] (its stamp wins): its history goes aside, the next account starts with none. */
@@ -215,29 +318,119 @@ object ListenHistory {
         }.onFailure {
             app.myspoti.host.android.Logbook.log("listen history park failed: ${it.message}")
         }.getOrDefault(false)
-        // Only drop the owner stamp once the file is actually parked; otherwise keep it so the
-        // next account cannot claim the remaining file as unowned history.
+        // Only drop the owner stamp once the file is actually parked; otherwise keep it and gate
+        // account access until the owner is verified on the next successful claim.
         if (parkedOk) {
-            owner()?.delete()
-        } else if (ownerKey() == null && key != null) {
-            runCatching { owner()?.writeText(owner) }
+            owner()?.let { if (it.exists()) deleteFileForTest(it) }
+            parkFailedOwner = null
+        } else {
+            if (ownerKey() == null && key != null) {
+                runCatching {
+                    val stampFile = owner()
+                    if (stampFile != null && (!stampFile.exists() || stampFile.isFile)) {
+                        writeTextSafely(stampFile, owner, sync = true)
+                    }
+                }
+            }
+            parkFailedOwner = owner
         }
+        expectedOwner = null
+        claimFailedKey = null
         loaded = null
         changed()
     }
 
-    /** The account [key] is signed in: its own history is the one shown; one with no owner yet becomes its own. */
-    fun claim(key: String) = synchronized(lock) {
-        val f = file ?: return@synchronized
-        val owner = ownerKey()
-        if (owner == key) return@synchronized
-        runCatching {
-            if (owner != null && f.exists()) moveInto(f, parked(owner)!!)
-            parked(key)?.takeIf { it.exists() }?.let { moveInto(it, f) }
-            owner()?.writeText(key)
+    /**
+     * The account [key] is signed in: stages and verifies any ownership transfer before committing
+     * the owner stamp. Returns `true` only when ownership is verified; on failure, preserves prior
+     * bytes, blocks reads/writes for the failed session, and exposes [retryClaim].
+     */
+    fun claim(key: String): Boolean = synchronized(lock) {
+        val f = file ?: return@synchronized false
+        val cleanKey = key.trim()
+        if (cleanKey.isBlank()) return@synchronized false
+        expectedOwner = cleanKey
+        val currentOwner = ownerKey()
+        val incomingParked = parked(cleanKey)
+
+        if (currentOwner == cleanKey && claimFailedKey == null && parkFailedOwner == null &&
+            (incomingParked == null || !incomingParked.exists())
+        ) {
+            return@synchronized true
         }
+
+        // 1. Park active file belonging to a different owner before exposing anything to cleanKey.
+        if (currentOwner != null && currentOwner != cleanKey && f.exists()) {
+            val prevDest = parked(currentOwner) ?: return@synchronized failClaimLocked(cleanKey)
+            val parkedPrev = runCatching {
+                moveInto(f, prevDest)
+                !f.exists()
+            }.onFailure {
+                app.myspoti.host.android.Logbook.log("listen history claim park failed: ${it.message}")
+            }.getOrDefault(false)
+            if (!parkedPrev) {
+                return@synchronized failClaimLocked(cleanKey)
+            }
+            val stampFile = owner()
+            if (stampFile != null && stampFile.exists() && !deleteFileForTest(stampFile) && stampFile.exists()) {
+                return@synchronized failClaimLocked(cleanKey)
+            }
+        } else if (currentOwner != null && currentOwner != cleanKey && !f.exists()) {
+            // Active file is already absent; clear stale owner stamp before claiming for cleanKey.
+            val stampFile = owner()
+            if (stampFile != null && stampFile.exists() && !deleteFileForTest(stampFile) && stampFile.exists()) {
+                return@synchronized failClaimLocked(cleanKey)
+            }
+        }
+
+        // 2. Restore incoming owner's parked history (if any) via staged verified copy.
+        if (incomingParked != null && incomingParked.exists()) {
+            val hadExistingActive = f.isFile
+            val restored = runCatching {
+                moveInto(incomingParked, f)
+                !incomingParked.exists()
+            }.onFailure {
+                app.myspoti.host.android.Logbook.log("listen history claim restore failed: ${it.message}")
+            }.getOrDefault(false)
+            if (!restored) {
+                // Never leave an unstamped readable active copy when parked source still exists.
+                if (!hadExistingActive && incomingParked.isFile && f.isFile && ownerKey() == null) {
+                    runCatching { f.delete() }
+                }
+                return@synchronized failClaimLocked(cleanKey)
+            }
+        }
+
+        // 3. Commit owner stamp atomically and verify readback.
+        val stamped = runCatching {
+            val stampFile = owner() ?: throw IOException("Missing owner stamp file")
+            if (stampFile.exists() && !stampFile.isFile) {
+                throw IOException("Owner stamp path is not a regular file")
+            }
+            writeTextSafely(stampFile, cleanKey, sync = true)
+            ownerKey() == cleanKey
+        }.onFailure {
+            app.myspoti.host.android.Logbook.log("listen history owner stamp failed: ${it.message}")
+        }.getOrDefault(false)
+        if (!stamped) {
+            // Avoid leaving an unstamped readable active file if stamping failed.
+            if (f.isFile && ownerKey() == null && incomingParked != null) {
+                runCatching { moveInto(f, incomingParked) }
+            }
+            return@synchronized failClaimLocked(cleanKey)
+        }
+
+        claimFailedKey = null
+        parkFailedOwner = null
         loaded = null
         changed()
+        true
+    }
+
+    /** Retries a previously failed [claim] for the pending account key. */
+    fun retryClaim(): Boolean = synchronized(lock) {
+        val pending = claimFailedKey ?: expectedOwner ?: return@synchronized false
+        claim(pending)
     }
 
     /** The account [key] is removed from the phone: its history put aside goes with it. */

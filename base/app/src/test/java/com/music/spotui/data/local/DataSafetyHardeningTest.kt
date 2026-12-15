@@ -280,4 +280,129 @@ class DataSafetyHardeningTest {
             ListenHistory.clear()
         }
     }
+
+    @Test
+    fun failedClaimBlocksNewAccountReadsAndWritesAndPreservesExactBytesForOriginalOwner() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir
+        File(filesDir, "listen-history").deleteRecursively()
+        ListenHistory.init(ctx)
+        ListenHistory.clear()
+        assertTrue(ListenHistory.claim("acct-a"))
+        ListenHistory.record(sampleListen("Account A Track 1", at = 1_700_000_000_000L))
+        ListenHistory.record(sampleListen("Account A Track 2", at = 1_700_000_120_000L))
+        val activeFile = File(filesDir, "listen_history.jsonl")
+        val originalBytesA = activeFile.readBytes()
+
+        // Block parking target for acct-a during A -> B switch.
+        val blocker = File(filesDir, "listen-history/acct-a.jsonl").apply {
+            mkdirs()
+            File(this, "keep").writeText("block")
+        }
+        try {
+            assertFalse(ListenHistory.claim("acct-b"))
+            assertTrue(ListenHistory.hasPendingClaimRetry())
+            assertFalse(ListenHistory.isOwnerVerified())
+            assertEquals("acct-a", ListenHistory.currentOwnerKey())
+
+            // Account B must read ZERO Account A events in both all() and recap().
+            assertEquals(emptyList<ListenHistory.Listen>(), ListenHistory.all())
+            assertEquals(0, ListenHistory.recap(0L).listens)
+
+            // Account B writes must be blocked and must not alter Account A's bytes.
+            ListenHistory.record(sampleListen("Account B Intruder", at = 1_700_000_240_000L))
+            assertTrue(originalBytesA.contentEquals(activeFile.readBytes()))
+
+            // Unblock and retry B's claim: A's exact bytes park cleanly, B gets a clean slate.
+            blocker.deleteRecursively()
+            assertTrue(ListenHistory.retryClaim())
+            assertFalse(ListenHistory.hasPendingClaimRetry())
+            assertTrue(ListenHistory.isOwnerVerified())
+            assertEquals("acct-b", ListenHistory.currentOwnerKey())
+            assertEquals(0, ListenHistory.recap(0L).listens)
+            ListenHistory.record(sampleListen("Account B Own Track", at = 1_700_000_360_000L))
+            assertEquals(listOf("Account B Own Track"), ListenHistory.all().map { it.title })
+
+            // Switch back to Account A: recovers exact original bytes.
+            assertTrue(ListenHistory.claim("acct-a"))
+            assertTrue(originalBytesA.contentEquals(activeFile.readBytes()))
+            assertEquals(listOf("Account A Track 1", "Account A Track 2"), ListenHistory.all().map { it.title })
+        } finally {
+            blocker.deleteRecursively()
+            File(filesDir, "listen-history").deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
+
+    @Test
+    fun failedSourceDeleteOrOwnerStampOnClaimRetriesWithoutDuplicatesOrUnstampedFile() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir
+        File(filesDir, "listen-history").deleteRecursively()
+        ListenHistory.init(ctx)
+        ListenHistory.clear()
+        val activeFile = File(filesDir, "listen_history.jsonl")
+        val ownerFile = File(filesDir, "listen_history.owner")
+        try {
+            // Seed Account A and Account B with distinct listens.
+            assertTrue(ListenHistory.claim("acct-a"))
+            ListenHistory.record(sampleListen("A One", at = 1_700_001_000_000L))
+            ListenHistory.record(sampleListen("A Two", at = 1_700_001_060_000L))
+            val originalBytesA = activeFile.readBytes()
+
+            // Part 1: Force copy path and fail source deletion of activeFile when parking A for B.
+            ListenHistory.allowFastRenameForTest = false
+            ListenHistory.deleteFileForTest = { f -> if (f == activeFile) false else f.delete() }
+            assertFalse(ListenHistory.claim("acct-b"))
+            assertEquals("acct-a", ListenHistory.currentOwnerKey())
+            assertEquals(0, ListenHistory.all().size)
+
+            // Retry once after deletion works: no duplicate events in parked A and B is verified.
+            ListenHistory.deleteFileForTest = { it.delete() }
+            assertTrue(ListenHistory.retryClaim())
+            assertEquals("acct-b", ListenHistory.currentOwnerKey())
+            ListenHistory.record(sampleListen("B One", at = 1_700_002_000_000L))
+            val originalBytesB = activeFile.readBytes()
+
+            // Park B cleanly so parked/acct-b.jsonl holds B's bytes.
+            ListenHistory.park("acct-b")
+            val parkedB = File(filesDir, "listen-history/acct-b.jsonl")
+            assertTrue(parkedB.isFile)
+            assertTrue(originalBytesB.contentEquals(parkedB.readBytes()))
+
+            // Part 2: Fail source deletion of parkedB during restore into activeFile.
+            ListenHistory.deleteFileForTest = { f -> if (f == parkedB) false else f.delete() }
+            assertFalse(ListenHistory.claim("acct-b"))
+            // Must NOT leave an unstamped readable active file on disk.
+            assertFalse(activeFile.exists())
+            assertEquals(0, ListenHistory.all().size)
+
+            // Retry once: B recovers exact single copy with verified stamp.
+            ListenHistory.deleteFileForTest = { it.delete() }
+            assertTrue(ListenHistory.retryClaim())
+            assertEquals("acct-b", ListenHistory.currentOwnerKey())
+            assertTrue(originalBytesB.contentEquals(activeFile.readBytes()))
+            assertEquals(listOf("B One"), ListenHistory.all().map { it.title })
+
+            // Part 3: Fail owner stamp write during switch back to A -> no unstamped active file, retry succeeds with exact A bytes.
+            ListenHistory.park("acct-b")
+            ownerFile.mkdirs()
+            File(ownerFile, "block").writeText("block")
+            assertFalse(ListenHistory.claim("acct-a"))
+            assertFalse(activeFile.exists())
+            assertEquals(0, ListenHistory.all().size)
+
+            ownerFile.deleteRecursively()
+            assertTrue(ListenHistory.retryClaim())
+            assertEquals("acct-a", ListenHistory.currentOwnerKey())
+            assertTrue(originalBytesA.contentEquals(activeFile.readBytes()))
+            assertEquals(listOf("A One", "A Two"), ListenHistory.all().map { it.title })
+        } finally {
+            ListenHistory.allowFastRenameForTest = true
+            ListenHistory.deleteFileForTest = { it.delete() }
+            ownerFile.deleteRecursively()
+            File(filesDir, "listen-history").deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
 }
