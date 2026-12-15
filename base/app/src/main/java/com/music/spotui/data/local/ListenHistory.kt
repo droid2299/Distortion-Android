@@ -290,9 +290,12 @@ object ListenHistory {
             if (!isAccountAccessAllowedLocked()) {
                 throw IOException("Account history ownership is not verified")
             }
+            val activeOwner = ownerKey()
+            if (activeOwner.isNullOrBlank()) {
+                throw IOException("Account history owner stamp is missing")
+            }
             if (expectedOwnerKey != null) {
                 val cleanExpected = expectedOwnerKey.trim()
-                val activeOwner = ownerKey()
                 if (cleanExpected.isBlank() || activeOwner != cleanExpected || (expectedOwner != null && expectedOwner != cleanExpected)) {
                     throw IOException("Account history owner changed before commit")
                 }

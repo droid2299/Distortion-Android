@@ -169,14 +169,26 @@ object ListeningBackup {
 
     /**
      * Resolves the immutable verified account owner key required for signed-in backup export/restore.
-     * Rejects blank/unclaimed stamps, failed claims/parks, session-loss unverified state, or any
-     * conflict between [ProfileCache] and [ListenHistory].
+     * Requires a ready signed-in session ([ProfileCache.isAccountReady]): rejects signed-out or
+     * switching sessions, uninitialized [ProfileCache], blank/unclaimed stamps, failed claims/parks,
+     * session-loss unverified state, or any conflict between [ProfileCache] and [ListenHistory].
      */
     internal fun requireVerifiedAccountOwner(): String {
-        if (!ListenHistory.isOwnerVerified()) {
+        if (com.music.spotui.di.SessionActions.signedOut.value || com.music.spotui.di.SessionActions.switching.value) {
             throw BackupException(
                 BackupErrorCode.ACCOUNT_MISMATCH,
-                "Signed-in account is not verified yet; wait for profile sync and retry",
+                "Account transition in progress; wait for sign-in to complete and retry",
+            )
+        }
+        val profileOwner = com.music.spotui.data.api.ProfileCache.verifiedAccountKey()
+            ?: throw BackupException(
+                BackupErrorCode.ACCOUNT_MISMATCH,
+                "Signed-in profile is not initialized yet; wait for profile sync and retry",
+            )
+        if (!com.music.spotui.data.api.ProfileCache.isAccountReady()) {
+            throw BackupException(
+                BackupErrorCode.ACCOUNT_MISMATCH,
+                "Signed-in account ownership is not verified yet; wait for profile sync and retry",
             )
         }
         val historyOwner = ListenHistory.verifiedOwnerKey()?.trim()?.ifBlank { null }
@@ -184,8 +196,7 @@ object ListeningBackup {
                 BackupErrorCode.ACCOUNT_MISMATCH,
                 "Signed-in account owner is not verified yet",
             )
-        val profileOwner = com.music.spotui.data.api.ProfileCache.verifiedAccountKey()
-        if (profileOwner != null && profileOwner != historyOwner) {
+        if (profileOwner != historyOwner) {
             throw BackupException(
                 BackupErrorCode.ACCOUNT_MISMATCH,
                 "Signed-in profile does not match active listening history owner",
@@ -568,8 +579,21 @@ object ListeningBackup {
     }
 
     suspend fun exportToUri(context: Context, uri: Uri, passphrase: String, isGuest: Boolean): LocalBackupSummary {
+        val app = context.applicationContext
+        val startGen = com.music.spotui.di.SessionActions.generation
+        val startOwner = if (!isGuest) {
+            ListenHistory.init(app)
+            requireVerifiedAccountOwner()
+        } else {
+            null
+        }
         val snapshot = createSnapshot(context, isGuest)
         val encrypted = encrypt(snapshot, passphrase)
+        if (!isGuest) {
+            if (com.music.spotui.di.SessionActions.generation != startGen || requireVerifiedAccountOwner() != startOwner) {
+                throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Account changed before writing backup file")
+            }
+        }
         runCatching {
             val out = context.contentResolver.openOutputStream(uri)
                 ?: throw BackupException(BackupErrorCode.IO_ERROR, "Could not open destination file")
@@ -578,7 +602,22 @@ object ListeningBackup {
             if (err is BackupException) throw err
             throw BackupException(BackupErrorCode.IO_ERROR, "Failed writing encrypted backup", err)
         }
-        return inspectLocalCounts(context, isGuest)
+        val exportedPlaylists = runCatching {
+            if (snapshot.localPlaylistsJson.isBlank()) 0
+            else JSONObject(snapshot.localPlaylistsJson).optJSONArray("playlists")?.length() ?: 0
+        }.getOrDefault(0)
+        val exportedSaved = runCatching {
+            if (!isGuest || snapshot.guestSavedJson.isBlank()) 0
+            else GuestSavedLibraryStore.decode(snapshot.guestSavedJson).size
+        }.getOrDefault(0)
+        return LocalBackupSummary(
+            listenCount = if (isGuest) snapshot.guestListens.size else snapshot.accountListens.size,
+            localPlaylistCount = exportedPlaylists,
+            savedBookmarkCount = exportedSaved,
+            searchHistoryCount = if (isGuest) snapshot.guestSearches.size else 0,
+            hasMoodTags = snapshot.moodTagsJson.isNotBlank(),
+            isGuest = isGuest,
+        )
     }
 
     suspend fun restoreFromUri(
