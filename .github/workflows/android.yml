@@ -47,6 +47,9 @@ jobs:
       - name: Public catalogue bridge tests
         run: node --test ../tools/catalogue_bridge.test.cjs
 
+      - name: Active counter concurrency tests
+        run: node --test ../tools/active_counter.test.mjs
+
       - name: Branch naming
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'main' && github.ref_name != 'master')
         env:

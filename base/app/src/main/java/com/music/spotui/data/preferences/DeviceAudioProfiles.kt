@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioAttributes
+import android.media.AudioPlaybackConfiguration
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -151,6 +153,12 @@ object DeviceAudioProfiles {
         }
     }
 
+    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+            appContext?.let { refreshActiveOutput(it, applyIfAuto = true, reapplySaved = false) }
+        }
+    }
+
     fun start(context: Context) {
         val app = context.applicationContext
         synchronized(lock) {
@@ -165,25 +173,42 @@ object DeviceAudioProfiles {
                 runCatching {
                     val am = app.getSystemService(AudioManager::class.java)
                     am?.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+                    am?.registerAudioPlaybackCallback(playbackCallback, Handler(Looper.getMainLooper()))
                 }
             }
         }
         refreshActiveOutput(app, applyIfAuto = true)
     }
 
-    fun refreshActiveOutput(context: Context, applyIfAuto: Boolean = false): ConnectedAudioOutput {
+    fun refreshActiveOutput(context: Context, applyIfAuto: Boolean = false, reapplySaved: Boolean = true): ConnectedAudioOutput {
         val am = context.getSystemService(AudioManager::class.java)
-        val devices = runCatching { am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList() }
+        val available = runCatching { am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList() }
             .getOrNull()
             .orEmpty()
+        // API 33+ reports the expected media route, which may differ from connected devices.
+        val routed = if (Build.VERSION.SDK_INT >= 33 && am != null) runCatching {
+            val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+            am.getAudioDevicesForAttributes(attributes)
+        }.getOrDefault(emptyList()) else emptyList()
+        val devices = preferRouted(routed, available)
         val chosen = pickPrimaryOutput(devices)
         val changed = chosen.key != activeOutput.key
         activeOutput = chosen
-        if (applyIfAuto && autoSwitch && (changed || profiles.containsKey(chosen.key))) {
-            profiles[chosen.key]?.let { EqualizerPref.applyDeviceProfile(context, it) }
+        if (applyIfAuto && autoSwitch && (changed || (reapplySaved && profiles.containsKey(chosen.key)))) {
+            val profile = profiles[chosen.key] ?: if (changed) neutralProfile(chosen) else null
+            profile?.let { EqualizerPref.applyDeviceProfile(context, it) }
         }
         return chosen
     }
+
+    internal fun <T> preferRouted(routed: List<T>, available: List<T>): List<T> = routed.ifEmpty { available }
+
+    internal fun neutralProfile(output: ConnectedAudioOutput) = DeviceEqProfile(
+        deviceKey = output.key, displayName = output.name, kind = output.kind,
+        enabled = false, preset = EqPreset.FLAT, customGains = FloatArray(EqBands.COUNT),
+        customPreamp = 0f, spatial = false, spatialWidth = Spatial.DEFAULT_WIDTH,
+    )
 
     fun saveCurrentForActiveDevice(context: Context): DeviceEqProfile {
         val output = activeOutput

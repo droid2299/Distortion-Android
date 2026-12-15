@@ -2,7 +2,6 @@ package com.music.spotui.data.local
 
 import android.content.Context
 import android.net.Uri
-import com.music.spotui.data.writeTextSafely
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -24,6 +23,7 @@ enum class BackupErrorCode {
     INVALID_FORMAT,
     FILE_TOO_LARGE,
     WRONG_PASSPHRASE_OR_CORRUPTED,
+    SCOPE_MISMATCH,
     IO_ERROR,
 }
 
@@ -326,6 +326,9 @@ object ListeningBackup {
         isGuest: Boolean,
         mode: BackupRestoreMode,
     ): BackupRestoreResult {
+        if (payload.isGuestScope != isGuest) {
+            throw BackupException(BackupErrorCode.SCOPE_MISMATCH, "Backup belongs to a different listening mode")
+        }
         val app = context.applicationContext
         val replace = mode == BackupRestoreMode.REPLACE
         ListenHistory.init(app)
@@ -362,30 +365,8 @@ object ListeningBackup {
             searchesCount = searchStore.read().size
         }
 
-        var moodRestored = false
-        if (payload.moodTagsJson.isNotBlank()) {
-            val validJson = runCatching { JSONObject(payload.moodTagsJson) }.isSuccess
-            if (validJson) {
-                val target = File(app.filesDir, MOOD_TAGS_FILE)
-                if (replace || !target.exists()) {
-                    writeTextSafely(target, payload.moodTagsJson, sync = false)
-                    moodRestored = true
-                } else {
-                    // Merge JSON keys gently without clobbering newer user pins on this device.
-                    val existing = runCatching { JSONObject(target.readText()) }.getOrNull()
-                    val incoming = runCatching { JSONObject(payload.moodTagsJson) }.getOrNull()
-                    if (existing != null && incoming != null) {
-                        val it = incoming.keys()
-                        while (it.hasNext()) {
-                            val k = it.next()
-                            if (!existing.has(k)) existing.put(k, incoming.get(k))
-                        }
-                        writeTextSafely(target, existing.toString(), sync = false)
-                        moodRestored = true
-                    }
-                }
-            }
-        }
+        val moodRestored = payload.moodTagsJson.isNotBlank() &&
+            com.music.spotui.data.ai.MoodTagStore.importJson(app, payload.moodTagsJson, replace)
 
         return BackupRestoreResult(
             listensInStore = listensCount,
