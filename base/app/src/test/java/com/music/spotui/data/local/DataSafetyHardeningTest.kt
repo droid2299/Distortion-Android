@@ -687,7 +687,7 @@ class DataSafetyHardeningTest {
     @Test
     fun bug002A_unverifiedOrOwnerlessSignedInBackupMakesZeroMutationsAndBlocksOwnerlessExport() = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val filesDir = ctx.filesDir
+        val filesDir = ctx.filesDir.apply { mkdirs() }
         ListenHistory.init(ctx)
         ListenHistory.clear()
         File(filesDir, "listen-history").deleteRecursively()
@@ -839,7 +839,7 @@ class DataSafetyHardeningTest {
     @Test
     fun bug002B_accountSwitchAfterDecryptAndBeforeCommitAbortsWithZeroStoreMutations() = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val filesDir = ctx.filesDir
+        val filesDir = ctx.filesDir.apply { mkdirs() }
         ListenHistory.init(ctx)
         ListenHistory.clear()
         File(filesDir, "listen-history").deleteRecursively()
