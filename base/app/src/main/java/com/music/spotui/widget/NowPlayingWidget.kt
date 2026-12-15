@@ -62,7 +62,12 @@ class NowPlayingWidget : AppWidgetProvider() {
             if (coverUrl != null && coverUrl != this.coverUrl) io.launch {
                 val bmp = runCatching {
                     http.newCall(Request.Builder().url(coverUrl).build()).execute().use { r ->
-                        BitmapFactory.decodeStream(r.body.byteStream())?.let { Bitmap.createScaledBitmap(it, 160, 160, true) }
+                        BitmapFactory.decodeStream(r.body.byteStream())?.let { decoded ->
+                            val scaled = Bitmap.createScaledBitmap(decoded, 168, 168, true)
+                            WidgetSupport.roundedBitmap(scaled, cornerRadiusPx = 30f).also {
+                                if (scaled !== decoded) scaled.recycle()
+                            }
+                        }
                     }
                 }.getOrNull() ?: return@launch
                 // A later track may have replaced it meanwhile.

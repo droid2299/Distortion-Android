@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_vibe_label">Distortion Acceso Rápido</string>
+    <string name="widget_vibe_description">Lanzador Material You para DJ IA, Estados de ánimo, Resumen y Ecualizador.</string>
+    <string name="widget_greeting_morning">Buenos días</string>
+    <string name="widget_greeting_afternoon">Buenas tardes</string>
+    <string name="widget_greeting_evening">Buenas noches</string>
+    <string name="widget_greeting_night">Escucha nocturna</string>
+    <string name="widget_tile_aidj">DJ IA</string>
+    <string name="widget_tile_aidj_sub">En el dispositivo</string>
+    <string name="widget_tile_moods">Estados</string>
+    <string name="widget_tile_moods_sub">Vibra al instante</string>
+    <string name="widget_tile_wrapped">Resumen</string>
+    <string name="widget_tile_wrapped_sub">Tu historia</string>
+    <string name="widget_tile_eq">Auto-EQ</string>
+    <string name="widget_tile_eq_sub">Sonido y espacial</string>
+</resources>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_vibe_label">Distortion Accès Rapide</string>
+    <string name="widget_vibe_description">Lanceur Material You pour DJ IA, Ambiances, Rétrospective et Égaliseur.</string>
+    <string name="widget_greeting_morning">Bonjour</string>
+    <string name="widget_greeting_afternoon">Bon après-midi</string>
+    <string name="widget_greeting_evening">Bonsoir</string>
+    <string name="widget_greeting_night">Écoute nocturne</string>
+    <string name="widget_tile_aidj">DJ IA</string>
+    <string name="widget_tile_aidj_sub">Local sur l’appareil</string>
+    <string name="widget_tile_moods">Ambiances</string>
+    <string name="widget_tile_moods_sub">Vibe instantanée</string>
+    <string name="widget_tile_wrapped">Rétrospective</string>
+    <string name="widget_tile_wrapped_sub">Votre histoire</string>
+    <string name="widget_tile_eq">Auto-EQ</string>
+    <string name="widget_tile_eq_sub">Son et spatial</string>
+</resources>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_vibe_label">Distortion Quick Vibe</string>
+    <string name="widget_vibe_description">Быстрый запуск Material You для AI DJ, Настроений, Distortion Wrapped и Эквалайзера.</string>
+    <string name="widget_greeting_morning">Доброе утро</string>
+    <string name="widget_greeting_afternoon">Добрый день</string>
+    <string name="widget_greeting_evening">Добрый вечер</string>
+    <string name="widget_greeting_night">Ночное прослушивание</string>
+    <string name="widget_tile_aidj">AI DJ</string>
+    <string name="widget_tile_aidj_sub">Локальный запрос</string>
+    <string name="widget_tile_moods">Настроения</string>
+    <string name="widget_tile_moods_sub">Мгновенный вайб</string>
+    <string name="widget_tile_wrapped">Wrapped</string>
+    <string name="widget_tile_wrapped_sub">История музыки</string>
+    <string name="widget_tile_eq">Auto-EQ</string>
+    <string name="widget_tile_eq_sub">Звук и объём</string>
+</resources>

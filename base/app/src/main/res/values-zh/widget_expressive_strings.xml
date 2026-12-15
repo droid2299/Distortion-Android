@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_vibe_label">Distortion 快捷氛围</string>
+    <string name="widget_vibe_description">Material You 快捷启动器，一键进入 AI DJ、心情、Distortion Wrapped 和均衡器。</string>
+    <string name="widget_greeting_morning">早上好</string>
+    <string name="widget_greeting_afternoon">下午好</string>
+    <string name="widget_greeting_evening">晚上好</string>
+    <string name="widget_greeting_night">深夜聆听</string>
+    <string name="widget_tile_aidj">AI DJ</string>
+    <string name="widget_tile_aidj_sub">本地提示词</string>
+    <string name="widget_tile_moods">心情</string>
+    <string name="widget_tile_moods_sub">即刻氛围</string>
+    <string name="widget_tile_wrapped">年度回顾</string>
+    <string name="widget_tile_wrapped_sub">听歌故事</string>
+    <string name="widget_tile_eq">Auto-EQ</string>
+    <string name="widget_tile_eq_sub">音效与空间感</string>
+</resources>

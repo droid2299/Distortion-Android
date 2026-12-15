@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_vibe_label">Distortion Schnellstart</string>
+    <string name="widget_vibe_description">Material You Schnellstarter für KI-DJ, Stimmungen, Rückblick und Equalizer.</string>
+    <string name="widget_greeting_morning">Guten Morgen</string>
+    <string name="widget_greeting_afternoon">Guten Tag</string>
+    <string name="widget_greeting_evening">Guten Abend</string>
+    <string name="widget_greeting_night">Nachtmodus</string>
+    <string name="widget_tile_aidj">KI-DJ</string>
+    <string name="widget_tile_aidj_sub">Lokal auf dem Gerät</string>
+    <string name="widget_tile_moods">Stimmungen</string>
+    <string name="widget_tile_moods_sub">Sofort-Vibe</string>
+    <string name="widget_tile_wrapped">Rückblick</string>
+    <string name="widget_tile_wrapped_sub">Deine Story</string>
+    <string name="widget_tile_eq">Auto-EQ</string>
+    <string name="widget_tile_eq_sub">Klang &amp; Raum</string>
+</resources>
