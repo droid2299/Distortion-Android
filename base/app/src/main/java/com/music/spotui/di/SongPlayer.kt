@@ -958,7 +958,7 @@ object SongPlayer {
             com.music.spotui.data.api.ProfileCache.id
                 ?.takeIf { it.isNotBlank() }
                 ?.let { com.music.spotui.data.offline.OfflineAccounts.keyOf(it) }
-                ?: com.music.spotui.data.local.ListenHistory.currentOwnerKey()
+                ?: com.music.spotui.data.local.ListenHistory.verifiedOwnerKey()
         },
         requireVerifiedOwner = true,
         onRecordForOwner = { listen, guest, ownerKey ->
@@ -1892,6 +1892,7 @@ object SongPlayer {
     private var skipShownSeq = 0
     /** The skip whose song is pending on screen; 0 when the pending song is not a skip's (a pick). */
     private var pendingSkip = 0
+    private var pendingSkipGeneration = 0L
 
     /**
      * Shows the song the taps so far land on, before the page plays it: the song after the one
@@ -1913,6 +1914,7 @@ object SongPlayer {
         }
         markPending(n.spotifyTrackId, holdMs = SKIP_PENDING_MAX_MS)
         pendingSkip = token
+        pendingSkipGeneration = SessionActions.generation
         boundState?.updateSongState(n.coverUri, n.title, n.singer, true, n.id, 0, n.album)
         durationMs = n.durationMs.toLong()
         pushNotification(n, false)
@@ -1926,7 +1928,7 @@ object SongPlayer {
      * pick shown since owns the screen, and is left alone.
      */
     private fun skipDone(token: Int, ok: Boolean) {
-        if (token == 0 || token != pendingSkip || pendingTrackId == null) return
+        if (token == 0 || token != pendingSkip || pendingTrackId == null || pendingSkipGeneration != SessionActions.generation) return
         if (ok) {
             val now = SystemClock.elapsedRealtime()
             pendingUntil = minOf(pendingUntil, now + SKIP_ANSWERED_MS)
@@ -1937,7 +1939,7 @@ object SongPlayer {
         pendingSkip = 0
         pendingTrackId = null
         pendingItemUri = null
-        applyState(Graph.playback.state.value)
+        applyState(Graph.playback.state.value, pendingSkipGeneration)
     }
 
     /** When the last skip command left (see [next]). */

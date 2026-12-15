@@ -184,6 +184,7 @@ object SessionActions {
             flushEligible = true,
             ownerKey = key,
         )
+        com.music.spotui.data.local.ListenHistory.markSessionUnverified()
         Logbook.log("session lost without a sign-out: the account is read again at the next session")
         com.music.spotui.data.api.ProfileCache.clearSession()
         com.music.spotui.data.LibraryOutbox.signedOut()

@@ -29,6 +29,10 @@ internal class ListenTracker(
 
     private val stateLock = Any()
     private val writeLock = Any()
+    private val pendingQueue = ArrayDeque<PendingFlush>()
+
+    /** Test hook invoked between releasing [stateLock] and entering [drainWrites] in [update]. */
+    internal var onBeforeDrainForTest: (() -> Unit)? = null
 
     private var key = ""
     private var song: SongsModel? = null
@@ -90,13 +94,21 @@ internal class ListenTracker(
         recordedCurrent = false
     }
 
-    private fun dispatchFlush(flush: PendingFlush) {
+    private fun drainWrites() {
         synchronized(writeLock) {
-            val cancelled = synchronized(stateLock) {
-                !flush.guest && flush.generation <= cancelledUpToGeneration
+            while (true) {
+                val next = synchronized(stateLock) {
+                    var candidate: PendingFlush? = null
+                    while (pendingQueue.isNotEmpty()) {
+                        val item = pendingQueue.removeFirst()
+                        if (!item.guest && item.generation <= cancelledUpToGeneration) continue
+                        candidate = item
+                        break
+                    }
+                    candidate
+                } ?: break
+                writeListen(next)
             }
-            if (cancelled) return
-            writeListen(flush)
         }
     }
 
@@ -120,7 +132,7 @@ internal class ListenTracker(
         generation: Long = currentGeneration(),
         ownerKey: String? = if (isGuest) null else currentOwnerKey(),
     ) {
-        val pending: PendingFlush? = synchronized(stateLock) {
+        val hasPending: Boolean = synchronized(stateLock) {
             if (generation <= retiredGeneration) return
             val hasActive = song != null || key.isNotBlank()
             if (hasActive && generation < listenGeneration) return
@@ -132,6 +144,7 @@ internal class ListenTracker(
                 // Generation advanced without an explicit seal: never attribute gap time or carry
                 // state across sessions; flush only already-accumulated eligible time for the old session.
                 val oldFlush = if (!recordedCurrent) buildFlushLocked() else null
+                if (oldFlush != null) pendingQueue.addLast(oldFlush)
                 key = nextKey
                 song = nextSong
                 source = nextSource
@@ -143,7 +156,7 @@ internal class ListenTracker(
                 this.ownerKey = cleanNextOwner
                 listenGeneration = generation
                 recordedCurrent = false
-                return@synchronized oldFlush
+                return@synchronized oldFlush != null
             }
 
             if (wasPlaying && hasTick) playedMs += (now - tickAt).coerceAtLeast(0L)
@@ -169,12 +182,16 @@ internal class ListenTracker(
                     flush = buildFlushLocked()
                 }
             }
+            if (flush != null) pendingQueue.addLast(flush)
             tickAt = now
             hasTick = true
             wasPlaying = isPlaying
-            flush
+            flush != null
         }
-        if (pending != null) dispatchFlush(pending)
+        if (hasPending) {
+            onBeforeDrainForTest?.invoke()
+            drainWrites()
+        }
     }
 
     /**
@@ -183,15 +200,15 @@ internal class ListenTracker(
      *   in-progress listen for the leaving owner before returning.
      * - When [flushEligible] is false (logout / forget), cancels pending account flushes for
      *   `<= retiredGeneration` without writing the in-progress listen.
-     * - Drains any in-flight write, discards future callbacks from `<= retiredGeneration`, and
-     *   resets the playback timebase so the next session starts at zero.
+     * - Drains every queued and in-flight write, discards future callbacks from `<= retiredGeneration`,
+     *   and resets the playback timebase so the next session starts at zero.
      */
     fun seal(
         retiredGeneration: Long,
         flushEligible: Boolean,
         fallbackOwnerKey: String? = null,
     ) {
-        val pending: PendingFlush? = synchronized(stateLock) {
+        synchronized(stateLock) {
             if (retiredGeneration > this.retiredGeneration) {
                 this.retiredGeneration = retiredGeneration
             }
@@ -206,28 +223,19 @@ internal class ListenTracker(
             } else {
                 null
             }
+            if (flush != null) pendingQueue.addLast(flush)
             if (!hasActive || listenGeneration <= retiredGeneration) {
                 resetStateLocked(retiredGeneration)
             }
-            flush
         }
-        synchronized(writeLock) {
-            if (pending != null) {
-                val cancelled = synchronized(stateLock) {
-                    !pending.guest && pending.generation <= cancelledUpToGeneration
-                }
-                if (!cancelled) writeListen(pending)
-            }
-        }
+        drainWrites()
     }
 
-    /** Resets in-memory tracking state and drains any in-flight write without retiring a new generation. */
+    /** Resets in-memory tracking state and drains any queued or in-flight writes without retiring a new generation. */
     fun resetAndDrain() {
         synchronized(stateLock) {
             resetStateLocked(currentGeneration())
         }
-        synchronized(writeLock) {
-            // Drain any in-flight write before returning.
-        }
+        drainWrites()
     }
 }

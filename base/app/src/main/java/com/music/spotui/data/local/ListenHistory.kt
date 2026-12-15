@@ -60,6 +60,8 @@ object ListenHistory {
     @Volatile private var claimFailedKey: String? = null
     /** Non-null when [park] failed to move the leaving account's history aside. */
     private var parkFailedOwner: String? = null
+    /** True after [markSessionUnverified] (session lost) until the next verified [claim], [park], or [clear]. */
+    private var sessionUnverified: Boolean = false
 
     /** Test hooks for deterministic fault injection (always reset on [init]). */
     internal var allowFastRenameForTest: Boolean = true
@@ -79,19 +81,34 @@ object ListenHistory {
         expectedOwner = null
         claimFailedKey = null
         parkFailedOwner = null
+        sessionUnverified = false
         allowFastRenameForTest = true
         deleteFileForTest = { it.delete() }
     }
 
     /**
-     * Account history reads and writes are allowed only when no ownership transfer is failed/blocked
-     * and, if an account owner was claimed, the on-disk owner stamp matches [expectedOwner].
+     * Account history reads and writes are allowed only when no ownership transfer is failed/blocked,
+     * the session has not been marked unverified by a session loss, and, if an account owner was
+     * claimed, the on-disk owner stamp matches [expectedOwner].
      */
     private fun isAccountAccessAllowedLocked(): Boolean {
         if (claimFailedKey != null) return false
         if (parkFailedOwner != null) return false
+        if (sessionUnverified) return false
         val expected = expectedOwner ?: return true
         return ownerKey() == expected
+    }
+
+    /** Marks the active account ownership unverified (e.g. on [SessionActions.sessionLost]) until the next [claim]. */
+    fun markSessionUnverified() = synchronized(lock) {
+        sessionUnverified = true
+        loaded = null
+        changed()
+    }
+
+    /** Returns the on-disk owner key only when account ownership is currently verified; null otherwise. */
+    internal fun verifiedOwnerKey(): String? = synchronized(lock) {
+        if (!isAccountAccessAllowedLocked()) null else ownerKey()
     }
 
     /** True when account history ownership is verified and not blocked by a failed transfer. */
@@ -219,35 +236,42 @@ object ListenHistory {
         expectedOwner = null
         claimFailedKey = null
         parkFailedOwner = null
+        sessionUnverified = false
         file?.delete()
         owner()?.delete()
         changed()
     }
 
     /**
-     * Removes only verified history belonging to [key] (active file if stamped for [key] or
-     * unowned without a blocked transfer, plus any parked copy for [key]). Never deletes another
-     * account's stamped history.
+     * Removes only verified history belonging to [key] (active file only when verified as owned
+     * by [key], plus any parked copy for [key]). A blank or null [key] is never authorization and
+     * never deletes any active file or clears another account's ownership gate.
      */
     fun clearForAccount(key: String?) = synchronized(lock) {
-        val cleanKey = key?.trim()?.ifBlank { null }
+        val cleanKey = key?.trim()?.ifBlank { null } ?: return@synchronized
         val activeOwner = ownerKey()
-        val ownsActive = when {
-            cleanKey != null -> activeOwner == cleanKey || (activeOwner == null && parkFailedOwner == null && claimFailedKey == null)
-            else -> activeOwner == null && parkFailedOwner == null && claimFailedKey == null
-        }
+        val ownsActive = activeOwner == cleanKey || (activeOwner == null && parkFailedOwner == cleanKey)
+        parked(cleanKey)?.delete()
         if (ownsActive) {
             file?.delete()
             owner()?.delete()
+            loaded = null
+            if (expectedOwner == cleanKey) expectedOwner = null
             if (parkFailedOwner == cleanKey) parkFailedOwner = null
+            if (claimFailedKey == cleanKey) claimFailedKey = null
+            sessionUnverified = false
+            changed()
+        } else if (claimFailedKey == cleanKey || expectedOwner == cleanKey) {
+            // Leaving an account whose claim failed while another account's active file remains on
+            // disk: preserve the access block rather than exposing the other account's history.
+            if (activeOwner != null && activeOwner != cleanKey && parkFailedOwner == null) {
+                parkFailedOwner = activeOwner
+            }
+            if (expectedOwner == cleanKey) expectedOwner = null
+            if (claimFailedKey == cleanKey) claimFailedKey = null
+            loaded = null
+            changed()
         }
-        if (cleanKey != null) {
-            parked(cleanKey)?.delete()
-        }
-        loaded = null
-        expectedOwner = null
-        claimFailedKey = null
-        changed()
     }
 
     /**
@@ -378,6 +402,7 @@ object ListenHistory {
         }
         expectedOwner = null
         claimFailedKey = null
+        sessionUnverified = false
         loaded = null
         changed()
     }
@@ -398,6 +423,11 @@ object ListenHistory {
         if (currentOwner == cleanKey && claimFailedKey == null && parkFailedOwner == null &&
             (incomingParked == null || !incomingParked.exists())
         ) {
+            if (sessionUnverified) {
+                sessionUnverified = false
+                loaded = null
+                changed()
+            }
             return@synchronized true
         }
 
@@ -464,6 +494,7 @@ object ListenHistory {
 
         claimFailedKey = null
         parkFailedOwner = null
+        sessionUnverified = false
         loaded = null
         changed()
         true

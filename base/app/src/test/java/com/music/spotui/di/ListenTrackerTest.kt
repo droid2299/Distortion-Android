@@ -246,4 +246,88 @@ class ListenTrackerTest {
         assertEquals("acct-b", recorded[0].third)
         assertEquals(35_000L, recorded[0].first.playedMs)
     }
+
+    @Test
+    fun sealDrainsOrCancelsQueuedFlushEvenWhenUpdatePausesBeforeDrain() {
+        // Part 1: flushEligible = true (account switch) drains flush queued before stateLock release.
+        run {
+            var elapsed = 1_000L
+            val generation = 1L
+            val enteredPause = java.util.concurrent.CountDownLatch(1)
+            val releasePause = java.util.concurrent.CountDownLatch(1)
+            val recorded = java.util.Collections.synchronizedList(mutableListOf<Triple<ListenHistory.Listen, Boolean, String?>>())
+            val tracker = ListenTracker(
+                elapsedRealtime = { elapsed },
+                currentTimeMillis = { 1_700_000_000_000L },
+                currentGeneration = { generation },
+                currentOwnerKey = { "acct-a" },
+                requireVerifiedOwner = true,
+                onRecordForOwner = { listen, guest, ownerKey ->
+                    recorded += Triple(listen, guest, ownerKey)
+                },
+            )
+            val trackA = song(11, "Queued Switch Track")
+            tracker.update("spotify:track:q1", trackA, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+            elapsed += 42_000L
+            tracker.onBeforeDrainForTest = {
+                enteredPause.countDown()
+                releasePause.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            val bgUpdate = Thread {
+                tracker.update("spotify:track:q1", trackA, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
+            }
+            bgUpdate.start()
+            assertTrue(enteredPause.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+            // seal(flushEligible = true) must drain the queued flush BEFORE returning (and before park runs).
+            tracker.seal(retiredGeneration = generation, flushEligible = true, fallbackOwnerKey = "acct-a")
+            assertEquals(1, recorded.size)
+            assertEquals("Queued Switch Track", recorded[0].first.title)
+            assertEquals(42_000L, recorded[0].first.playedMs)
+            assertEquals("acct-a", recorded[0].third)
+
+            // Resuming bgUpdate must not duplicate the write.
+            releasePause.countDown()
+            bgUpdate.join(5_000)
+            assertEquals(1, recorded.size)
+        }
+
+        // Part 2: flushEligible = false (forget) cancels flush queued before stateLock release.
+        run {
+            var elapsed = 1_000L
+            val generation = 1L
+            val enteredPause = java.util.concurrent.CountDownLatch(1)
+            val releasePause = java.util.concurrent.CountDownLatch(1)
+            val recorded = java.util.Collections.synchronizedList(mutableListOf<Triple<ListenHistory.Listen, Boolean, String?>>())
+            val tracker = ListenTracker(
+                elapsedRealtime = { elapsed },
+                currentTimeMillis = { 1_700_000_000_000L },
+                currentGeneration = { generation },
+                currentOwnerKey = { "acct-a" },
+                requireVerifiedOwner = true,
+                onRecordForOwner = { listen, guest, ownerKey ->
+                    recorded += Triple(listen, guest, ownerKey)
+                },
+            )
+            val trackA = song(12, "Queued Forget Track")
+            tracker.update("spotify:track:q2", trackA, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+            elapsed += 42_000L
+            tracker.onBeforeDrainForTest = {
+                enteredPause.countDown()
+                releasePause.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            val bgUpdate = Thread {
+                tracker.update("spotify:track:q2", trackA, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
+            }
+            bgUpdate.start()
+            assertTrue(enteredPause.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+            tracker.seal(retiredGeneration = generation, flushEligible = false, fallbackOwnerKey = "acct-a")
+            assertEquals(0, recorded.size)
+
+            releasePause.countDown()
+            bgUpdate.join(5_000)
+            assertEquals(0, recorded.size)
+        }
+    }
 }

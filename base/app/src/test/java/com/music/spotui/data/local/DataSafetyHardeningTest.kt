@@ -574,11 +574,14 @@ class DataSafetyHardeningTest {
             tracker.update("spotify:track:shared99", sharedSong, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
             assertEquals(0, ListenHistory.all().size)
 
-            // Verify clearForAccount for another owner (or null) cannot delete B's verified history.
+            // Verify clearForAccount for another owner, blank, or null cannot delete B's verified
+            // history OR disturb B's verified ownership state (no re-claim needed!).
             ListenHistory.record(sampleListen("B Own Song", at = wall + 1_000L), guest = false, expectedOwnerKey = "acct-b")
             ListenHistory.clearForAccount("acct-a")
+            ListenHistory.clearForAccount("")
             ListenHistory.clearForAccount(null)
-            assertTrue(ListenHistory.claim("acct-b"))
+            assertTrue(ListenHistory.isOwnerVerified())
+            assertEquals("acct-b", ListenHistory.verifiedOwnerKey())
             assertEquals(listOf("B Own Song"), ListenHistory.all().map { it.title })
 
             // Re-claiming A confirms A was never resurrected.
@@ -586,6 +589,89 @@ class DataSafetyHardeningTest {
             assertTrue(ListenHistory.claim("acct-a"))
             assertTrue("Forgotten account A must have zero listens", ListenHistory.all().isEmpty())
         } finally {
+            File(filesDir, "listen-history").deleteRecursively()
+            ListenHistory.clear()
+        }
+    }
+
+    @Test
+    fun bug004_verifiedOwnerDeletionAndSessionLostIsolationNeverExposeForeignHistory() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = context.filesDir
+        ListenHistory.init(context)
+        ListenHistory.clear()
+        File(filesDir, "listen-history").deleteRecursively()
+
+        val blocker = File(filesDir, "listen-history/acct-a.jsonl")
+        try {
+            // 1. Blank/null/unverified clearForAccount must NOT delete an unstamped active file.
+            ListenHistory.record(sampleListen("Unstamped Track", at = 1_700_007_000_000L))
+            val activeFile = File(filesDir, "listen_history.jsonl")
+            assertTrue(activeFile.isFile)
+            ListenHistory.clearForAccount(null)
+            ListenHistory.clearForAccount("   ")
+            ListenHistory.clearForAccount("acct-unknown")
+            assertTrue("Unverified clearForAccount must not delete unstamped history", activeFile.isFile)
+            assertEquals(listOf("Unstamped Track"), ListenHistory.all().map { it.title })
+
+            // 2. Failed-claim isolation: if claim("acct-b") fails while acct-a's file stays on disk,
+            // clearForAccount("acct-b") must keep acct-a's file intact AND keep access BLOCKED.
+            ListenHistory.clear()
+            assertTrue(ListenHistory.claim("acct-a"))
+            ListenHistory.record(sampleListen("A Protected", at = 1_700_007_060_000L), guest = false, expectedOwnerKey = "acct-a")
+            blocker.mkdirs()
+            File(blocker, "lock").writeText("block")
+            assertFalse(ListenHistory.claim("acct-b"))
+            assertFalse(ListenHistory.isOwnerVerified())
+
+            ListenHistory.clearForAccount("acct-b")
+            assertTrue("Account A active file must survive clearing failed-claim Account B", activeFile.isFile)
+            assertFalse("Clearing B after failed claim must NOT unblock reads of A's file", ListenHistory.isOwnerVerified())
+            assertTrue("Account A events must remain hidden after clearing failed-claim B", ListenHistory.all().isEmpty())
+
+            // Unblock and reclaim A -> A recovers intact.
+            blocker.deleteRecursively()
+            assertTrue(ListenHistory.claim("acct-a"))
+            assertEquals(listOf("A Protected"), ListenHistory.all().map { it.title })
+
+            // 3. sessionLost isolation: markSessionUnverified blocks verifiedOwnerKey() and writes
+            // until the next account claims, preventing Account B from writing into Account A's file.
+            ListenHistory.markSessionUnverified()
+            assertFalse(ListenHistory.isOwnerVerified())
+            assertEquals(null, ListenHistory.verifiedOwnerKey())
+            assertTrue(ListenHistory.all().isEmpty())
+
+            var elapsed = 1_000L
+            val tracker = com.music.spotui.di.ListenTracker(
+                elapsedRealtime = { elapsed },
+                currentTimeMillis = { 1_700_007_120_000L },
+                currentGeneration = { 2L },
+                currentOwnerKey = { ListenHistory.verifiedOwnerKey() },
+                requireVerifiedOwner = true,
+                onRecordForOwner = { listen, guest, ownerKey ->
+                    ListenHistory.record(listen, guest = guest, expectedOwnerKey = ownerKey)
+                },
+            )
+            val bSong = com.music.spotui.data.entity.SongsModel(
+                id = 404,
+                title = "B Before Claim",
+                album = "Album",
+                singer = "Artist",
+                coverUri = "",
+                url = "spotify:track:bUnverified",
+                spotifyTrackId = "bUnverified",
+            )
+            tracker.update("spotify:track:bUnverified", bSong, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
+            elapsed += 45_000L
+            tracker.update("spotify:track:bUnverified", bSong, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
+
+            // Re-confirming A shows ONLY A's original track, zero leakage from unverified B playback.
+            assertTrue(ListenHistory.claim("acct-a"))
+            assertTrue(ListenHistory.isOwnerVerified())
+            assertEquals("acct-a", ListenHistory.verifiedOwnerKey())
+            assertEquals(listOf("A Protected"), ListenHistory.all().map { it.title })
+        } finally {
+            blocker.deleteRecursively()
             File(filesDir, "listen-history").deleteRecursively()
             ListenHistory.clear()
         }
