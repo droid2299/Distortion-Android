@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hygiene_title">Higiena biblioteki</string>
+    <string name="hygiene_settings_detail">Znajdź duplikaty utworów, uszkodzone linki i nieużywane pobrania lokalnie</string>
+    <string name="hygiene_eyebrow">AUDYT NA URZĄDZENIU</string>
+    <string name="hygiene_scanning">Skanowanie lokalnej biblioteki…</string>
+    <string name="hygiene_hero_clean">Twoja biblioteka jest czysta</string>
+    <string name="hygiene_hero_issues">Znaleziono %1$d pozycji do uporządkowania</string>
+    <string name="hygiene_hero_summary">Kondycja %1$d/100 · %2$s do odzyskania</string>
+    <string name="hygiene_rescan_button">Skanuj ponownie</string>
+    <string name="hygiene_cat_clean">Wszystko w porządku — brak pozycji do usunięcia</string>
+    <string name="hygiene_cat_duplicates">Duplikaty na playlistach</string>
+    <string name="hygiene_cat_duplicates_count">%1$d dokładnych duplikatów na lokalnych playlistach</string>
+    <string name="hygiene_action_remove_duplicates">Usuń zaznaczone (%1$d)</string>
+    <string name="hygiene_cat_missing">Brakujące wpisy lokalne</string>
+    <string name="hygiene_cat_missing_count">%1$d wpisów wskazujących na brakujące pliki</string>
+    <string name="hygiene_action_prune_missing">Usuń zaznaczone (%1$d)</string>
+    <string name="hygiene_cat_stale">Nieodtwarzane pobrania offline</string>
+    <string name="hygiene_cat_stale_count">%1$d pobrań nieodtwarzanych od ponad 60 dni (%2$s)</string>
+    <string name="hygiene_action_free_storage">Usuń zaznaczone (%1$d · %2$s)</string>
+    <string name="hygiene_confirm_title">Potwierdź czyszczenie</string>
+    <string name="hygiene_confirm_duplicates_body">Usunąć %1$d zaznaczonych duplikatów z lokalnych playlist? Oryginalne pliki audio na urządzeniu pozostaną nietknięte.</string>
+    <string name="hygiene_confirm_missing_body">Usunąć %1$d zaznaczonych uszkodzonych linków z lokalnych playlist?</string>
+    <string name="hygiene_confirm_stale_body">Usunąć %1$d zaznaczonych pobrań offline (%2$s) z pamięci Distortion?</string>
+    <string name="hygiene_confirm_action">Usuń</string>
+    <string name="hygiene_cancel_action">Anuluj</string>
+    <string name="hygiene_cat_local_dupes">Duplikaty plików na urządzeniu</string>
+    <string name="hygiene_cat_local_dupes_count">Wykryto %1$d grup duplikatów plików audio w pamięci</string>
+    <string name="hygiene_local_readonly_note">Tylko podgląd: Distortion nigdy nie usuwa automatycznie plików z pamięci urządzenia.</string>
+    <string name="hygiene_on_device_footer">Działa w 100% lokalnie na telefonie bez ingerencji w playlisty w chmurze.</string>
+    <string name="hygiene_cleaned_toast">Wyczyszczono %1$d elementów</string>
+</resources>

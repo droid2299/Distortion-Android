@@ -1031,6 +1031,14 @@ private fun AppPage(navController: NavController, back: () -> Unit) {
         immersiveGroup("privacy") {
             row {
                 ImmersiveGroupRow(
+                    stringResource(R.string.hygiene_title),
+                    detail = stringResource(R.string.hygiene_settings_detail),
+                    chevron = true,
+                    onClick = { navController.navigate(Routes.LibraryHygiene.route) },
+                )
+            }
+            row {
+                ImmersiveGroupRow(
                     stringResource(R.string.anon_counter_title),
                     detail = stringResource(R.string.anon_counter_settings_detail),
                     value = stringResource(
