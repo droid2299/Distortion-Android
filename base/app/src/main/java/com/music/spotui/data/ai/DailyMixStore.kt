@@ -6,15 +6,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.music.spotui.data.GuestSession
 import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.di.SessionActions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -29,19 +35,28 @@ object DailyMixStore {
         val sessionGen: Long,
         val date: LocalDate,
         val slot: DaySlot,
-        val listenBucket: Int,
-        val guestRecentCount: Int,
+        val historyRevision: Long,
+        val guestRecentUris: List<String>,
     )
 
     private val mutableSnapshot = MutableStateFlow<DailyMixSnapshot?>(null)
     val snapshot: StateFlow<DailyMixSnapshot?> = mutableSnapshot
     @Volatile private var lastKey: CacheKey? = null
 
-    suspend fun ensureLoaded(context: Context, isGuest: Boolean = GuestSession.active, force: Boolean = false): DailyMixSnapshot {
+    suspend fun ensureLoaded(context: Context, isGuest: Boolean = GuestSession.active, force: Boolean = false): DailyMixSnapshot =
+        ensureLoaded(context, isGuest, force, LocalAudioFeatureIndex::lookup)
+
+    internal suspend fun ensureLoaded(
+        context: Context,
+        isGuest: Boolean,
+        force: Boolean = false,
+        featureLookup: (String, String, LocalTrack?) -> AudioProfile?,
+    ): DailyMixSnapshot {
         val nowMs = System.currentTimeMillis()
         val zoned = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault())
         val today = zoned.toLocalDate()
         val slot = DaySlot.ofHour(zoned.hour)
+        val historyRevision = ListenHistory.revision.value
         val listens = withContext(Dispatchers.IO) {
             if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
         }
@@ -51,8 +66,8 @@ object DailyMixStore {
             sessionGen = SessionActions.generation,
             date = today,
             slot = slot,
-            listenBucket = listens.size / 5,
-            guestRecentCount = guestRecent.size,
+            historyRevision = historyRevision,
+            guestRecentUris = guestRecent.map { it.uri.toString() },
         )
         val cached = mutableSnapshot.value
         if (!force && cached != null && lastKey == key) return cached
@@ -70,7 +85,7 @@ object DailyMixStore {
                 listens = listens,
                 isGuest = isGuest,
                 nowMs = nowMs,
-                featureLookup = LocalAudioFeatureIndex::lookup,
+                featureLookup = featureLookup,
                 guestSupplement = localTracks,
             )
         }
@@ -90,10 +105,17 @@ object DailyMixStore {
 @Composable
 fun rememberDailyMixes(isGuest: Boolean = GuestSession.active): DailyMixSnapshot? {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val guestRecent by GuestListening.recent.collectAsState()
+    val historyRevision by ListenHistory.revision.collectAsState()
     val snapshot by DailyMixStore.snapshot.collectAsState()
-    LaunchedEffect(isGuest, SessionActions.generation, guestRecent.size) {
-        DailyMixStore.ensureLoaded(context, isGuest = isGuest)
+    LaunchedEffect(isGuest, SessionActions.generation, guestRecent, historyRevision, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                DailyMixStore.ensureLoaded(context, isGuest = isGuest)
+                delay(60_000)
+            }
+        }
     }
     return snapshot?.takeIf { it.isGuest == isGuest }
 }
