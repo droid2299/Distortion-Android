@@ -313,6 +313,16 @@ class DataSafetyHardeningTest {
             ListenHistory.record(sampleListen("Account B Intruder", at = 1_700_000_240_000L))
             assertTrue(originalBytesA.contentEquals(activeFile.readBytes()))
 
+            // Re-calling ListenHistory.init(ctx) or ListeningBackup.inspectLocalCounts() on the same
+            // filesDir must NOT bypass the ownership gate or clear pending retry state.
+            ListenHistory.init(ctx)
+            val inspected = runBlocking { ListeningBackup.inspectLocalCounts(ctx, isGuest = false) }
+            assertEquals(0, inspected.listenCount)
+            assertTrue(ListenHistory.hasPendingClaimRetry())
+            assertFalse(ListenHistory.isOwnerVerified())
+            assertEquals(emptyList<ListenHistory.Listen>(), ListenHistory.all())
+            assertTrue(originalBytesA.contentEquals(activeFile.readBytes()))
+
             // Unblock and retry B's claim: A's exact bytes park cleanly, B gets a clean slate.
             blocker.deleteRecursively()
             assertTrue(ListenHistory.retryClaim())
@@ -361,6 +371,9 @@ class DataSafetyHardeningTest {
             ListenHistory.deleteFileForTest = { it.delete() }
             assertTrue(ListenHistory.retryClaim())
             assertEquals("acct-b", ListenHistory.currentOwnerKey())
+            val parkedA = File(filesDir, "listen-history/acct-a.jsonl")
+            assertTrue(parkedA.isFile)
+            assertTrue(originalBytesA.contentEquals(parkedA.readBytes()))
             ListenHistory.record(sampleListen("B One", at = 1_700_002_000_000L))
             val originalBytesB = activeFile.readBytes()
 

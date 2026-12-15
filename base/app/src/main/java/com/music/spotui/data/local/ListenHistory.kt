@@ -57,7 +57,7 @@ object ListenHistory {
     /** Signed-in account key that last requested [claim], or null if unowned/guest/test. */
     private var expectedOwner: String? = null
     /** Non-null when [claim] failed and reads/writes must stay blocked until retried cleanly. */
-    private var claimFailedKey: String? = null
+    @Volatile private var claimFailedKey: String? = null
     /** Non-null when [park] failed to move the leaving account's history aside. */
     private var parkFailedOwner: String? = null
 
@@ -66,8 +66,14 @@ object ListenHistory {
     internal var deleteFileForTest: (File) -> Boolean = { it.delete() }
 
     fun init(context: Context) = synchronized(lock) {
-        file = File(context.filesDir, "listen_history.jsonl")
-        guestFile = File(context.filesDir, "guest_listen_history.jsonl")
+        val nextFile = File(context.filesDir, "listen_history.jsonl")
+        val nextGuestFile = File(context.filesDir, "guest_listen_history.jsonl")
+        val sameTarget = runCatching {
+            file?.canonicalFile == nextFile.canonicalFile && guestFile?.canonicalFile == nextGuestFile.canonicalFile
+        }.getOrDefault(false)
+        if (sameTarget) return@synchronized
+        file = nextFile
+        guestFile = nextGuestFile
         loaded = null
         loadedGuest = null
         expectedOwner = null
@@ -91,8 +97,8 @@ object ListenHistory {
     /** True when account history ownership is verified and not blocked by a failed transfer. */
     fun isOwnerVerified(): Boolean = synchronized(lock) { isAccountAccessAllowedLocked() }
 
-    /** True when a prior [claim] failed and can be retried via [retryClaim]. */
-    fun hasPendingClaimRetry(): Boolean = synchronized(lock) { claimFailedKey != null }
+    /** True when a prior [claim] failed and can be retried via [retryClaim] (lock-free for UI callers). */
+    fun hasPendingClaimRetry(): Boolean = claimFailedKey != null
 
     internal fun serialize(listen: Listen): String = JSONObject()
         .put("at", listen.atMs).put("key", listen.key).put("title", listen.title).put("artist", listen.artist)
