@@ -115,20 +115,30 @@ object LocalMixPlayback {
 
     data class SpotifySaveResult(val uri: String, val savedCount: Int, val omittedCount: Int)
 
-    /** Saves [tracks] as a local device playlist in a single batched write (available in both Signed-In and Guest modes). */
-    suspend fun saveAsLocalPlaylist(context: Context, name: String, tracks: List<DailyMixTrack>): String? {
+    /**
+     * Saves [tracks] as a local device playlist in a single durable atomic write off the main thread
+     * (available in both Signed-In and Guest modes). Returns the committed playlist ID ONLY after
+     * verified disk persistence succeeds, or null on failure (never returning a phantom ID).
+     */
+    suspend fun saveAsLocalPlaylist(context: Context, name: String, tracks: List<DailyMixTrack>): String? =
+        saveAsLocalPlaylistResult(context, name, tracks).getOrNull()
+
+    /**
+     * Durable result-returning variant of [saveAsLocalPlaylist] so callers can inspect commit
+     * success vs failure directly.
+     */
+    suspend fun saveAsLocalPlaylistResult(context: Context, name: String, tracks: List<DailyMixTrack>): Result<String> {
         val localIndex = resolveLocalIndex(context)
         val localTracks = tracks.mapIndexedNotNull { idx, t ->
             resolveLocalTrack(t, localIndex) ?: t.spotifyTrackId.takeIf { it.isNotBlank() }?.let {
                 ExtensionAudio.localTrack(toSongsModel(t, idx))
             }
         }
-        if (localTracks.isEmpty()) return null
-        return withContext(Dispatchers.Main) {
-            val created = LocalPlaylists.create(name)
-            LocalPlaylists.addAll(created.id, localTracks)
-            created.id
+        if (localTracks.isEmpty()) {
+            return Result.failure(IllegalStateException("No saveable tracks in generated mix"))
         }
+        LocalPlaylists.init(context)
+        return LocalPlaylists.createWithItems(name, localTracks).map { it.id }
     }
 
     /** Saves [tracks] as a private Spotify playlist (Signed-In mode only), reporting omitted local/duplicate tracks. */
