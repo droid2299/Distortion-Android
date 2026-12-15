@@ -36,14 +36,21 @@ class GuestSavedLibraryStore(
     private var readFailed = false
 
     suspend fun load() = withContext(Dispatchers.IO) {
+        if (BackupWriteFence.isScopeBlocked(guest = true)) {
+            mutex.withLock {
+                state.value = emptyList()
+                loaded = false
+            }
+            return@withContext
+        }
         mutex.withLock { ensureLoadedLocked() }
     }
 
     /** Returns false on invalid input, unreadable existing file, active backup recovery, or failed disk write. */
     suspend fun setSaved(entry: CatalogueEntry, saved: Boolean): Boolean = withContext(Dispatchers.IO) {
-        if (BackupWriteFence.isScopeBlocked(guest = true)) return@withContext false
         if (!BackupWriteFence.tryEnterEdit()) return@withContext false
         try {
+            if (BackupWriteFence.isScopeBlocked(guest = true)) return@withContext false
             mutex.withLock {
                 ensureLoadedLocked()
                 if (readFailed) return@withLock false
@@ -96,7 +103,17 @@ class GuestSavedLibraryStore(
         }
     }
 
+    internal fun clearInMemoryForRecoveryBlock() {
+        state.value = emptyList()
+        loaded = false
+    }
+
     private fun ensureLoadedLocked() {
+        if (BackupWriteFence.isScopeBlocked(guest = true)) {
+            state.value = emptyList()
+            loaded = false
+            return
+        }
         if (loaded) return
         val target = file
         if (target != null) {
@@ -240,5 +257,9 @@ object GuestSavedLibrary {
             file = nextFile,
             legacyPreferences = app.getSharedPreferences(GuestSavedLibraryStore.LEGACY_PREFS_NAME, Context.MODE_PRIVATE),
         )
+    }
+
+    internal fun clearInMemoryForRecoveryBlock() = synchronized(lock) {
+        if (::store.isInitialized) store.clearInMemoryForRecoveryBlock()
     }
 }

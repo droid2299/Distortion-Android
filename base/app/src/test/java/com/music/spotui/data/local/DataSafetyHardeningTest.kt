@@ -1445,6 +1445,10 @@ class DataSafetyHardeningTest {
             assertTrue("mood_tags.json was created before crash", moodFile.exists())
             assertEquals(RecoveryOutcome.ROLLED_BACK, ListeningBackup.recoverIfNeeded(ctx))
             assertFalse("Absent mood_tags.json must be deleted on recovery", moodFile.exists())
+            assertTrue(
+                "MoodTagStore in-memory cache must not retain rolled-back mood override",
+                com.music.spotui.data.ai.MoodTagStore.loadTaggedLibrary(ctx, isGuest = true).none { it.key == "new-mood" },
+            )
 
             // 5. Simulate hard process death AFTER COMMITTED marker and BEFORE cleanup -> startup recovery
             // verifies committed generation, cleans journal without duplicating imports.
@@ -1471,6 +1475,72 @@ class DataSafetyHardeningTest {
             assertEquals(listOf("New Bookmark"), GuestSavedLibrary.store.entries.value.map { it.title })
             assertEquals(listOf("new search term"), GuestSearchHistory(ctx).read())
             assertEquals("HAPPY", org.json.JSONObject(moodFile.readText()).getJSONArray("new-mood").getString(0))
+
+            // 6. Non-crash IOException AFTER durable COMMITTED marker still returns committed result and cleans journal.
+            seedOldGeneration()
+            ListeningBackup.onFaultPointForTest = { p ->
+                if (p == ListeningBackup.RestoreFaultPoint.AFTER_COMMIT_BEFORE_CLEANUP) {
+                    throw java.io.IOException("Simulated post-commit cleanup hiccup")
+                }
+            }
+            val postCommitRes = try {
+                ListeningBackup.restoreSnapshot(ctx, incomingPayload, isGuest = true, mode = BackupRestoreMode.REPLACE)
+            } finally {
+                ListeningBackup.onFaultPointForTest = null
+            }
+            assertEquals(1, postCommitRes.listensInStore)
+            assertFalse(ListeningBackup.recoveryRequired.value)
+            assertFalse(recoveryDir.exists())
+            assertEquals(listOf("New Guest Track"), ListenHistory.allGuest().map { it.title })
+
+            // 7. Signed-in crash & recovery preserves listen_history.owner stamp, account listens, playlists, and moods.
+            val signedInKey = com.music.spotui.data.offline.OfflineAccounts.keyOf("bug006-user")
+            com.music.spotui.data.api.ProfileCache.setIdForTest("bug006-user")
+            try {
+                assertTrue(ListenHistory.claim(signedInKey))
+                ListenHistory.record(sampleListen("Signed-In Original", at = 1_700_012_300_000L))
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    plFile.delete()
+                    LocalPlaylists.resetForTest(plFile)
+                    LocalPlaylists.create("Signed-In Original Playlist")
+                    LocalPlaylists.drainPendingWrites()
+                }
+                assertTrue(com.music.spotui.data.ai.MoodTagStore.importJson(ctx, """{"si-orig":["CHILL"]}""", replace = true))
+                val siHistoryFile = File(filesDir, "listen_history.jsonl")
+                val siHistoryBefore = siHistoryFile.readBytes()
+                val siPlaylistBefore = plFile.readBytes()
+                val siMoodBefore = moodFile.readBytes()
+
+                val siIncoming = BackupPayload(
+                    isGuestScope = false,
+                    accountOwnerHash = ListeningBackup.hashAccountOwner(signedInKey),
+                    accountListens = listOf(ListenHistory.serialize(sampleListen("Signed-In Incoming", at = 1_700_012_360_000L))),
+                    localPlaylistsJson = """{"version":1,"playlists":[{"id":"si-new","name":"Signed-In New","created":3,"items":[]}],"additions":{}}""",
+                    moodTagsJson = """{"si-new":["DARK"]}""",
+                )
+                ListeningBackup.onFaultPointForTest = { p ->
+                    if (p == ListeningBackup.RestoreFaultPoint.AFTER_PLAYLISTS_WRITE) {
+                        throw ListeningBackup.SimulatedProcessDeathError()
+                    }
+                }
+                try {
+                    ListeningBackup.restoreSnapshot(ctx, siIncoming, isGuest = false, mode = BackupRestoreMode.REPLACE)
+                    fail("Expected signed-in crash after playlists write")
+                } catch (_: ListeningBackup.SimulatedProcessDeathError) {
+                    // expected
+                } finally {
+                    ListeningBackup.onFaultPointForTest = null
+                }
+                assertEquals(RecoveryOutcome.ROLLED_BACK, ListeningBackup.recoverIfNeeded(ctx))
+                assertEquals(signedInKey, ListenHistory.currentOwnerKey())
+                assertTrue(siHistoryBefore.contentEquals(siHistoryFile.readBytes()))
+                assertTrue(siPlaylistBefore.contentEquals(plFile.readBytes()))
+                assertTrue(siMoodBefore.contentEquals(moodFile.readBytes()))
+                assertEquals(listOf("Signed-In Original"), ListenHistory.all().map { it.title })
+                assertEquals(listOf("Signed-In Original Playlist"), LocalPlaylists.list().map { it.name })
+            } finally {
+                com.music.spotui.data.api.ProfileCache.setIdForTest(null)
+            }
         } finally {
             ListeningBackup.onFaultPointForTest = null
             ListeningBackup.onRecoveryStepForTest = null
@@ -1540,9 +1610,20 @@ class DataSafetyHardeningTest {
 
             assertTrue(ListeningBackup.recoveryRequired.value)
             assertTrue(recoveryDir.exists())
-            // Uncertain scope reads must be blocked until recovery verifies.
+            // Uncertain scope reads AND snapshot exports must be blocked across ALL stores until recovery verifies.
             assertTrue(LocalPlaylists.list().isEmpty())
+            assertTrue(LocalPlaylists.playlists.isEmpty())
+            assertTrue(LocalPlaylists.additions.isEmpty())
             assertTrue(ListenHistory.allGuest().isEmpty())
+            GuestSavedLibrary.store.load()
+            assertTrue(GuestSavedLibrary.store.entries.value.isEmpty())
+            assertTrue(com.music.spotui.data.ai.MoodTagStore.loadTaggedLibrary(ctx, isGuest = true).isEmpty())
+            try {
+                ListeningBackup.createSnapshot(ctx, isGuest = true)
+                fail("Expected createSnapshot to fail while recoveryRequired is true")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.IO_ERROR, e.code)
+            }
 
             // Interruption #1 during recovery + simultaneous playlist edit attempt -> edit explicitly refused!
             val refusedBefore = BackupWriteFence.refusedEditCount.get()
@@ -1601,6 +1682,29 @@ class DataSafetyHardeningTest {
             }
             assertTrue(LocalPlaylists.list().any { it.name == "Post Recovery Playlist" })
             assertFalse(LocalPlaylists.list().any { it.name == "Sneaky Simultaneous Edit" || it.name == "Sneaky Pending Edit" })
+
+            // Interruption safety of BackupWriteFence.acquireRestoreFence(): interrupting while waiting
+            // on activeEdits must NOT leak restoreActive = true.
+            assertTrue(BackupWriteFence.tryEnterEdit())
+            val waiterStarted = java.util.concurrent.CountDownLatch(1)
+            val interruptedCaught = java.util.concurrent.atomic.AtomicBoolean(false)
+            val waiter = Thread {
+                waiterStarted.countDown()
+                try {
+                    BackupWriteFence.acquireRestoreFence()
+                } catch (_: InterruptedException) {
+                    interruptedCaught.set(true)
+                }
+            }
+            waiter.start()
+            assertTrue(waiterStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            Thread.sleep(50)
+            waiter.interrupt()
+            waiter.join(5_000)
+            BackupWriteFence.exitEdit()
+            assertTrue("Expected acquireRestoreFence waiter to be interrupted", interruptedCaught.get())
+            assertTrue("Fence must remain unlocked after interrupted restore waiter", BackupWriteFence.tryEnterEdit())
+            BackupWriteFence.exitEdit()
         } finally {
             ListeningBackup.onFaultPointForTest = null
             ListeningBackup.onRecoveryStepForTest = null

@@ -79,8 +79,22 @@ object LocalPlaylists {
     }
 
     private fun ensureLoaded() {
+        if (BackupWriteFence.isRecoveryRequired()) {
+            synchronized(lock) {
+                playlists.clear()
+                additions.clear()
+                loaded = false
+            }
+            return
+        }
         if (loaded) return
         synchronized(lock) {
+            if (BackupWriteFence.isRecoveryRequired()) {
+                playlists.clear()
+                additions.clear()
+                loaded = false
+                return
+            }
             if (loaded || !::file.isInitialized) return
             if (!file.exists()) {
                 loaded = true
@@ -96,6 +110,12 @@ object LocalPlaylists {
                 app.myspoti.host.android.Logbook.log("local playlists not read: ${result.exceptionOrNull()?.message}")
             }
         }
+    }
+
+    internal fun clearInMemoryForRecoveryBlock() = synchronized(lock) {
+        playlists.clear()
+        additions.clear()
+        loaded = false
     }
 
     /** Newest first. Returns empty while recovery of an uncertain restore transaction is pending. */
@@ -307,6 +327,9 @@ object LocalPlaylists {
 
     /** Serializes current local playlists snapshot after ensuring disk state is loaded. */
     fun exportJson(): String = synchronized(lock) {
+        if (BackupWriteFence.isRecoveryRequired()) {
+            throw java.io.IOException("Local playlists unavailable while backup recovery is required")
+        }
         ensureLoaded()
         write()
     }

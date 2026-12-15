@@ -216,6 +216,10 @@ object MoodTagStore {
     private var overrides: MutableMap<String, List<TrackMood>>? = null
 
     private fun ensureLoaded(context: Context): MutableMap<String, List<TrackMood>> = synchronized(lock) {
+        if (com.music.spotui.data.local.BackupWriteFence.isRecoveryRequired()) {
+            overrides = null
+            return@synchronized LinkedHashMap()
+        }
         val target = File(context.applicationContext.filesDir, "mood_tags.json")
         val sameTarget = runCatching { file?.canonicalFile == target.canonicalFile }.getOrDefault(false)
         if (sameTarget) overrides?.let { return it }
@@ -322,6 +326,10 @@ object MoodTagStore {
         }
     }
 
+    internal fun clearInMemoryForRecoveryBlock() = synchronized(lock) {
+        overrides = null
+    }
+
     internal fun reloadAfterRecovery(context: Context) = synchronized(lock) {
         overrides = null
         file = null
@@ -343,6 +351,7 @@ object MoodTagStore {
     }
 
     suspend fun loadTaggedLibrary(context: Context, isGuest: Boolean): List<TaggedTrack> {
+        if (com.music.spotui.data.local.BackupWriteFence.isRecoveryRequired()) return emptyList()
         val pinned = synchronized(lock) { ensureLoaded(context).toMap() }
         val listens = if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
         val zone = ZoneId.systemDefault()

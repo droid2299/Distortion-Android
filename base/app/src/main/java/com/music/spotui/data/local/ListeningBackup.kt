@@ -72,6 +72,11 @@ internal object BackupWriteFence {
     fun markRecoveryRequired(isGuestScope: Boolean?) {
         blockedGuestScope = isGuestScope
         _recoveryRequired.value = true
+        // Clear in-memory store caches immediately so uncertain/uncommitted data is never read.
+        ListenHistory.clearInMemoryForRecoveryBlock()
+        LocalPlaylists.clearInMemoryForRecoveryBlock()
+        GuestSavedLibrary.clearInMemoryForRecoveryBlock()
+        com.music.spotui.data.ai.MoodTagStore.clearInMemoryForRecoveryBlock()
     }
 
     fun clearRecoveryRequired() {
@@ -98,10 +103,32 @@ internal object BackupWriteFence {
         if (activeEdits == 0) gate.notifyAll()
     }
 
+    /**
+     * Blocking account-transition entry (`park`, `claim`, `clearForAccount`, `forget`): waits for
+     * any active restore/recovery to finish so account switches never move files mid-restore.
+     */
+    inline fun <T> withAccountTransitionFence(block: () -> T): T {
+        synchronized(gate) {
+            while (restoreActive) gate.wait()
+            activeEdits++
+        }
+        return try {
+            block()
+        } finally {
+            exitEdit()
+        }
+    }
+
     fun acquireRestoreFence() = synchronized(gate) {
         while (restoreActive) gate.wait()
         restoreActive = true
-        while (activeEdits > 0) gate.wait()
+        try {
+            while (activeEdits > 0) gate.wait()
+        } catch (t: Throwable) {
+            restoreActive = false
+            gate.notifyAll()
+            throw t
+        }
     }
 
     fun releaseRestoreFence() = synchronized(gate) {
@@ -552,57 +579,85 @@ object ListeningBackup {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    suspend fun createSnapshot(context: Context, isGuest: Boolean): BackupPayload {
-        val app = context.applicationContext
-        ListenHistory.init(app)
-        val startGen = com.music.spotui.di.SessionActions.generation
-        val verifiedOwner = if (!isGuest) requireVerifiedAccountOwner() else null
-        val ownerHash = if (verifiedOwner != null) hashAccountOwner(verifiedOwner) else ""
-        if (!isGuest && ownerHash.isBlank()) {
-            throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Cannot export signed-in backup without a verified account owner")
-        }
+    suspend fun createSnapshot(context: Context, isGuest: Boolean): BackupPayload =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val app = context.applicationContext
+            if (BackupWriteFence.isRecoveryRequired() || recoveryDir(app).exists()) {
+                throw BackupException(
+                    BackupErrorCode.IO_ERROR,
+                    "Backup recovery is required before exporting a snapshot",
+                )
+            }
+            if (!BackupWriteFence.tryEnterEdit()) {
+                throw BackupException(
+                    BackupErrorCode.IO_ERROR,
+                    "Cannot export snapshot while backup restore or recovery is active",
+                )
+            }
+            val startGen = com.music.spotui.di.SessionActions.generation
+            try {
+                if (BackupWriteFence.isRecoveryRequired() || recoveryDir(app).exists()) {
+                    throw BackupException(
+                        BackupErrorCode.IO_ERROR,
+                        "Backup recovery is required before exporting a snapshot",
+                    )
+                }
+                ListenHistory.init(app)
+                val verifiedOwner = if (!isGuest) requireVerifiedAccountOwner() else null
+                val ownerHash = if (verifiedOwner != null) hashAccountOwner(verifiedOwner) else ""
+                if (!isGuest && ownerHash.isBlank()) {
+                    throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Cannot export signed-in backup without a verified account owner")
+                }
 
-        LocalPlaylists.init(app)
-        LocalPlaylists.awaitLoaded()
+                LocalPlaylists.init(app)
+                LocalPlaylists.awaitLoaded()
+                // Drain queued playlist writes before capturing snapshot bytes.
+                LocalPlaylists.drainPendingWrites()
 
-        val accountLines = if (!isGuest) ListenHistory.all().map(ListenHistory::serialize) else emptyList()
-        val guestLines = if (isGuest) ListenHistory.allGuest().map(ListenHistory::serialize) else emptyList()
-        val playlistsJson = LocalPlaylists.exportJson()
+                val accountLines = if (!isGuest) ListenHistory.all().map(ListenHistory::serialize) else emptyList()
+                val guestLines = if (isGuest) ListenHistory.allGuest().map(ListenHistory::serialize) else emptyList()
+                val playlistsJson = LocalPlaylists.exportJson()
 
-        var savedJson = ""
-        var searches = emptyList<String>()
-        if (isGuest) {
-            GuestSavedLibrary.init(app)
-            GuestSavedLibrary.store.load()
-            savedJson = GuestSavedLibraryStore.encode(GuestSavedLibrary.store.entries.value)
-            searches = GuestSearchHistory(app).read()
-        }
+                var savedJson = ""
+                var searches = emptyList<String>()
+                if (isGuest) {
+                    GuestSavedLibrary.init(app)
+                    GuestSavedLibrary.store.load()
+                    savedJson = GuestSavedLibraryStore.encode(GuestSavedLibrary.store.entries.value)
+                    searches = GuestSearchHistory(app).read()
+                }
 
-        val moodFile = File(app.filesDir, MOOD_TAGS_FILE)
-        val moodJson = if (moodFile.isFile) runCatching { moodFile.readText() }.getOrDefault("") else ""
+                val moodFile = File(app.filesDir, MOOD_TAGS_FILE)
+                val moodJson = if (moodFile.isFile) runCatching { moodFile.readText() }.getOrDefault("") else ""
 
-        onBeforeSnapshotReturnForTest?.invoke()
-        if (!isGuest) {
-            if (com.music.spotui.di.SessionActions.generation != startGen || requireVerifiedAccountOwner() != verifiedOwner) {
-                throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Account changed while creating backup snapshot")
+                BackupPayload(
+                    exportedAtMs = System.currentTimeMillis(),
+                    isGuestScope = isGuest,
+                    accountOwnerHash = ownerHash,
+                    accountListens = accountLines,
+                    guestListens = guestLines,
+                    localPlaylistsJson = playlistsJson,
+                    guestSavedJson = savedJson,
+                    guestSearches = searches,
+                    moodTagsJson = moodJson,
+                    hasAccountListens = !isGuest,
+                    hasGuestListens = isGuest,
+                    hasGuestSearches = isGuest,
+                )
+            } finally {
+                BackupWriteFence.exitEdit()
+            }.also { snapshot ->
+                onBeforeSnapshotReturnForTest?.invoke()
+                if (!isGuest) {
+                    val expectedHash = snapshot.accountOwnerHash
+                    if (com.music.spotui.di.SessionActions.generation != startGen ||
+                        hashAccountOwner(requireVerifiedAccountOwner()) != expectedHash
+                    ) {
+                        throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Account changed while creating backup snapshot")
+                    }
+                }
             }
         }
-
-        return BackupPayload(
-            exportedAtMs = System.currentTimeMillis(),
-            isGuestScope = isGuest,
-            accountOwnerHash = ownerHash,
-            accountListens = accountLines,
-            guestListens = guestLines,
-            localPlaylistsJson = playlistsJson,
-            guestSavedJson = savedJson,
-            guestSearches = searches,
-            moodTagsJson = moodJson,
-            hasAccountListens = !isGuest,
-            hasGuestListens = isGuest,
-            hasGuestSearches = isGuest,
-        )
-    }
 
     private data class ValidatedRestore(
         val listens: List<ListenHistory.Listen>,
@@ -948,9 +1003,9 @@ object ListeningBackup {
                             return RecoveryOutcome.FAILED_RETAINED
                         }
                     }
-                    reloadAllStoresAfterRecovery(app, journal)
                     dir.deleteRecursively()
                     BackupWriteFence.clearRecoveryRequired()
+                    reloadAllStoresAfterRecovery(app, journal)
                     return RecoveryOutcome.COMMITTED_CLEANED
                 }
                 "PREPARED" -> {
@@ -999,9 +1054,9 @@ object ListeningBackup {
                             return RecoveryOutcome.FAILED_RETAINED
                         }
                     }
-                    reloadAllStoresAfterRecovery(app, journal)
                     dir.deleteRecursively()
                     BackupWriteFence.clearRecoveryRequired()
+                    reloadAllStoresAfterRecovery(app, journal)
                     return RecoveryOutcome.ROLLED_BACK
                 }
                 else -> {
@@ -1097,9 +1152,23 @@ object ListeningBackup {
             GuestSavedLibrary.store.load()
         }
 
+        // Allow test hook to simulate an account switch immediately before acquiring the restore fence.
+        onBeforeCommitForTest?.invoke()
+
         BackupWriteFence.withRestoreFence {
+            // Re-check recovery journal INSIDE the exclusive fence (eliminates TOCTOU deletion of retained journal).
+            val dir = recoveryDir(app)
+            if (dir.exists() || BackupWriteFence.isRecoveryRequired()) {
+                val rec = recoverLocked(app)
+                if (rec == RecoveryOutcome.FAILED_RETAINED || BackupWriteFence.isRecoveryRequired()) {
+                    throw BackupException(
+                        BackupErrorCode.IO_ERROR,
+                        "Previous backup restore requires recovery before starting a new restore",
+                    )
+                }
+            }
+
             // Re-verify immutable account owner & generation under the write fence before staging or mutating.
-            onBeforeCommitForTest?.invoke()
             if (!isGuest) {
                 if (com.music.spotui.di.SessionActions.generation != startGen || requireVerifiedAccountOwner() != verifiedOwner) {
                     throw BackupException(BackupErrorCode.ACCOUNT_MISMATCH, "Active account changed before backup commit")
@@ -1139,13 +1208,13 @@ object ListeningBackup {
                 )
             }
 
-            val dir = recoveryDir(app)
             val beforeDir = File(dir, BEFORE_DIR_NAME)
             val journalFile = File(dir, JOURNAL_FILE_NAME)
             var prepared = false
+            var committed = false
+            var committedResult: BackupRestoreResult? = null
 
             try {
-                if (dir.exists()) dir.deleteRecursively()
                 restrictPrivateDir(dir)
                 restrictPrivateDir(beforeDir)
 
@@ -1183,6 +1252,7 @@ object ListeningBackup {
                         replace = replace,
                         expectedOwnerKey = verifiedOwner,
                         sync = true,
+                        bypassFence = true,
                     )
                 } catch (io: java.io.IOException) {
                     if (!isGuest && (io.message?.contains("owner", ignoreCase = true) == true)) {
@@ -1254,14 +1324,8 @@ object ListeningBackup {
                     stores = committedEntries,
                 )
                 com.music.spotui.data.writeTextSafely(journalFile, committedJournal.toJson(), sync = true)
-
-                onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_COMMIT_BEFORE_CLEANUP)
-
-                // Cleanup recovery staging after durable COMMITTED verification.
-                dir.deleteRecursively()
-                BackupWriteFence.clearRecoveryRequired()
-
-                BackupRestoreResult(
+                committed = true
+                val result = BackupRestoreResult(
                     listensInStore = listensCount,
                     playlistsInStore = playlistsCount,
                     savedBookmarksInStore = savedCount,
@@ -1269,11 +1333,32 @@ object ListeningBackup {
                     moodTagsRestored = moodRestored,
                     exportedAtMs = payload.exportedAtMs,
                 )
+                committedResult = result
+
+                onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_COMMIT_BEFORE_CLEANUP)
+
+                // Cleanup recovery staging after durable COMMITTED verification.
+                dir.deleteRecursively()
+                BackupWriteFence.clearRecoveryRequired()
+
+                result
             } catch (death: SimulatedProcessDeathError) {
                 // Hard crash simulation: leave on-disk journal intact for startup recoverIfNeeded().
                 if (prepared) BackupWriteFence.markRecoveryRequired(isGuest)
                 throw death
             } catch (err: Throwable) {
+                if (committed && committedResult != null) {
+                    // Durable COMMITTED marker already succeeded: finish verification/cleanup cleanly.
+                    val recOutcome = recoverLocked(app)
+                    if (recOutcome == RecoveryOutcome.COMMITTED_CLEANED || recOutcome == RecoveryOutcome.NONE) {
+                        return@withRestoreFence committedResult!!
+                    }
+                    throw BackupException(
+                        BackupErrorCode.IO_ERROR,
+                        "Backup restore committed but post-commit verification failed; recovery required",
+                        err,
+                    )
+                }
                 if (prepared) {
                     val recOutcome = recoverLocked(app)
                     if (recOutcome != RecoveryOutcome.ROLLED_BACK) {
