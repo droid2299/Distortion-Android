@@ -36,7 +36,14 @@ object ProfileCache {
     }
 
     fun ensure(context: Context) {
-        if (name != null) return
+        if (name != null) {
+            if (com.music.spotui.data.local.ListenHistory.hasPendingClaimRetry()) {
+                MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    com.music.spotui.data.local.ListenHistory.retryClaim()
+                }
+            }
+            return
+        }
         if (!fetching.compareAndSet(false, true)) return
         MyspotiRuntime.scope.launch {
             try {
@@ -62,7 +69,10 @@ object ProfileCache {
                     }
                     duplicates.forEach { host.removeProfile(it) }
                     // Its listen history and its downloads are the ones shown (see OfflineAccounts).
-                    com.music.spotui.data.local.ListenHistory.claim(key)
+                    val claimed = com.music.spotui.data.local.ListenHistory.claim(key)
+                    if (!claimed) {
+                        app.myspoti.host.android.Logbook.log("ProfileCache: listen history claim failed; retry required")
+                    }
                     com.music.spotui.data.offline.OfflineAccounts.claim(context.applicationContext, me.username)
                     com.music.spotui.data.offline.OfflineFavorites.refresh()
                     return@launch
