@@ -4,7 +4,8 @@
     <string name="taste_dna_tab_my_dna">Mi ADN</string>
     <string name="taste_dna_tab_match">Compatibilidad</string>
     <string name="taste_dna_eyebrow">HUELLA SONORA SIN CONEXIÓN</string>
-    <string name="taste_dna_metrics_line">%1$d%% Explorador · ~%2$d BPM · %3$d escuchas</string>
+    <string name="taste_dna_metrics_line">%1$d%% Explorador · %2$d BPM · %3$d escuchas</string>
+    <string name="taste_dna_metrics_line_no_bpm">%1$d%% Explorador · %2$d escuchas</string>
     <string name="taste_dna_nickname_label">Apodo en la tarjeta</string>
     <string name="taste_dna_qr_cd">Código QR de ADN Musical sin conexión</string>
     <string name="taste_dna_qr_hint">Código 100% sin conexión — sin IDs ni servidores. Deja que un amigo escanee este QR o pegue tu código.</string>

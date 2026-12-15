@@ -34,7 +34,11 @@ class TasteDnaEngineTest {
             listens = sampleListens(listOf("Daft Punk", "Daft Punk", "Justice", "Parcels"), hourUtc = 23),
             nickname = "Darryl",
             zoneId = ZoneOffset.UTC,
+            featureLookup = { _, _ -> null },
         )
+        // Without acoustic analysis, avgBpm MUST be null (never fabricated from listening hours).
+        assertNull(profile.avgBpm)
+
         val code = TasteDnaEngine.encode(profile)
         assertTrue(code.startsWith(TasteDnaEngine.CODE_PREFIX))
         assertTrue(code.length < 400)
@@ -42,9 +46,26 @@ class TasteDnaEngineTest {
         val decoded = TasteDnaEngine.decode(code)
         assertNotNull(decoded)
         assertEquals("Darryl", decoded!!.nickname)
+        assertNull(decoded.avgBpm)
         assertEquals(profile.archetype, decoded.archetype)
         assertEquals(profile.topArtists.map { it.name }, decoded.topArtists.map { it.name })
         assertEquals(profile.clockQuadrants, decoded.clockQuadrants)
+    }
+
+    @Test
+    fun measuredAudioAnalysisPopulatesAndRoundTripsRealAvgBpm() {
+        val bpms = mapOf("k0" to 120.0, "k1" to 128.0, "k2" to 124.0)
+        val profile = TasteDnaEngine.computeDna(
+            listens = sampleListens(listOf("Daft Punk", "Justice", "Air"), hourUtc = 21),
+            nickname = "Audio",
+            zoneId = ZoneOffset.UTC,
+            featureLookup = { key, _ ->
+                bpms[key]?.let { AudioProfile(it, 0, -10.0, 0.6f, 0.5f, 0.4f, true) }
+            },
+        )
+        assertEquals(124, profile.avgBpm)
+        val decoded = TasteDnaEngine.decode(TasteDnaEngine.encode(profile))
+        assertEquals(124, decoded?.avgBpm)
     }
 
     @Test
@@ -53,6 +74,7 @@ class TasteDnaEngineTest {
             listens = sampleListens(listOf("Daft Punk", "Justice", "Air"), hourUtc = 23),
             nickname = "Me",
             zoneId = ZoneOffset.UTC,
+            featureLookup = { _, _ -> null },
         )
         val sameMatch = TasteDnaEngine.compareDna(mine, mine)
         assertEquals(100, sameMatch.scorePercent)
@@ -63,6 +85,7 @@ class TasteDnaEngineTest {
             listens = sampleListens(listOf("Taylor Swift", "Kacey Musgraves", "Noah Kahan"), hourUtc = 8),
             nickname = "Alex",
             zoneId = ZoneOffset.UTC,
+            featureLookup = { _, _ -> null },
         )
         val diffMatch = TasteDnaEngine.compareDna(mine, different)
         assertTrue("Expected low match score for disjoint tastes, got ${diffMatch.scorePercent}", diffMatch.scorePercent < 35)

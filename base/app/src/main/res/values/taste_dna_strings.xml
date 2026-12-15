@@ -4,7 +4,8 @@
     <string name="taste_dna_tab_my_dna">My DNA</string>
     <string name="taste_dna_tab_match">Friend Match</string>
     <string name="taste_dna_eyebrow">OFFLINE SONIC FINGERPRINT</string>
-    <string name="taste_dna_metrics_line">%1$d%% Explorer · ~%2$d BPM · %3$d plays</string>
+    <string name="taste_dna_metrics_line">%1$d%% Explorer · %2$d BPM · %3$d plays</string>
+    <string name="taste_dna_metrics_line_no_bpm">%1$d%% Explorer · %2$d plays</string>
     <string name="taste_dna_nickname_label">Card nickname</string>
     <string name="taste_dna_qr_cd">Offline Taste DNA QR code</string>
     <string name="taste_dna_qr_hint">100% offline code — zero account IDs or servers. Let a friend scan this QR or paste your code.</string>

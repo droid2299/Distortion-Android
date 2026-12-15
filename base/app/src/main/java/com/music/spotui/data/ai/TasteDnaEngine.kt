@@ -29,7 +29,8 @@ data class TasteDnaProfile(
     val clockQuadrants: List<Int>,
     /** 0 = pure loyalist (replays favorites), 100 = pure explorer (always new tracks). */
     val explorerScore: Int,
-    val avgBpm: Int,
+    /** Mean measured tempo (BPM) from on-device audio analysis, or null when no tracks are analyzed. */
+    val avgBpm: Int?,
     val totalListens: Int,
     val archetype: String,
 )
@@ -75,6 +76,9 @@ object TasteDnaEngine {
         listens: List<ListenHistory.Listen>,
         nickname: String = "Listener",
         zoneId: ZoneId = ZoneId.systemDefault(),
+        featureLookup: (String, String) -> AudioProfile? = { key, spotifyId ->
+            LocalAudioFeatureIndex.lookup(trackKey = key, spotifyTrackId = spotifyId)
+        },
     ): TasteDnaProfile {
         val cleanName = nickname.trim().take(24).ifBlank { "Listener" }
         if (listens.isEmpty()) {
@@ -83,7 +87,7 @@ object TasteDnaEngine {
                 topArtists = emptyList(),
                 clockQuadrants = listOf(25, 25, 25, 25),
                 explorerScore = 50,
-                avgBpm = 112,
+                avgBpm = null,
                 totalListens = 0,
                 archetype = "Fresh Ears",
             )
@@ -136,10 +140,18 @@ object TasteDnaEngine {
         val uniqueTracks = listens.map { "${it.artist.lowercase()}::${it.title.lowercase()}" }.toSet().size
         val explorerScore = ((uniqueTracks.toFloat() / total) * 100f).roundToInt().coerceIn(5, 100)
 
-        // 4) Derived listening tempo sweet spot from listening cadence & night vs day balance
-        val avgBpm = (94 + (rawShares[1] * 0.24f) + (rawShares[0] * 0.14f) - (rawShares[3] * 0.12f) + (explorerScore * 0.10f))
-            .roundToInt()
-            .coerceIn(78, 148)
+        // 4) Real average BPM from on-device AutoMix acoustic analysis (null if none analyzed).
+        var bpmSum = 0.0
+        var bpmCount = 0
+        for (listen in listens) {
+            val measured = runCatching { featureLookup(listen.key, listen.spotifyTrackId) }.getOrNull()
+            val bpm = measured?.bpm
+            if (bpm != null && bpm.isFinite() && bpm in 40.0..240.0) {
+                bpmSum += bpm
+                bpmCount++
+            }
+        }
+        val avgBpm = if (bpmCount > 0) (bpmSum / bpmCount).roundToInt().coerceIn(40, 240) else null
 
         val peakQuad = quadCounts.indices.maxByOrNull { quadCounts[it] } ?: 2
         val archetype = pickArchetype(peakQuad, explorerScore)
@@ -176,15 +188,15 @@ object TasteDnaEngine {
         val q = if (profile.clockQuadrants.size == 4) profile.clockQuadrants else listOf(25, 25, 25, 25)
         q.forEach { clockArr.put(it.coerceIn(0, 100)) }
 
-        val json = JSONObject()
+        val jsonObj = JSONObject()
             .put("n", profile.nickname.take(24))
             .put("a", artistsArr)
             .put("c", clockArr)
             .put("e", profile.explorerScore.coerceIn(0, 100))
-            .put("b", profile.avgBpm.coerceIn(60, 200))
             .put("t", profile.totalListens.coerceAtLeast(0))
             .put("k", profile.archetype.take(32))
-            .toString()
+        profile.avgBpm?.let { jsonObj.put("b", it.coerceIn(40, 240)) }
+        val json = jsonObj.toString()
 
         val encoded = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(json.toByteArray(StandardCharsets.UTF_8))
@@ -218,7 +230,11 @@ object TasteDnaEngine {
                 listOf(25, 25, 25, 25)
             }
             val explorer = o.optInt("e", 50).coerceIn(0, 100)
-            val bpm = o.optInt("b", 112).coerceIn(60, 200)
+            val bpm = if (o.has("b") && !o.isNull("b")) {
+                o.optInt("b", 0).takeIf { it in 40..240 }
+            } else {
+                null
+            }
             val listens = o.optInt("t", 0).coerceAtLeast(0)
             val archetype = o.optString("k").trim().take(32).ifBlank { "Music Lover" }
 
@@ -272,10 +288,14 @@ object TasteDnaEngine {
         }
         val clockSim = if (n1 > 0 && n2 > 0) (dot / (sqrt(n1) * sqrt(n2))).toFloat().coerceIn(0f, 1f) else 0.5f
 
-        // Explorer + Tempo alignment
+        // Explorer + measured Tempo alignment (only include tempo when both profiles have real BPM data)
         val explorerSim = 1f - (abs(mine.explorerScore - friend.explorerScore) / 100f).coerceIn(0f, 1f)
-        val bpmSim = 1f - (abs(mine.avgBpm - friend.avgBpm) / 60f).coerceIn(0f, 1f)
-        val styleSim = (explorerSim * 0.6f + bpmSim * 0.4f)
+        val styleSim = if (mine.avgBpm != null && friend.avgBpm != null) {
+            val bpmSim = 1f - (abs(mine.avgBpm - friend.avgBpm) / 60f).coerceIn(0f, 1f)
+            explorerSim * 0.6f + bpmSim * 0.4f
+        } else {
+            explorerSim
+        }
 
         val totalScore = ((artistSim * 0.55f + clockSim * 0.25f + styleSim * 0.20f) * 100f)
             .roundToInt()

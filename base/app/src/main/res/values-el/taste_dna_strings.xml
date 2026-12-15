@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="taste_dna_title">Μουσικό DNA</string>
+    <string name="taste_dna_tab_my_dna">Το DNA μου</string>
+    <string name="taste_dna_tab_match">Ταίριασμα φίλων</string>
+    <string name="taste_dna_eyebrow">ΗΧΗΤΙΚΟ ΑΠΟΤΥΠΩΜΑ ΕΚΤΟΣ ΣΥΝΔΕΣΗΣ</string>
+    <string name="taste_dna_metrics_line">%1$d%% Εξερευνητής · %2$d BPM · %3$d ακροάσεις</string>
+    <string name="taste_dna_metrics_line_no_bpm">%1$d%% Εξερευνητής · %2$d ακροάσεις</string>
+    <string name="taste_dna_nickname_label">Ψευδώνυμο κάρτας</string>
+    <string name="taste_dna_qr_cd">Κωδικός QR Μουσικού DNA εκτός σύνδεσης</string>
+    <string name="taste_dna_qr_hint">100% εκτός σύνδεσης — χωρίς αναγνωριστικά λογαριασμού ή διακομιστές. Σάρωσε αυτό το QR ή επικόλλησε τον κωδικό.</string>
+    <string name="taste_dna_copy_code">Αντιγραφή κωδικού</string>
+    <string name="taste_dna_share_card">Κοινοποίηση κάρτας</string>
+    <string name="taste_dna_copied_toast">Ο κωδικός Μουσικού DNA αντιγράφηκε</string>
+    <string name="taste_dna_match_prompt">Σύγκριση με έναν φίλο εκτός σύνδεσης</string>
+    <string name="taste_dna_scan_qr">Σάρωση κωδικού QR φίλου</string>
+    <string name="taste_dna_paste_label">Ή επικόλλησε έναν κωδικό DSTDNA1</string>
+    <string name="taste_dna_compare_button">Υπολογισμός ταύτισης</string>
+    <string name="taste_dna_invalid_code">Δεν μοιάζει με έγκυρο κωδικό Distortion Taste DNA.</string>
+    <string name="taste_dna_scanner_unavailable">Ο σαρωτής QR δεν είναι διαθέσιμος σε αυτή τη συσκευή — επικόλλησε τον κωδικό DSTDNA1.</string>
+    <string name="taste_dna_match_with">ΗΧΗΤΙΚΗ ΤΑΥΤΙΣΗ ΜΕ %1$s</string>
+    <string name="taste_dna_match_breakdown">%1$d%% κοινοί καλλιτέχνες · %2$d%% κοινές ώρες ακρόασης</string>
+    <string name="taste_dna_shared_artists">Κοινοί καλλιτέχνες</string>
+    <string name="taste_dna_discoveries">Νέοι καλλιτέχνες από %1$s</string>
+    <string name="taste_dna_share_match">Κοινοποίηση αφίσας ταύτισης</string>
+    <string name="taste_dna_headline_soulmates">Μουσικές αδελφές ψυχές</string>
+    <string name="taste_dna_headline_high">Υψηλός συγχρονισμός</string>
+    <string name="taste_dna_headline_groove">Κοινός ρυθμός</string>
+    <string name="taste_dna_headline_discovery">Νέες μουσικές ανακαλύψεις</string>
+</resources>

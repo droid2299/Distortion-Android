@@ -4,7 +4,8 @@
     <string name="taste_dna_tab_my_dna">Meine DNA</string>
     <string name="taste_dna_tab_match">Freunde-Match</string>
     <string name="taste_dna_eyebrow">OFFLINE-KLANGPROFIL</string>
-    <string name="taste_dna_metrics_line">%1$d%% Entdecker · ~%2$d BPM · %3$d Wiedergaben</string>
+    <string name="taste_dna_metrics_line">%1$d%% Entdecker · %2$d BPM · %3$d Wiedergaben</string>
+    <string name="taste_dna_metrics_line_no_bpm">%1$d%% Entdecker · %2$d Wiedergaben</string>
     <string name="taste_dna_nickname_label">Anzeigename</string>
     <string name="taste_dna_qr_cd">Offline Musik-DNA QR-Code</string>
     <string name="taste_dna_qr_hint">100 % Offline-Code — ohne Konto-IDs oder Server. Lass Freunde diesen QR-Code scannen oder einfügen.</string>

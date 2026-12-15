@@ -4,7 +4,8 @@
     <string name="taste_dna_tab_my_dna">Mon ADN</string>
     <string name="taste_dna_tab_match">Affinité</string>
     <string name="taste_dna_eyebrow">EMPREINTE SONORE HORS LIGNE</string>
-    <string name="taste_dna_metrics_line">%1$d%% Explorateur · ~%2$d BPM · %3$d écoutes</string>
+    <string name="taste_dna_metrics_line">%1$d%% Explorateur · %2$d BPM · %3$d écoutes</string>
+    <string name="taste_dna_metrics_line_no_bpm">%1$d%% Explorateur · %2$d écoutes</string>
     <string name="taste_dna_nickname_label">Pseudo sur la carte</string>
     <string name="taste_dna_qr_cd">Code QR ADN Musical hors ligne</string>
     <string name="taste_dna_qr_hint">Code 100 % hors ligne — aucun identifiant ni serveur. Laissez un ami scanner ce QR ou coller votre code.</string>

@@ -265,12 +265,20 @@ internal fun ImmersiveTasteDnaContent(
                                     color = scheme.onPrimaryContainer,
                                 )
                                 Text(
-                                    text = stringResource(
-                                        R.string.taste_dna_metrics_line,
-                                        profile.explorerScore,
-                                        profile.avgBpm,
-                                        profile.totalListens,
-                                    ),
+                                    text = if (profile.avgBpm != null) {
+                                        stringResource(
+                                            R.string.taste_dna_metrics_line,
+                                            profile.explorerScore,
+                                            profile.avgBpm,
+                                            profile.totalListens,
+                                        )
+                                    } else {
+                                        stringResource(
+                                            R.string.taste_dna_metrics_line_no_bpm,
+                                            profile.explorerScore,
+                                            profile.totalListens,
+                                        )
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = scheme.onPrimaryContainer.copy(alpha = 0.84f),
                                 )

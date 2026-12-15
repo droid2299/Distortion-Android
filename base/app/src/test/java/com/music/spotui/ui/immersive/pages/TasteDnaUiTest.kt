@@ -36,7 +36,7 @@ class TasteDnaUiTest {
             topArtists = listOf(TasteArtistWeight("Daft Punk", 100), TasteArtistWeight("Justice", 75)),
             clockQuadrants = listOf(10, 20, 30, 40),
             explorerScore = 72,
-            avgBpm = 118,
+            avgBpm = null,
             totalListens = 42,
             archetype = "Midnight Explorer",
         )
@@ -73,6 +73,7 @@ class TasteDnaUiTest {
 
         rule.onAllNodesWithText("Taste DNA").onFirst().assertIsDisplayed()
         rule.onNodeWithText("Midnight Explorer").assertIsDisplayed()
+        rule.onNodeWithText("72% Explorer · 42 plays").assertIsDisplayed()
 
         rule.onNodeWithText("Friend Match").performClick()
         rule.onNodeWithText("Compute Sonic Match").performClick()

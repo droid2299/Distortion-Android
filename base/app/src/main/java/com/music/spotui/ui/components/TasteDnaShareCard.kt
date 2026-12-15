@@ -128,7 +128,12 @@ object TasteDnaShareCard {
 
         c.drawText("DISTORTION · TASTE DNA", 96f, 170f, eyebrowPaint)
         c.drawText(profile.nickname, 96f, 275f, titlePaint)
-        c.drawText("${profile.archetype} · ${profile.explorerScore}% Explorer · ~${profile.avgBpm} BPM", 96f, 345f, subPaint)
+        val subText = if (profile.avgBpm != null) {
+            "${profile.archetype} · ${profile.explorerScore}% Explorer · ${profile.avgBpm} BPM"
+        } else {
+            "${profile.archetype} · ${profile.explorerScore}% Explorer · ${profile.totalListens} plays"
+        }
+        c.drawText(subText, 96f, 345f, subPaint)
 
         // Top artists list
         val artistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

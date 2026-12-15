@@ -4,7 +4,8 @@
     <string name="taste_dna_tab_my_dna">Meu DNA</string>
     <string name="taste_dna_tab_match">Match com amigos</string>
     <string name="taste_dna_eyebrow">IMPRESSÃO SONORA OFFLINE</string>
-    <string name="taste_dna_metrics_line">%1$d%% Explorador · ~%2$d BPM · %3$d reproduções</string>
+    <string name="taste_dna_metrics_line">%1$d%% Explorador · %2$d BPM · %3$d reproduções</string>
+    <string name="taste_dna_metrics_line_no_bpm">%1$d%% Explorador · %2$d reproduções</string>
     <string name="taste_dna_nickname_label">Apelido no card</string>
     <string name="taste_dna_qr_cd">QR Code do DNA Musical offline</string>
     <string name="taste_dna_qr_hint">Código 100% offline — sem IDs de conta ou servidores. Deixe um amigo escanear ou colar seu código.</string>
