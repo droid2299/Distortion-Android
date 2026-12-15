@@ -695,9 +695,11 @@ class DataSafetyHardeningTest {
 
         val dir = File(ctx.cacheDir, "bug002a_${System.nanoTime()}").apply { mkdirs() }
         val plFile = File(dir, "local_playlists.json")
-        LocalPlaylists.resetForTest(plFile)
-        LocalPlaylists.create("Existing Playlist")
-        LocalPlaylists.flushPendingWrites()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.create("Existing Playlist")
+            LocalPlaylists.flushPendingWrites()
+        }
         val moodFile = File(filesDir, "mood_tags.json").apply { writeText("""{"existing-mood":["CHILL"]}""") }
         val initialMoodBytes = moodFile.readBytes()
         val initialPlaylistBytes = plFile.readBytes()
@@ -846,9 +848,11 @@ class DataSafetyHardeningTest {
 
         val dir = File(ctx.cacheDir, "bug002b_${System.nanoTime()}").apply { mkdirs() }
         val plFile = File(dir, "local_playlists.json")
-        LocalPlaylists.resetForTest(plFile)
-        LocalPlaylists.create("B Original Playlist")
-        LocalPlaylists.flushPendingWrites()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.create("B Original Playlist")
+            LocalPlaylists.flushPendingWrites()
+        }
         File(filesDir, "mood_tags.json").writeText("""{"b-mood":["DARK"]}""")
 
         val keyA = com.music.spotui.data.offline.OfflineAccounts.keyOf("switch-user-a")
