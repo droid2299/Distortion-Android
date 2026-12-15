@@ -216,6 +216,10 @@ object MoodTagStore {
     private var overrides: MutableMap<String, List<TrackMood>>? = null
 
     private fun ensureLoaded(context: Context): MutableMap<String, List<TrackMood>> = synchronized(lock) {
+        if (com.music.spotui.data.local.BackupWriteFence.isRecoveryRequired()) {
+            overrides = null
+            return@synchronized LinkedHashMap()
+        }
         val target = File(context.applicationContext.filesDir, "mood_tags.json")
         val sameTarget = runCatching { file?.canonicalFile == target.canonicalFile }.getOrDefault(false)
         if (sameTarget) overrides?.let { return it }
@@ -239,10 +243,17 @@ object MoodTagStore {
         loaded
     }
 
-    fun pinMood(context: Context, trackKey: String, mood: TrackMood) = synchronized(lock) {
-        val map = ensureLoaded(context)
-        map[trackKey] = listOf(mood)
-        persistLocked(map)
+    fun pinMood(context: Context, trackKey: String, mood: TrackMood) {
+        if (!com.music.spotui.data.local.BackupWriteFence.tryEnterEdit()) return
+        try {
+            synchronized(lock) {
+                val map = ensureLoaded(context)
+                map[trackKey] = listOf(mood)
+                persistLocked(map)
+            }
+        } finally {
+            com.music.spotui.data.local.BackupWriteFence.exitEdit()
+        }
     }
 
     /**
@@ -288,18 +299,42 @@ object MoodTagStore {
     }
 
     /** Applies an already-validated mood override map atomically through the store lock and cache. */
-    internal fun applyParsed(context: Context, parsed: Map<String, List<TrackMood>>, replace: Boolean): Boolean = synchronized(lock) {
-        val current = ensureLoaded(context)
-        val result = if (replace) LinkedHashMap(parsed) else LinkedHashMap(current).apply {
-            parsed.forEach { (key, value) -> putIfAbsent(key, value) }
+    internal fun applyParsed(
+        context: Context,
+        parsed: Map<String, List<TrackMood>>,
+        replace: Boolean,
+        bypassFence: Boolean = false,
+        sync: Boolean = false,
+    ): Boolean {
+        if (!bypassFence && !com.music.spotui.data.local.BackupWriteFence.tryEnterEdit()) return false
+        return try {
+            synchronized(lock) {
+                val current = ensureLoaded(context)
+                val result = if (replace) LinkedHashMap(parsed) else LinkedHashMap(current).apply {
+                    parsed.forEach { (key, value) -> putIfAbsent(key, value) }
+                }
+                val target = file ?: return@synchronized false
+                if (target.exists() && !target.isFile) return@synchronized false
+                val output = JSONObject().apply { result.forEach { (key, moods) -> put(key, JSONArray(moods.map { it.name })) } }
+                val written = runCatching { writeTextSafely(target, output.toString(), sync = sync); true }.getOrDefault(false)
+                if (!written) return@synchronized false
+                overrides = result
+                true
+            }
+        } finally {
+            if (!bypassFence) com.music.spotui.data.local.BackupWriteFence.exitEdit()
         }
-        val target = file ?: return@synchronized false
-        if (target.exists() && !target.isFile) return@synchronized false
-        val output = JSONObject().apply { result.forEach { (key, moods) -> put(key, JSONArray(moods.map { it.name })) } }
-        val written = runCatching { writeTextSafely(target, output.toString(), sync = false); true }.getOrDefault(false)
-        if (!written) return@synchronized false
-        overrides = result
-        true
+    }
+
+    internal fun clearInMemoryForRecoveryBlock() = synchronized(lock) {
+        overrides = null
+    }
+
+    internal fun reloadAfterRecovery(context: Context) = synchronized(lock) {
+        overrides = null
+        file = null
+        ensureLoaded(context)
+        Unit
     }
 
     /** Restore through the same lock and cache used by edits, so later pins cannot undo it. */
@@ -316,6 +351,7 @@ object MoodTagStore {
     }
 
     suspend fun loadTaggedLibrary(context: Context, isGuest: Boolean): List<TaggedTrack> {
+        if (com.music.spotui.data.local.BackupWriteFence.isRecoveryRequired()) return emptyList()
         val pinned = synchronized(lock) { ensureLoaded(context).toMap() }
         val listens = if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
         val zone = ZoneId.systemDefault()
