@@ -54,46 +54,113 @@ data class BackupPayload(
     val guestSavedJson: String = "",
     val guestSearches: List<String> = emptyList(),
     val moodTagsJson: String = "",
+    val hasAccountListens: Boolean = true,
+    val hasGuestListens: Boolean = true,
+    val hasGuestSearches: Boolean = true,
 ) {
-    fun toJson(): String = JSONObject()
-        .put("version", version)
-        .put("exportedAtMs", exportedAtMs)
-        .put("isGuestScope", isGuestScope)
-        .put("accountOwnerHash", accountOwnerHash)
-        .put("accountListens", JSONArray(accountListens))
-        .put("guestListens", JSONArray(guestListens))
-        .put("localPlaylistsJson", localPlaylistsJson)
-        .put("guestSavedJson", guestSavedJson)
-        .put("guestSearches", JSONArray(guestSearches))
-        .put("moodTagsJson", moodTagsJson)
-        .toString()
+    fun toJson(): String = JSONObject().apply {
+        put("version", version)
+        put("exportedAtMs", exportedAtMs)
+        put("isGuestScope", isGuestScope)
+        put("accountOwnerHash", accountOwnerHash)
+        if (hasAccountListens) put("accountListens", JSONArray(accountListens))
+        if (hasGuestListens) put("guestListens", JSONArray(guestListens))
+        if (localPlaylistsJson.isNotEmpty()) put("localPlaylistsJson", localPlaylistsJson) else put("localPlaylistsJson", "")
+        if (guestSavedJson.isNotEmpty()) put("guestSavedJson", guestSavedJson) else put("guestSavedJson", "")
+        if (hasGuestSearches) put("guestSearches", JSONArray(guestSearches))
+        if (moodTagsJson.isNotEmpty()) put("moodTagsJson", moodTagsJson) else put("moodTagsJson", "")
+    }.toString()
 
     companion object {
         const val PAYLOAD_VERSION = 1
+        private val ALLOWED_KEYS = setOf(
+            "version",
+            "exportedAtMs",
+            "isGuestScope",
+            "accountOwnerHash",
+            "accountListens",
+            "guestListens",
+            "localPlaylistsJson",
+            "guestSavedJson",
+            "guestSearches",
+            "moodTagsJson",
+        )
 
         fun fromJson(raw: String): BackupPayload {
             val o = runCatching { JSONObject(raw) }.getOrElse {
                 throw BackupException(BackupErrorCode.INVALID_FORMAT, "Backup JSON is malformed", it)
             }
-            val version = o.optInt("version", -1)
-            if (version != PAYLOAD_VERSION) {
-                throw BackupException(BackupErrorCode.INVALID_FORMAT, "Unsupported backup version: $version")
+            val versionRaw = o.opt("version")
+            if (versionRaw !is Int || versionRaw != PAYLOAD_VERSION) {
+                throw BackupException(
+                    BackupErrorCode.INVALID_FORMAT,
+                    "Unsupported backup schema version in section 'version': $versionRaw",
+                )
             }
-            fun stringList(key: String): List<String> {
-                val arr = o.optJSONArray(key) ?: return emptyList()
-                return (0 until arr.length()).mapNotNull { i -> (arr.opt(i) as? String)?.takeIf { it.isNotBlank() } }
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key !in ALLOWED_KEYS) {
+                    throw BackupException(
+                        BackupErrorCode.INVALID_FORMAT,
+                        "Unknown backup schema section '$key' (total ${o.length()} sections)",
+                    )
+                }
             }
+            val isGuestScope = o.opt("isGuestScope") as? Boolean
+                ?: throw BackupException(
+                    BackupErrorCode.INVALID_FORMAT,
+                    "Invalid backup section 'isGuestScope': required boolean is missing or invalid",
+                )
+            val exportedAtMs = if (!o.has("exportedAtMs") || o.isNull("exportedAtMs")) {
+                0L
+            } else {
+                val num = o.opt("exportedAtMs") as? Number
+                    ?: throw BackupException(BackupErrorCode.INVALID_FORMAT, "Invalid backup section 'exportedAtMs': expected number")
+                num.toLong().also {
+                    if (it < 0L) throw BackupException(BackupErrorCode.INVALID_FORMAT, "Invalid backup section 'exportedAtMs': negative timestamp")
+                }
+            }
+            fun optStringStrict(key: String): String {
+                if (!o.has(key) || o.isNull(key)) return ""
+                return o.opt(key) as? String
+                    ?: throw BackupException(BackupErrorCode.INVALID_FORMAT, "Invalid backup section '$key': expected string")
+            }
+            fun strictStringArray(key: String): Pair<Boolean, List<String>> {
+                if (!o.has(key) || o.isNull(key)) return false to emptyList()
+                val arr = o.opt(key) as? JSONArray
+                    ?: throw BackupException(BackupErrorCode.INVALID_FORMAT, "Invalid backup section '$key': expected JSON array")
+                val total = arr.length()
+                val list = ArrayList<String>(total)
+                for (i in 0 until total) {
+                    val value = arr.opt(i) as? String
+                    if (value.isNullOrBlank()) {
+                        throw BackupException(
+                            BackupErrorCode.INVALID_FORMAT,
+                            "Invalid backup section '$key' at row $i (total $total rows): expected non-blank string",
+                        )
+                    }
+                    list += value
+                }
+                return true to list
+            }
+            val (hasAcc, accountListens) = strictStringArray("accountListens")
+            val (hasGuest, guestListens) = strictStringArray("guestListens")
+            val (hasSearches, guestSearches) = strictStringArray("guestSearches")
             return BackupPayload(
-                version = version,
-                exportedAtMs = o.optLong("exportedAtMs", 0L),
-                isGuestScope = o.optBoolean("isGuestScope", false),
-                accountOwnerHash = o.optString("accountOwnerHash", ""),
-                accountListens = stringList("accountListens"),
-                guestListens = stringList("guestListens"),
-                localPlaylistsJson = o.optString("localPlaylistsJson", ""),
-                guestSavedJson = o.optString("guestSavedJson", ""),
-                guestSearches = stringList("guestSearches"),
-                moodTagsJson = o.optString("moodTagsJson", ""),
+                version = versionRaw,
+                exportedAtMs = exportedAtMs,
+                isGuestScope = isGuestScope,
+                accountOwnerHash = optStringStrict("accountOwnerHash"),
+                accountListens = accountListens,
+                guestListens = guestListens,
+                localPlaylistsJson = optStringStrict("localPlaylistsJson"),
+                guestSavedJson = optStringStrict("guestSavedJson"),
+                guestSearches = guestSearches,
+                moodTagsJson = optStringStrict("moodTagsJson"),
+                hasAccountListens = hasAcc,
+                hasGuestListens = hasGuest,
+                hasGuestSearches = hasSearches,
             )
         }
     }
@@ -419,6 +486,133 @@ object ListeningBackup {
             guestSavedJson = savedJson,
             guestSearches = searches,
             moodTagsJson = moodJson,
+            hasAccountListens = !isGuest,
+            hasGuestListens = isGuest,
+            hasGuestSearches = isGuest,
+        )
+    }
+
+    private data class ValidatedRestore(
+        val listens: List<ListenHistory.Listen>,
+        val playlists: LocalPlaylists.ParsedBackup?,
+        val guestSaved: List<com.music.spotui.data.catalogue.CatalogueEntry>?,
+        val guestSearches: List<String>?,
+        val moodTags: Map<String, List<com.music.spotui.data.ai.TrackMood>>?,
+    )
+
+    /**
+     * Strictly decodes and validates every present backup section into immutable temporary values
+     * BEFORE any store mutation. Throws [BackupException] with [BackupErrorCode.INVALID_FORMAT]
+     * naming the offending section and row count on any invalid schema, enum, ID, limit, or nested record.
+     */
+    private fun validateForRestore(payload: BackupPayload, isGuest: Boolean): ValidatedRestore {
+        if (payload.version != BackupPayload.PAYLOAD_VERSION) {
+            throw BackupException(
+                BackupErrorCode.INVALID_FORMAT,
+                "Unsupported backup schema version in section 'version': ${payload.version}",
+            )
+        }
+        val listenSection = if (isGuest) "guestListens" else "accountListens"
+        val hasListenSection = if (isGuest) payload.hasGuestListens else payload.hasAccountListens
+        if (!hasListenSection) {
+            throw BackupException(
+                BackupErrorCode.INVALID_FORMAT,
+                "Invalid backup section '$listenSection': required array is missing",
+            )
+        }
+        val rawListens = if (isGuest) payload.guestListens else payload.accountListens
+        if (rawListens.size > ListenHistory.MAX_ENTRIES) {
+            throw BackupException(
+                BackupErrorCode.INVALID_FORMAT,
+                "Invalid backup section '$listenSection' (total ${rawListens.size} rows): exceeds limit ${ListenHistory.MAX_ENTRIES}",
+            )
+        }
+        val parsedListens = ArrayList<ListenHistory.Listen>(rawListens.size)
+        for (i in rawListens.indices) {
+            val parsed = try {
+                ListenHistory.parseLineStrict(rawListens[i])
+            } catch (e: Exception) {
+                throw BackupException(
+                    BackupErrorCode.INVALID_FORMAT,
+                    "Invalid backup section '$listenSection' at row $i (total ${rawListens.size} rows): ${e.message}",
+                    e,
+                )
+            }
+            parsedListens += parsed
+        }
+
+        val parsedPlaylists = if (payload.localPlaylistsJson.isNotEmpty()) {
+            try {
+                LocalPlaylists.parseStrict(payload.localPlaylistsJson)
+            } catch (e: Exception) {
+                throw BackupException(
+                    BackupErrorCode.INVALID_FORMAT,
+                    e.message ?: "Invalid backup section 'localPlaylists'",
+                    e,
+                )
+            }
+        } else {
+            null
+        }
+
+        val parsedGuestSaved = if (isGuest && payload.guestSavedJson.isNotEmpty()) {
+            try {
+                GuestSavedLibraryStore.decodeValidated(payload.guestSavedJson)
+            } catch (e: Exception) {
+                throw BackupException(
+                    BackupErrorCode.INVALID_FORMAT,
+                    e.message ?: "Invalid backup section 'guestSaved'",
+                    e,
+                )
+            }
+        } else {
+            null
+        }
+
+        val parsedGuestSearches = if (isGuest && payload.hasGuestSearches) {
+            val total = payload.guestSearches.size
+            if (total > GuestSearchHistory.LIMIT) {
+                throw BackupException(
+                    BackupErrorCode.INVALID_FORMAT,
+                    "Invalid backup section 'guestSearches' (total $total rows): exceeds limit ${GuestSearchHistory.LIMIT}",
+                )
+            }
+            val validatedTerms = ArrayList<String>(total)
+            for (i in payload.guestSearches.indices) {
+                val term = payload.guestSearches[i].trim()
+                if (term.length !in GuestSearchHistory.MIN_TERM_LENGTH..GuestSearchHistory.MAX_TERM_LENGTH) {
+                    throw BackupException(
+                        BackupErrorCode.INVALID_FORMAT,
+                        "Invalid backup section 'guestSearches' at row $i (total $total rows): term length must be ${GuestSearchHistory.MIN_TERM_LENGTH}..${GuestSearchHistory.MAX_TERM_LENGTH}",
+                    )
+                }
+                validatedTerms += term
+            }
+            validatedTerms
+        } else {
+            null
+        }
+
+        val parsedMoodTags = if (payload.moodTagsJson.isNotEmpty()) {
+            try {
+                com.music.spotui.data.ai.MoodTagStore.parseStrict(payload.moodTagsJson)
+            } catch (e: Exception) {
+                throw BackupException(
+                    BackupErrorCode.INVALID_FORMAT,
+                    e.message ?: "Invalid backup section 'moodTags'",
+                    e,
+                )
+            }
+        } else {
+            null
+        }
+
+        return ValidatedRestore(
+            listens = parsedListens,
+            playlists = parsedPlaylists,
+            guestSaved = parsedGuestSaved,
+            guestSearches = parsedGuestSearches,
+            moodTags = parsedMoodTags,
         )
     }
 
@@ -464,6 +658,9 @@ object ListeningBackup {
             null
         }
 
+        // Validate and decode EVERY present section into temporary immutable values BEFORE any store write.
+        val validated = validateForRestore(payload, isGuest)
+
         LocalPlaylists.init(app)
         LocalPlaylists.awaitLoaded()
         if (isGuest) {
@@ -495,11 +692,9 @@ object ListeningBackup {
 
         try {
             // Strictly isolate account history vs. guest history.
-            val scopedLines = if (isGuest) payload.guestListens else payload.accountListens
-            val parsedListens = scopedLines.mapNotNull(ListenHistory::parseLine)
             val listensCount = try {
                 ListenHistory.importListens(
-                    incoming = parsedListens,
+                    incoming = validated.listens,
                     guest = isGuest,
                     replace = replace,
                     expectedOwnerKey = verifiedOwner,
@@ -512,35 +707,33 @@ object ListeningBackup {
             }
             wroteListens = true
 
-            val playlistsCount = if (payload.localPlaylistsJson.isNotBlank()) {
-                LocalPlaylists.importJson(payload.localPlaylistsJson, replace = replace).also { wrotePlaylists = true }
+            val playlistsCount = if (validated.playlists != null) {
+                LocalPlaylists.applyParsed(validated.playlists, replace = replace).also { wrotePlaylists = true }
             } else {
                 LocalPlaylists.list().size
             }
 
-            var savedCount = 0
-            var searchesCount = 0
+            var savedCount = if (isGuest) GuestSavedLibrary.store.entries.value.size else 0
+            var searchesCount = if (isGuest) GuestSearchHistory(app).read().size else 0
             if (isGuest) {
-                val entries = if (payload.guestSavedJson.isNotBlank()) {
-                    GuestSavedLibraryStore.decode(payload.guestSavedJson)
-                } else {
-                    emptyList()
+                if (validated.guestSaved != null) {
+                    savedCount = GuestSavedLibrary.store.importEntries(validated.guestSaved, replace = replace)
+                    wroteSaved = true
                 }
-                savedCount = GuestSavedLibrary.store.importEntries(entries, replace = replace)
-                wroteSaved = true
-
-                val searchStore = GuestSearchHistory(app)
-                if (replace) searchStore.clear()
-                for (term in payload.guestSearches.asReversed()) {
-                    searchStore.add(term)
+                if (validated.guestSearches != null) {
+                    val searchStore = GuestSearchHistory(app)
+                    if (replace) searchStore.clear()
+                    for (term in validated.guestSearches.asReversed()) {
+                        searchStore.add(term)
+                    }
+                    wroteSearches = true
+                    searchesCount = searchStore.read().size
                 }
-                wroteSearches = true
-                searchesCount = searchStore.read().size
             }
 
-            val moodRestored = if (payload.moodTagsJson.isNotBlank()) {
+            val moodRestored = if (validated.moodTags != null) {
                 wroteMoods = true
-                val ok = com.music.spotui.data.ai.MoodTagStore.importJson(app, payload.moodTagsJson, replace)
+                val ok = com.music.spotui.data.ai.MoodTagStore.applyParsed(app, validated.moodTags, replace)
                 if (!ok) throw java.io.IOException("Failed to import mood tags from backup")
                 true
             } else {

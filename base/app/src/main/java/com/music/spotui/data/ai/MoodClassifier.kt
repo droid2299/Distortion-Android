@@ -210,13 +210,15 @@ object MoodClassifier {
 
 /** Persisted user mood overrides + loader across Signed-In and Guest libraries. */
 object MoodTagStore {
+    private const val MAX_ENTRIES = 50_000
     private val lock = Any()
     private var file: File? = null
     private var overrides: MutableMap<String, List<TrackMood>>? = null
 
     private fun ensureLoaded(context: Context): MutableMap<String, List<TrackMood>> = synchronized(lock) {
-        overrides?.let { return it }
         val target = File(context.applicationContext.filesDir, "mood_tags.json")
+        val sameTarget = runCatching { file?.canonicalFile == target.canonicalFile }.getOrDefault(false)
+        if (sameTarget) overrides?.let { return it }
         file = target
         val loaded = LinkedHashMap<String, List<TrackMood>>()
         if (target.isFile) {
@@ -243,28 +245,67 @@ object MoodTagStore {
         persistLocked(map)
     }
 
-    /** Restore through the same lock and cache used by edits, so later pins cannot undo it. */
-    fun importJson(context: Context, json: String, replace: Boolean): Boolean = synchronized(lock) {
-        val root = runCatching { JSONObject(json) }.getOrNull() ?: return@synchronized false
-        val incoming = LinkedHashMap<String, List<TrackMood>>()
+    /**
+     * Strictly decodes and validates a mood tags JSON object for backup import before any store
+     * mutation. Accepts `{}` as an explicit empty map; rejects malformed JSON, blank keys,
+     * non-array values, empty mood arrays, or unknown [TrackMood] enum names.
+     */
+    internal fun parseStrict(json: String): LinkedHashMap<String, List<TrackMood>> {
+        val root = try {
+            JSONObject(json)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("Invalid backup section 'moodTags': expected JSON object", e)
+        }
+        val total = root.length()
+        if (total > MAX_ENTRIES) {
+            throw IllegalArgumentException("Invalid backup section 'moodTags' (total $total rows): exceeds limit $MAX_ENTRIES")
+        }
+        val incoming = LinkedHashMap<String, List<TrackMood>>(total)
         val keys = root.keys()
+        var row = 0
         while (keys.hasNext()) {
             val key = keys.next()
-            val values = root.optJSONArray(key) ?: continue
-            val moods = (0 until values.length()).mapNotNull { i ->
-                TrackMood.entries.firstOrNull { it.name == values.optString(i) }
-            }.distinct()
-            if (moods.isNotEmpty()) incoming[key] = moods
+            if (key.isBlank()) {
+                throw IllegalArgumentException("Invalid backup section 'moodTags' at row $row (total $total rows): blank track key")
+            }
+            val values = root.opt(key) as? JSONArray
+                ?: throw IllegalArgumentException("Invalid backup section 'moodTags' at row $row (total $total rows): expected JSON array of moods")
+            if (values.length() == 0) {
+                throw IllegalArgumentException("Invalid backup section 'moodTags' at row $row (total $total rows): empty mood list")
+            }
+            val moods = ArrayList<TrackMood>(values.length())
+            for (i in 0 until values.length()) {
+                val rawMood = values.opt(i) as? String
+                    ?: throw IllegalArgumentException("Invalid backup section 'moodTags' at row $row (total $total rows): non-string mood at index $i")
+                val mood = TrackMood.entries.firstOrNull { it.name == rawMood }
+                    ?: throw IllegalArgumentException("Invalid backup section 'moodTags' at row $row (total $total rows): unknown mood '$rawMood'")
+                moods += mood
+            }
+            incoming[key] = moods.distinct()
+            row++
         }
+        return incoming
+    }
+
+    /** Applies an already-validated mood override map atomically through the store lock and cache. */
+    internal fun applyParsed(context: Context, parsed: Map<String, List<TrackMood>>, replace: Boolean): Boolean = synchronized(lock) {
         val current = ensureLoaded(context)
-        val result = if (replace) incoming else LinkedHashMap(current).apply {
-            incoming.forEach { (key, value) -> putIfAbsent(key, value) }
+        val result = if (replace) LinkedHashMap(parsed) else LinkedHashMap(current).apply {
+            parsed.forEach { (key, value) -> putIfAbsent(key, value) }
         }
         val target = file ?: return@synchronized false
+        if (target.exists() && !target.isFile) return@synchronized false
         val output = JSONObject().apply { result.forEach { (key, moods) -> put(key, JSONArray(moods.map { it.name })) } }
-        writeTextSafely(target, output.toString(), sync = false)
+        val written = runCatching { writeTextSafely(target, output.toString(), sync = false); true }.getOrDefault(false)
+        if (!written) return@synchronized false
         overrides = result
         true
+    }
+
+    /** Restore through the same lock and cache used by edits, so later pins cannot undo it. */
+    fun importJson(context: Context, json: String, replace: Boolean): Boolean {
+        val parsed = runCatching { parseStrict(json) }.getOrNull() ?: return false
+        return applyParsed(context, parsed, replace)
     }
 
     private fun persistLocked(map: Map<String, List<TrackMood>>) {
