@@ -20,49 +20,72 @@ import org.robolectric.annotation.Config
 class ListeningBackupTest {
 
     @Test
-    fun mismatchedScopeDoesNotReplaceExistingHistory() = runBlocking {
+    fun mismatchedScopeDoesNotReplaceOrMergeExistingHistory() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ListenHistory.init(context)
         ListenHistory.clear()
         val listen = ListenHistory.Listen(123, "scope-test", "Keep me", "Artist", "", "", 60_000, ListenHistory.Source.SPOTIFY)
         ListenHistory.record(listen)
         try {
-            ListeningBackup.restoreSnapshot(context, BackupPayload(isGuestScope = true), isGuest = false, mode = BackupRestoreMode.REPLACE)
-            fail("Expected a scope mismatch")
-        } catch (e: BackupException) {
-            assertEquals(BackupErrorCode.SCOPE_MISMATCH, e.code)
+            for (mode in listOf(BackupRestoreMode.REPLACE, BackupRestoreMode.MERGE)) {
+                try {
+                    ListeningBackup.restoreSnapshot(context, BackupPayload(isGuestScope = true), isGuest = false, mode = mode)
+                    fail("Expected a scope mismatch for mode=$mode")
+                } catch (e: BackupException) {
+                    assertEquals(BackupErrorCode.SCOPE_MISMATCH, e.code)
+                }
+            }
+            assertEquals(listOf("Keep me"), ListenHistory.all().map { it.title })
+        } finally {
+            ListenHistory.clear()
         }
-        assertEquals(listOf("Keep me"), ListenHistory.all().map { it.title })
-        ListenHistory.clear()
-        Unit
     }
 
     @Test
-    fun accountBackupDoesNotClearGuestHistory() = runBlocking {
+    fun accountBackupDoesNotClearOrMergeGuestHistory() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ListenHistory.init(context)
         val guest = ListenHistory.Listen(456, "guest-keep", "Guest track", "Artist", "", "", 60_000, ListenHistory.Source.LOCAL)
         ListenHistory.importListens(listOf(guest), guest = true, replace = true)
-        try {
-            ListeningBackup.restoreSnapshot(context, BackupPayload(isGuestScope = false), isGuest = true, mode = BackupRestoreMode.REPLACE)
-            fail("Expected a scope mismatch")
-        } catch (e: BackupException) {
-            assertEquals(BackupErrorCode.SCOPE_MISMATCH, e.code)
+        for (mode in listOf(BackupRestoreMode.REPLACE, BackupRestoreMode.MERGE)) {
+            try {
+                ListeningBackup.restoreSnapshot(context, BackupPayload(isGuestScope = false), isGuest = true, mode = mode)
+                fail("Expected a scope mismatch for mode=$mode")
+            } catch (e: BackupException) {
+                assertEquals(BackupErrorCode.SCOPE_MISMATCH, e.code)
+            }
         }
         assertEquals(listOf("Guest track"), ListenHistory.allGuest().map { it.title })
     }
 
     @Test
-    fun restoredMoodTagsSurviveLaterPinning() = runBlocking {
+    fun restoredMoodTagsUpdateInMemoryCacheAndSurviveLaterPinning() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        MoodTagStore.pinMood(context, "before-restore", TrackMood.DARK)
-        val payload = BackupPayload(isGuestScope = false, moodTagsJson = """{"restored":["CHILL"]}""")
-        ListeningBackup.restoreSnapshot(context, payload, isGuest = false, mode = BackupRestoreMode.REPLACE)
-        MoodTagStore.pinMood(context, "after-restore", TrackMood.HAPPY)
-        val saved = JSONObject(context.filesDir.resolve("mood_tags.json").readText())
-        assertEquals("CHILL", saved.getJSONArray("restored").getString(0))
-        assertEquals("HAPPY", saved.getJSONArray("after-restore").getString(0))
-        assertTrue(!saved.has("before-restore"))
+        ListenHistory.init(context)
+        ListenHistory.clear()
+        val restoredListen = ListenHistory.Listen(789, "restored", "Restored Song", "Artist", "", "", 60_000, ListenHistory.Source.SPOTIFY)
+        ListenHistory.record(restoredListen)
+        try {
+            MoodTagStore.pinMood(context, "before-restore", TrackMood.DARK)
+            MoodTagStore.pinMood(context, "restored", TrackMood.DARK)
+            val payload = BackupPayload(
+                isGuestScope = false,
+                accountListens = listOf(ListenHistory.serialize(restoredListen)),
+                moodTagsJson = """{"restored":["CHILL"]}""",
+            )
+            ListeningBackup.restoreSnapshot(context, payload, isGuest = false, mode = BackupRestoreMode.REPLACE)
+            // Verify live in-memory MoodTagStore cache reflects restored CHILL immediately before any further edit.
+            val tagged = MoodTagStore.loadTaggedLibrary(context, isGuest = false)
+            assertEquals(listOf(TrackMood.CHILL), tagged.first { it.key == "restored" }.moods)
+            // Subsequent pin must not clobber the restored cache.
+            MoodTagStore.pinMood(context, "after-restore", TrackMood.HAPPY)
+            val saved = JSONObject(context.filesDir.resolve("mood_tags.json").readText())
+            assertEquals("CHILL", saved.getJSONArray("restored").getString(0))
+            assertEquals("HAPPY", saved.getJSONArray("after-restore").getString(0))
+            assertTrue(!saved.has("before-restore"))
+        } finally {
+            ListenHistory.clear()
+        }
     }
 
     @Test

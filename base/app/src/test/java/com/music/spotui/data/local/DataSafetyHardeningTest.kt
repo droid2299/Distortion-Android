@@ -156,7 +156,7 @@ class DataSafetyHardeningTest {
     }
 
     @Test
-    fun exportEnforcesMaxPlaintextSizeLimit() {
+    fun exportAndDecryptEnforceSizeLimitsAndValidArchiveRoundTrips() {
         val hugeLine = "x".repeat(1024 * 1024)
         val oversized = BackupPayload(accountListens = List(17) { hugeLine })
         try {
@@ -164,6 +164,59 @@ class DataSafetyHardeningTest {
             fail("Expected FILE_TOO_LARGE on oversized export")
         } catch (e: BackupException) {
             assertEquals(BackupErrorCode.FILE_TOO_LARGE, e.code)
+        }
+
+        // Oversize encrypted archive (> 16 MiB) must be rejected before decryption work.
+        val oversizedArchive = ByteArray(16 * 1024 * 1024 + 1)
+        try {
+            ListeningBackup.decrypt(oversizedArchive, "strong-passphrase")
+            fail("Expected FILE_TOO_LARGE on oversized encrypted archive")
+        } catch (e: BackupException) {
+            assertEquals(BackupErrorCode.FILE_TOO_LARGE, e.code)
+        }
+
+        // Valid archive within limits round-trips identically.
+        val valid = BackupPayload(
+            exportedAtMs = 1_735_000_000_000L,
+            isGuestScope = false,
+            accountOwnerHash = ListeningBackup.hashAccountOwner("acct-boundary"),
+            accountListens = List(250) { i -> ListenHistory.serialize(sampleListen("Track $i", at = 1_700_000_000_000L + i * 60_000L)) },
+            moodTagsJson = """{"k1":["ENERGETIC"]}""",
+        )
+        val archive = ListeningBackup.encrypt(valid, "strong-passphrase", iterations = 10_000)
+        assertTrue(archive.size <= 16 * 1024 * 1024)
+        assertEquals(valid, ListeningBackup.decrypt(archive, "strong-passphrase"))
+    }
+
+    @Test
+    fun mixedMainAndBackgroundLocalPlaylistEditsPersistLastAcknowledgedState() {
+        val dir = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "pl_mixed_${System.nanoTime()}").apply { mkdirs() }
+        val file = File(dir, "local_playlists.json")
+        LocalPlaylists.resetForTest(file)
+        try {
+            val p = LocalPlaylists.create("Step 0")
+            val bg = Thread {
+                for (i in 1..10) {
+                    LocalPlaylists.rename(p.id, "BG-$i")
+                }
+            }
+            bg.start()
+            for (i in 1..10) {
+                LocalPlaylists.add(p.id, sampleTrack(i.toLong(), "Main-$i"))
+            }
+            bg.join()
+            // Final acknowledged edit after concurrency settles must win on disk.
+            LocalPlaylists.rename(p.id, "Final Acknowledged")
+            LocalPlaylists.flushPendingWrites()
+
+            LocalPlaylists.resetForTest(file)
+            runBlocking { LocalPlaylists.awaitLoaded() }
+            val loaded = LocalPlaylists.list()
+            assertEquals(1, loaded.size)
+            assertEquals("Final Acknowledged", loaded.first().name)
+            assertEquals(10, loaded.first().items.size)
+        } finally {
+            dir.deleteRecursively()
         }
     }
 
