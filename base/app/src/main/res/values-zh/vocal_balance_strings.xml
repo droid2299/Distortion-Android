@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vocal_balance_eyebrow">本地人声 DSP</string>
+    <string name="vocal_balance_title">人声平衡</string>
+    <string name="vocal_balance_preset_karaoke">卡拉 OK</string>
+    <string name="vocal_balance_preset_balanced">均衡</string>
+    <string name="vocal_balance_preset_podcast">播客增强</string>
+    <string name="vocal_balance_state_karaoke">卡拉 OK %1$d%%</string>
+    <string name="vocal_balance_state_balanced">均衡</string>
+    <string name="vocal_balance_state_boost">增强 +%1$d%%</string>
+    <string name="vocal_balance_scale_reduce">减弱人声</string>
+    <string name="vocal_balance_scale_neutral">0%</string>
+    <string name="vocal_balance_scale_boost">增强语音</string>
+    <string name="vocal_balance_detail">在保留 180 Hz 以下低音的同时减弱居中人声，或提升本地音频、下载和扩展播放中的播客语音清晰度。</string>
+</resources>

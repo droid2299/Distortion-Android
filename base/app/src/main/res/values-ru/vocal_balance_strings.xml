@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vocal_balance_eyebrow">ЛОКАЛЬНЫЙ ВОКАЛЬНЫЙ DSP</string>
+    <string name="vocal_balance_title">Баланс вокала</string>
+    <string name="vocal_balance_preset_karaoke">Караоке</string>
+    <string name="vocal_balance_preset_balanced">Баланс</string>
+    <string name="vocal_balance_preset_podcast">Усиление речи</string>
+    <string name="vocal_balance_state_karaoke">Караоке %1$d%%</string>
+    <string name="vocal_balance_state_balanced">Баланс</string>
+    <string name="vocal_balance_state_boost">Усиление +%1$d%%</string>
+    <string name="vocal_balance_scale_reduce">Убрать вокал</string>
+    <string name="vocal_balance_scale_neutral">0%</string>
+    <string name="vocal_balance_scale_boost">Усилить речь</string>
+    <string name="vocal_balance_detail">Ослабляет центральный вокал с сохранением баса ниже 180 Гц или повышает чёткость речи для подкастов на локальных файлах, загрузках и расширениях.</string>
+</resources>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vocal_balance_eyebrow">LOKALNY DSP WOKALU</string>
+    <string name="vocal_balance_title">Balans wokalu</string>
+    <string name="vocal_balance_preset_karaoke">Karaoke</string>
+    <string name="vocal_balance_preset_balanced">Zrównoważony</string>
+    <string name="vocal_balance_preset_podcast">Wzmocnienie podcastu</string>
+    <string name="vocal_balance_state_karaoke">Karaoke %1$d%%</string>
+    <string name="vocal_balance_state_balanced">Zrównoważony</string>
+    <string name="vocal_balance_state_boost">Wzmocnienie +%1$d%%</string>
+    <string name="vocal_balance_scale_reduce">Wycisz wokal</string>
+    <string name="vocal_balance_scale_neutral">0%</string>
+    <string name="vocal_balance_scale_boost">Wzmocnij mowę</string>
+    <string name="vocal_balance_detail">Redukuje centralny wokal z zachowaniem basu poniżej 180 Hz lub poprawia wyrazistość mowy w podcastach dla lokalnych plików, pobrań i rozszerzeń.</string>
+</resources>

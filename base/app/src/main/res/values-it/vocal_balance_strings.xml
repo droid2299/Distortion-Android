@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vocal_balance_eyebrow">DSP VOCALE SUL DISPOSITIVO</string>
+    <string name="vocal_balance_title">Bilanciamento voce</string>
+    <string name="vocal_balance_preset_karaoke">Karaoke</string>
+    <string name="vocal_balance_preset_balanced">Bilanciato</string>
+    <string name="vocal_balance_preset_podcast">Boost Podcast</string>
+    <string name="vocal_balance_state_karaoke">Karaoke %1$d%%</string>
+    <string name="vocal_balance_state_balanced">Bilanciato</string>
+    <string name="vocal_balance_state_boost">Boost +%1$d%%</string>
+    <string name="vocal_balance_scale_reduce">Riduci voce</string>
+    <string name="vocal_balance_scale_neutral">0%</string>
+    <string name="vocal_balance_scale_boost">Potenzia parlato</string>
+    <string name="vocal_balance_detail">Riduce le voci centrali preservando i bassi sotto i 180 Hz oppure migliora la chiarezza vocale per i podcast su file locali, download ed estensioni.</string>
+</resources>

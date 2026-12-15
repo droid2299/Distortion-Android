@@ -81,7 +81,10 @@ class VocalBalanceProcessor(
         limiterGain = 1f
     }
 
-    private fun target(): Float = source().coerceIn(VocalBalance.MIN, VocalBalance.MAX)
+    private fun target(): Float {
+        val raw = source()
+        return if (raw.isFinite()) raw.coerceIn(VocalBalance.MIN, VocalBalance.MAX) else VocalBalance.NEUTRAL
+    }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
