@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hygiene_title">Υγιεινή βιβλιοθήκης</string>
+    <string name="hygiene_settings_detail">Εντοπίστε διπλότυπα κομμάτια, χαλασμένους συνδέσμους και παλιές λήψεις τοπικά</string>
+    <string name="hygiene_eyebrow">ΤΟΠΙΚΟΣ ΕΛΕΓΧΟΣ</string>
+    <string name="hygiene_scanning">Σάρωση τοπικής βιβλιοθήκης…</string>
+    <string name="hygiene_hero_clean">Η βιβλιοθήκη σας είναι πεντακάθαρη</string>
+    <string name="hygiene_hero_issues">Βρέθηκαν %1$d ευκαιρίες καθαρισμού</string>
+    <string name="hygiene_hero_summary">Υγεία %1$d/100 · %2$s διαθέσιμα προς αποδέσμευση</string>
+    <string name="hygiene_rescan_button">Σάρωση ξανά</string>
+    <string name="hygiene_cat_clean">Όλα καθαρά — τίποτα για αφαίρεση εδώ</string>
+    <string name="hygiene_cat_duplicates">Διπλότυπα σε λίστες</string>
+    <string name="hygiene_cat_duplicates_count">%1$d ακριβή διπλότυπα σε τοπικές λίστες</string>
+    <string name="hygiene_action_remove_duplicates">Αφαίρεση επιλεγμένων (%1$d)</string>
+    <string name="hygiene_cat_missing">Χαμένες τοπικές καταχωρήσεις</string>
+    <string name="hygiene_cat_missing_count">%1$d καταχωρήσεις που δείχνουν σε αρχεία που λείπουν</string>
+    <string name="hygiene_action_prune_missing">Καθαρισμός επιλεγμένων (%1$d)</string>
+    <string name="hygiene_cat_stale">Παλιές λήψεις εκτός σύνδεσης</string>
+    <string name="hygiene_cat_stale_count">%1$d λήψεις χωρίς αναπαραγωγή για 60+ ημέρες (%2$s)</string>
+    <string name="hygiene_action_free_storage">Διαγραφή επιλεγμένων (%1$d · %2$s)</string>
+    <string name="hygiene_confirm_title">Επιβεβαίωση καθαρισμού</string>
+    <string name="hygiene_confirm_duplicates_body">Αφαίρεση %1$d επιλεγμένων διπλότυπων από τις τοπικές λίστες; Τα αρχεία ήχου στη συσκευή δεν διαγράφονται.</string>
+    <string name="hygiene_confirm_missing_body">Αφαίρεση %1$d επιλεγμένων χαλασμένων συνδέσμων από τις τοπικές λίστες;</string>
+    <string name="hygiene_confirm_stale_body">Διαγραφή %1$d επιλεγμένων λήψεων εκτός σύνδεσης (%2$s) από τον χώρο του Distortion;</string>
+    <string name="hygiene_confirm_action">Αφαίρεση</string>
+    <string name="hygiene_cancel_action">Ακύρωση</string>
+    <string name="hygiene_cat_local_dupes">Διπλότυπα αρχεία συσκευής</string>
+    <string name="hygiene_cat_local_dupes_count">Εντοπίστηκαν %1$d ομάδες διπλότυπων αρχείων ήχου στη συσκευή</string>
+    <string name="hygiene_local_readonly_note">Μόνο για ανάγνωση: Το Distortion δεν διαγράφει ποτέ αυτόματα αρχεία από τη συσκευή σας.</string>
+    <string name="hygiene_on_device_footer">Εκτελείται 100% τοπικά στο τηλέφωνό σας χωρίς αλλαγές στις λίστες cloud.</string>
+    <string name="hygiene_cleaned_toast">Καθαρίστηκαν %1$d στοιχεία</string>
+</resources>
