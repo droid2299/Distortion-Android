@@ -299,6 +299,10 @@ data class BackupPreview(
     val hasMoodTags: Boolean,
     val guestSearchCount: Int,
     val hasGuestSaved: Boolean,
+    val localPlaylistCount: Int = 0,
+    val spotifyAdditionsCount: Int = 0,
+    val moodTagCount: Int = 0,
+    val hasSharedSections: Boolean = hasLocalPlaylists || hasMoodTags,
 )
 
 /**
@@ -361,17 +365,35 @@ object ListeningBackup {
     internal var onRecoveryStepForTest: ((String) -> Unit)? = null
     internal var usableSpaceProviderForTest: ((File) -> Long)? = null
 
-    fun inspectPayload(payload: BackupPayload): BackupPreview = BackupPreview(
-        isGuestScope = payload.isGuestScope,
-        isLegacyOwnerless = !payload.isGuestScope && payload.accountOwnerHash.isBlank(),
-        accountOwnerHash = payload.accountOwnerHash,
-        exportedAtMs = payload.exportedAtMs,
-        listenCount = if (payload.isGuestScope) payload.guestListens.size else payload.accountListens.size,
-        hasLocalPlaylists = payload.localPlaylistsJson.isNotBlank(),
-        hasMoodTags = payload.moodTagsJson.isNotBlank(),
-        guestSearchCount = payload.guestSearches.size,
-        hasGuestSaved = payload.guestSavedJson.isNotBlank(),
-    )
+    fun inspectPayload(payload: BackupPayload): BackupPreview {
+        val parsedPlaylists = if (payload.localPlaylistsJson.isNotBlank()) {
+            runCatching { LocalPlaylists.parseStrict(payload.localPlaylistsJson) }.getOrNull()
+        } else {
+            null
+        }
+        val parsedMoods = if (payload.moodTagsJson.isNotBlank()) {
+            runCatching { com.music.spotui.data.ai.MoodTagStore.parseStrict(payload.moodTagsJson) }.getOrNull()
+        } else {
+            null
+        }
+        val hasLocalPlaylists = payload.localPlaylistsJson.isNotBlank()
+        val hasMoodTags = payload.moodTagsJson.isNotBlank()
+        return BackupPreview(
+            isGuestScope = payload.isGuestScope,
+            isLegacyOwnerless = !payload.isGuestScope && payload.accountOwnerHash.isBlank(),
+            accountOwnerHash = payload.accountOwnerHash,
+            exportedAtMs = payload.exportedAtMs,
+            listenCount = if (payload.isGuestScope) payload.guestListens.size else payload.accountListens.size,
+            hasLocalPlaylists = hasLocalPlaylists,
+            hasMoodTags = hasMoodTags,
+            guestSearchCount = payload.guestSearches.size,
+            hasGuestSaved = payload.guestSavedJson.isNotBlank(),
+            localPlaylistCount = parsedPlaylists?.playlists?.size ?: 0,
+            spotifyAdditionsCount = parsedPlaylists?.additions?.values?.sumOf { it.size } ?: 0,
+            moodTagCount = parsedMoods?.size ?: 0,
+            hasSharedSections = hasLocalPlaylists || hasMoodTags,
+        )
+    }
 
     /**
      * Resolves the immutable verified account owner key required for signed-in backup export/restore.
@@ -616,7 +638,8 @@ object ListeningBackup {
 
                 val accountLines = if (!isGuest) ListenHistory.all().map(ListenHistory::serialize) else emptyList()
                 val guestLines = if (isGuest) ListenHistory.allGuest().map(ListenHistory::serialize) else emptyList()
-                val playlistsJson = LocalPlaylists.exportJson()
+                // Split Spotify playlist additions out of guest exports; keep shared device playlists device-wide.
+                val playlistsJson = LocalPlaylists.exportJson(includeAdditions = !isGuest)
 
                 var savedJson = ""
                 var searches = emptyList<String>()
@@ -1095,6 +1118,7 @@ object ListeningBackup {
         isGuest: Boolean,
         mode: BackupRestoreMode,
         allowLegacyOwnerlessMerge: Boolean = false,
+        replaceSharedSections: Boolean = false,
         expectedSessionGeneration: Long? = null,
         expectedOwnerKey: String? = null,
     ): BackupRestoreResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1266,8 +1290,20 @@ object ListeningBackup {
                 }
                 onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_LISTENS_WRITE)
 
+                // Shared device-wide sections (local playlists & mood overrides) default to non-destructive
+                // merge by occurrence key unless explicit shared replacement consent is passed.
+                // Spotify playlist additions (and unscoped legacy additions) are never imported or cleared by guest restores,
+                // and are merged non-destructively by occurrence key on signed-in restores to preserve unscoped legacy additions.
+                val replaceShared = replace && replaceSharedSections
                 val playlistsCount = if (validated.playlists != null) {
-                    LocalPlaylists.applyParsed(validated.playlists, replace = replace, bypassFence = true)
+                    LocalPlaylists.applyParsed(
+                        parsed = validated.playlists,
+                        replace = replaceShared,
+                        bypassFence = true,
+                        replacePlaylists = replaceShared,
+                        replaceAdditions = false,
+                        importAdditions = !isGuest,
+                    )
                 } else {
                     LocalPlaylists.list().size
                 }
@@ -1303,7 +1339,7 @@ object ListeningBackup {
                     val ok = com.music.spotui.data.ai.MoodTagStore.applyParsed(
                         app,
                         validated.moodTags,
-                        replace = replace,
+                        replace = replaceShared,
                         bypassFence = true,
                         sync = true,
                     )
@@ -1419,6 +1455,43 @@ object ListeningBackup {
         )
     }
 
+    private fun readArchiveBytes(context: Context, uri: Uri): ByteArray = runCatching {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw BackupException(BackupErrorCode.IO_ERROR, "Could not read selected backup file")
+        input.use { stream ->
+            val buffer = ByteArrayOutputStream()
+            val chunk = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = stream.read(chunk)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_ARCHIVE_BYTES) {
+                    throw BackupException(BackupErrorCode.FILE_TOO_LARGE, "Backup file exceeds 16 MB safety limit")
+                }
+                buffer.write(chunk, 0, read)
+            }
+            buffer.toByteArray()
+        }
+    }.getOrElse { err ->
+        if (err is BackupException) throw err
+        throw BackupException(BackupErrorCode.IO_ERROR, "Failed reading backup file", err)
+    }
+
+    /**
+     * Decrypts and inspects an encrypted backup archive from [uri] without mutating any store,
+     * so callers can present a separate preview and gather explicit consent before setting
+     * [replaceSharedSections] = true or [allowLegacyOwnerlessMerge] = true.
+     */
+    suspend fun previewFromUri(
+        context: Context,
+        uri: Uri,
+        passphrase: String,
+    ): BackupPreview = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val payload = decrypt(readArchiveBytes(context, uri), passphrase)
+        inspectPayload(payload)
+    }
+
     suspend fun restoreFromUri(
         context: Context,
         uri: Uri,
@@ -1426,6 +1499,7 @@ object ListeningBackup {
         isGuest: Boolean,
         mode: BackupRestoreMode,
         allowLegacyOwnerlessMerge: Boolean = false,
+        replaceSharedSections: Boolean = false,
     ): BackupRestoreResult {
         val app = context.applicationContext
         val startGen = com.music.spotui.di.SessionActions.generation
@@ -1435,28 +1509,7 @@ object ListeningBackup {
         } else {
             null
         }
-        val bytes = runCatching {
-            val input = context.contentResolver.openInputStream(uri)
-                ?: throw BackupException(BackupErrorCode.IO_ERROR, "Could not read selected backup file")
-            input.use { stream ->
-                val buffer = ByteArrayOutputStream()
-                val chunk = ByteArray(8192)
-                var total = 0
-                while (true) {
-                    val read = stream.read(chunk)
-                    if (read <= 0) break
-                    total += read
-                    if (total > MAX_ARCHIVE_BYTES) {
-                        throw BackupException(BackupErrorCode.FILE_TOO_LARGE, "Backup file exceeds 16 MB safety limit")
-                    }
-                    buffer.write(chunk, 0, read)
-                }
-                buffer.toByteArray()
-            }
-        }.getOrElse { err ->
-            if (err is BackupException) throw err
-            throw BackupException(BackupErrorCode.IO_ERROR, "Failed reading backup file", err)
-        }
+        val bytes = readArchiveBytes(context, uri)
         val payload = decrypt(bytes, passphrase)
         onAfterDecryptForTest?.invoke()
         return restoreSnapshot(
@@ -1465,6 +1518,7 @@ object ListeningBackup {
             isGuest = isGuest,
             mode = mode,
             allowLegacyOwnerlessMerge = allowLegacyOwnerlessMerge,
+            replaceSharedSections = replaceSharedSections,
             expectedSessionGeneration = startGen,
             expectedOwnerKey = startOwner,
         )
