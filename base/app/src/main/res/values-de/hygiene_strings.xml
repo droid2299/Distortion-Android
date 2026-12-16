@@ -29,4 +29,14 @@
     <string name="hygiene_local_readonly_note">Nur Hinweis: Distortion löscht niemals automatisch Dateien aus deinem Gerätespeicher.</string>
     <string name="hygiene_on_device_footer">Läuft 100 % lokal auf deinem Gerät ohne Cloud-Playlists zu verändern.</string>
     <string name="hygiene_cleaned_toast">%1$d Einträge bereinigt</string>
+    <string name="hygiene_hero_incomplete">Unvollständiger Scan · Teilergebnisse</string>
+    <string name="hygiene_hero_incomplete_summary">Einige Quellen konnten nicht geprüft werden — Downloads bleiben geschützt</string>
+    <string name="hygiene_retry_scan_button">Erneut scannen</string>
+    <string name="hygiene_incomplete_title">Hinweis zu unvollständigem Scan</string>
+    <string name="hygiene_incomplete_playlist_only">Medienberechtigung verweigert — nur Playlists wurden geprüft, Offline-Downloads bleiben geschützt.</string>
+    <string name="hygiene_incomplete_history_unhealthy">Der Hörverlauf konnte nicht vollständig geprüft werden — das Löschen inaktiver Downloads ist zum Schutz deaktiviert.</string>
+    <string name="hygiene_incomplete_generic">Eine oder mehrere lokale Quellen konnten nicht sicher gelesen werden — bitte erneut versuchen.</string>
+    <string name="hygiene_cat_stale_protected">Downloads geschützt — vollständiger Scan erforderlich</string>
+    <string name="hygiene_cat_media_permission_denied">Übersprungen — Audioberechtigung nicht erteilt</string>
+    <string name="hygiene_cat_source_unavailable">Übersprungen — Quelle konnte nicht sicher gelesen werden</string>
 </resources>

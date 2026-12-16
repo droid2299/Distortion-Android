@@ -29,4 +29,14 @@
     <string name="hygiene_local_readonly_note">Solo lettura: Distortion non elimina mai automaticamente file dalla memoria del dispositivo.</string>
     <string name="hygiene_on_device_footer">Funziona al 100% sul telefono senza modificare le playlist nel cloud.</string>
     <string name="hygiene_cleaned_toast">%1$d elementi rimossi</string>
+    <string name="hygiene_hero_incomplete">Scansione incompleta · risultati parziali</string>
+    <string name="hygiene_hero_incomplete_summary">Alcune fonti non sono state verificate — i download restano protetti</string>
+    <string name="hygiene_retry_scan_button">Riprova scansione</string>
+    <string name="hygiene_incomplete_title">Avviso di scansione parziale</string>
+    <string name="hygiene_incomplete_playlist_only">Permesso multimediale negato — scansione solo delle playlist mentre i download offline restano protetti.</string>
+    <string name="hygiene_incomplete_history_unhealthy">La cronologia di ascolto non è stata verificata completamente — la rimozione dei download inattivi è disattivata.</string>
+    <string name="hygiene_incomplete_generic">Impossibile leggere in sicurezza una o più fonti locali — riprova dopo aver ripristinato l\'accesso.</string>
+    <string name="hygiene_cat_stale_protected">Download protetti — richiesta scansione completa</string>
+    <string name="hygiene_cat_media_permission_denied">Saltato — permesso audio non concesso</string>
+    <string name="hygiene_cat_source_unavailable">Saltato — impossibile leggere la fonte in sicurezza</string>
 </resources>

@@ -29,4 +29,14 @@
     <string name="hygiene_local_readonly_note">Apenas informativo: o Distortion nunca elimina ficheiros do armazenamento automaticamente.</string>
     <string name="hygiene_on_device_footer">Executa 100% no telemóvel sem alterar listas na nuvem.</string>
     <string name="hygiene_cleaned_toast">%1$d itens limpos</string>
+    <string name="hygiene_hero_incomplete">Análise incompleta · resultados parciais</string>
+    <string name="hygiene_hero_incomplete_summary">Algumas fontes não puderam ser verificadas — transferências protegidas</string>
+    <string name="hygiene_retry_scan_button">Repetir análise</string>
+    <string name="hygiene_incomplete_title">Aviso de análise parcial</string>
+    <string name="hygiene_incomplete_playlist_only">Permissão multimédia recusada — a mostrar apenas listas enquanto as transferências offline ficam protegidas.</string>
+    <string name="hygiene_incomplete_history_unhealthy">O histórico de reprodução não pôde ser verificado na totalidade — a eliminação de transferências antigas está desativada.</string>
+    <string name="hygiene_incomplete_generic">Não foi possível ler uma ou mais fontes locais com segurança — tente novamente.</string>
+    <string name="hygiene_cat_stale_protected">Transferências protegidas — análise completa necessária</string>
+    <string name="hygiene_cat_media_permission_denied">Ignorado — permissão de áudio não concedida</string>
+    <string name="hygiene_cat_source_unavailable">Ignorado — não foi possível ler a fonte com segurança</string>
 </resources>

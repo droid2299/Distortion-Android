@@ -1,14 +1,21 @@
 package com.music.spotui.data.local
 
+import android.content.Context
 import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
+import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.data.offline.OfflineTrack
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -134,5 +141,205 @@ class LibraryHygieneEngineTest {
         assertEquals(0, guestReport.staleDownloads.size)
         assertEquals(0L, guestReport.reclaimableBytes)
         assertEquals(100, guestReport.healthScore)
+    }
+
+    @Test
+    fun bug022A_unreadableMalformedTruncatedOrUnverifiedHistoryProtects90DayDownloadAndRefusesSpotless() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir.apply { mkdirs() }
+        val dir = File(ctx.cacheDir, "bug022a_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        val offlineDir = File(dir, "offline").apply { mkdirs() }
+        val oldMs = System.currentTimeMillis() - 90L * 86_400_000L
+        val oldDownload = OfflineTrack(
+            trackId = "t_90day",
+            title = "Ninety Day Track",
+            artist = "Archive Artist",
+            album = "Album",
+            albumId = "alb1",
+            durationMs = 200_000L,
+            coverUrl = "",
+            file = "t_90day.ogg",
+            cover = "",
+            source = "ext",
+            verified = true,
+            bytes = 12L * 1024L * 1024L,
+            addedAt = oldMs,
+        )
+
+        try {
+            // Prepare healthy playlist store, media permission, and offline store with 90-day download.
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            File(offlineDir, "audio").apply { mkdirs() }
+            File(offlineDir, "audio/t_90day.ogg").writeBytes(ByteArray(16) { 1 })
+            File(offlineDir, "index.json").writeText(
+                org.json.JSONArray().put(oldDownload.toJson()).toString(),
+            )
+            OfflineStore.load(offlineDir)
+            assertTrue(OfflineStore.isIndexHealthy())
+            assertTrue(OfflineStore.tracks.containsKey("t_90day"))
+
+            LibraryHygieneEngine.hasMediaPermissionForTest = { true }
+            LibraryHygieneEngine.localTracksProviderForTest = { emptyList() }
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            val historyFile = File(filesDir, "listen_history.jsonl")
+
+            // 1. Unreadable history via IOException on regular file -> READ_ERROR, 0 stale candidates, not spotless.
+            historyFile.writeText(
+                ListenHistory.serialize(
+                    ListenHistory.Listen(oldMs, "other", "Other", "Artist", "", "", 60_000L, ListenHistory.Source.LOCAL),
+                ) + "\n",
+            )
+            ListenHistory.readBytesForTest = { throw IOException("EACCES: unreadable history") }
+            val unreadableReport = LibraryHygieneEngine.scan(ctx, isGuest = false)
+            assertEquals(HygieneSourceHealth.READ_ERROR, unreadableReport.scanHealth.listenHistory)
+            assertTrue(unreadableReport.isIncomplete)
+            assertFalse(unreadableReport.isSpotless)
+            assertTrue("Unreadable history must yield zero stale download candidates", unreadableReport.staleDownloads.isEmpty())
+            assertTrue(unreadableReport.downloadsProtected)
+            assertEquals(0L, unreadableReport.reclaimableBytes)
+            ListenHistory.readBytesForTest = null
+
+            // 2. Malformed line inside history -> CORRUPTED_LINES, downloads protected.
+            val validLine = ListenHistory.serialize(
+                ListenHistory.Listen(oldMs, "other", "Other", "Artist", "", "", 60_000L, ListenHistory.Source.LOCAL),
+            )
+            historyFile.writeText("$validLine\n{malformed-json-line\n")
+            val malformedReport = LibraryHygieneEngine.scan(ctx, isGuest = false)
+            assertEquals(HygieneSourceHealth.CORRUPTED_LINES, malformedReport.scanHealth.listenHistory)
+            assertEquals(1, malformedReport.scanHealth.malformedHistoryLines)
+            assertTrue(malformedReport.isIncomplete)
+            assertFalse(malformedReport.isSpotless)
+            assertTrue(malformedReport.staleDownloads.isEmpty())
+            assertTrue(malformedReport.downloadsProtected)
+
+            // 3. Truncated trailing record (no newline + partial JSON) -> TRUNCATED, downloads protected.
+            historyFile.writeText("$validLine\n{\"at\":1700000000000,\"key\":\"cut")
+            val truncatedReport = LibraryHygieneEngine.scan(ctx, isGuest = false)
+            assertEquals(HygieneSourceHealth.TRUNCATED, truncatedReport.scanHealth.listenHistory)
+            assertTrue(truncatedReport.isIncomplete)
+            assertFalse(truncatedReport.isSpotless)
+            assertTrue(truncatedReport.staleDownloads.isEmpty())
+            assertTrue(truncatedReport.downloadsProtected)
+
+            // 4. Unverified ownership (BUG-003/004 session unverified) -> UNVERIFIED_OWNERSHIP, downloads protected.
+            historyFile.writeText("$validLine\n")
+            ListenHistory.markSessionUnverified()
+            val unverifiedReport = LibraryHygieneEngine.scan(ctx, isGuest = false)
+            assertEquals(HygieneSourceHealth.UNVERIFIED_OWNERSHIP, unverifiedReport.scanHealth.listenHistory)
+            assertTrue(unverifiedReport.isIncomplete)
+            assertFalse(unverifiedReport.isSpotless)
+            assertTrue(unverifiedReport.staleDownloads.isEmpty())
+            assertTrue(unverifiedReport.downloadsProtected)
+
+            // 5. Healthy history + corrupt OfflineStore index -> offlineIndex READ_ERROR, downloads protected.
+            ListenHistory.clear()
+            historyFile.writeText("$validLine\n")
+            File(offlineDir, "index.json").writeText("{corrupt index")
+            File(offlineDir, "index.json.bak").writeText(org.json.JSONArray().put(oldDownload.toJson()).toString())
+            OfflineStore.load(offlineDir)
+            assertFalse(OfflineStore.isIndexHealthy())
+            val corruptIndexReport = LibraryHygieneEngine.scan(ctx, isGuest = false)
+            assertEquals(HygieneSourceHealth.READ_ERROR, corruptIndexReport.scanHealth.offlineIndex)
+            assertTrue(corruptIndexReport.isIncomplete)
+            assertFalse(corruptIndexReport.isSpotless)
+            assertTrue(corruptIndexReport.staleDownloads.isEmpty())
+            assertTrue(corruptIndexReport.downloadsProtected)
+
+            // 6. Control: when all sources are healthy, the genuinely unplayed 90-day download IS surfaced.
+            File(offlineDir, "index.json").writeText(org.json.JSONArray().put(oldDownload.toJson()).toString())
+            OfflineStore.load(offlineDir)
+            assertTrue(OfflineStore.isIndexHealthy())
+            val healthyReport = LibraryHygieneEngine.scan(ctx, isGuest = false)
+            assertFalse(healthyReport.isIncomplete)
+            assertEquals(listOf("t_90day"), healthyReport.staleDownloads.map { it.trackId })
+        } finally {
+            LibraryHygieneEngine.hasMediaPermissionForTest = null
+            LibraryHygieneEngine.localTracksProviderForTest = null
+            ListenHistory.readBytesForTest = null
+            ListenHistory.clear()
+            OfflineStore.tracks.clear()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bug022B_deniedMediaPermissionRunsPlaylistOnlyPartialScanAndProtectsDownloads() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir.apply { mkdirs() }
+        val dir = File(ctx.cacheDir, "bug022b_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        val offlineDir = File(dir, "offline").apply { mkdirs() }
+        val oldMs = System.currentTimeMillis() - 90L * 86_400_000L
+        val oldDownload = OfflineTrack(
+            trackId = "t_protected",
+            title = "Protected Download",
+            artist = "Artist",
+            album = "Album",
+            albumId = "alb2",
+            durationMs = 210_000L,
+            coverUrl = "",
+            file = "t_protected.ogg",
+            cover = "",
+            source = "ext",
+            verified = true,
+            bytes = 9L * 1024L * 1024L,
+            addedAt = oldMs,
+        )
+
+        try {
+            // Seed accessible playlist with one exact duplicate + healthy history + 90-day download.
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            val dupTrack = LocalTrack(
+                id = 1L,
+                uri = Uri.parse("content://media/external/audio/media/501"),
+                title = "Repeat Song",
+                artist = "Band",
+                album = "Record",
+                durationMs = 195_000L,
+                artUri = Uri.EMPTY,
+            )
+            LocalPlaylists.createWithItems("Accessible Playlist", listOf(dupTrack, dupTrack)).getOrThrow()
+
+            File(offlineDir, "audio").apply { mkdirs() }
+            File(offlineDir, "audio/t_protected.ogg").writeBytes(ByteArray(16) { 2 })
+            File(offlineDir, "index.json").writeText(org.json.JSONArray().put(oldDownload.toJson()).toString())
+            OfflineStore.load(offlineDir)
+
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            File(filesDir, "listen_history.jsonl").writeText(
+                ListenHistory.serialize(
+                    ListenHistory.Listen(oldMs, "other2", "Other2", "Artist", "", "", 60_000L, ListenHistory.Source.LOCAL),
+                ) + "\n",
+            )
+
+            // Deny media permission while playlists remain accessible.
+            LibraryHygieneEngine.hasMediaPermissionForTest = { false }
+            LibraryHygieneEngine.localTracksProviderForTest = { error("Should not query MediaStore when permission denied") }
+
+            val report = LibraryHygieneEngine.scan(ctx, isGuest = false)
+            assertEquals(HygieneSourceHealth.OK, report.scanHealth.playlists)
+            assertEquals(HygieneSourceHealth.PERMISSION_DENIED, report.scanHealth.localMedia)
+            assertEquals(HygieneSourceHealth.OK, report.scanHealth.listenHistory)
+            assertTrue("Scan must be labelled partial/incomplete", report.isIncomplete)
+            assertFalse("Partial scan must never be reported spotless", report.isSpotless)
+            assertEquals(1, report.scannedPlaylists)
+            assertEquals(1, report.duplicatePlaylistTracks.size)
+            assertTrue("Permission-gated content://media URI must not be flagged missing", report.missingPlaylistEntries.isEmpty())
+            assertEquals(0, report.scannedLocalFiles)
+            assertTrue("Offline downloads must stay protected during partial scan", report.staleDownloads.isEmpty())
+            assertTrue(report.downloadsProtected)
+            assertEquals(0L, report.reclaimableBytes)
+        } finally {
+            LibraryHygieneEngine.hasMediaPermissionForTest = null
+            LibraryHygieneEngine.localTracksProviderForTest = null
+            ListenHistory.clear()
+            OfflineStore.tracks.clear()
+            dir.deleteRecursively()
+        }
     }
 }

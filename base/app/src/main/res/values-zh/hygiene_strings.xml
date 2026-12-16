@@ -29,4 +29,14 @@
     <string name="hygiene_local_readonly_note">仅作提示：Distortion 绝不会自动删除你设备存储中的音频文件。</string>
     <string name="hygiene_on_device_footer">100% 在手机本地运行，不会修改云端歌单。</string>
     <string name="hygiene_cleaned_toast">已清理 %1$d 项</string>
+    <string name="hygiene_hero_incomplete">扫描不完整 · 部分结果</string>
+    <string name="hygiene_hero_incomplete_summary">部分来源无法验证 — 已下载内容受到保护</string>
+    <string name="hygiene_retry_scan_button">重试扫描</string>
+    <string name="hygiene_incomplete_title">部分扫描警告</string>
+    <string name="hygiene_incomplete_playlist_only">媒体权限被拒绝 — 仅显示歌单扫描结果，离线下载内容保持受保护状态。</string>
+    <string name="hygiene_incomplete_history_unhealthy">收听历史无法完整验证 — 已禁用陈旧下载清理以保护您的下载内容。</string>
+    <string name="hygiene_incomplete_generic">一个或多个本地来源无法安全读取 — 请恢复访问后重试。</string>
+    <string name="hygiene_cat_stale_protected">下载受保护 — 需要完整验证扫描</string>
+    <string name="hygiene_cat_media_permission_denied">已跳过 — 未授予音频存储权限</string>
+    <string name="hygiene_cat_source_unavailable">已跳过 — 无法安全读取来源</string>
 </resources>

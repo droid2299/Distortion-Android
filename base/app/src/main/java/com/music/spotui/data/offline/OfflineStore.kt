@@ -101,6 +101,10 @@ object OfflineStore {
         Thread(r, "offline-store-io").apply { isDaemon = true }
     }
     @Volatile private var initFuture: java.util.concurrent.Future<*>? = null
+    @Volatile private var indexReadHealthy: Boolean = true
+
+    /** True only when the primary download index was read completely (or no index exists yet). */
+    fun isIndexHealthy(): Boolean = indexReadHealthy
 
     /** Downloaded songs by Spotify track id; every screen reads this. */
     val tracks: SnapshotStateMap<String, OfflineTrack> = mutableStateMapOf()
@@ -176,10 +180,17 @@ object OfflineStore {
         // moved to the recovered folder, which nothing deletes, rather than swept by a later load.
         val read = readIndex(indexFile) ?: run {
             if (indexFile.exists()) {
-                indexFile.copyTo(File(root, "index.corrupt-${System.currentTimeMillis()}.json"), overwrite = true)
+                runCatching { indexFile.copyTo(File(root, "index.corrupt-${System.currentTimeMillis()}.json"), overwrite = true) }
                 runCatching { android.util.Log.w("Offline", "download index unreadable; using the backup, no file deleted") }
             }
             readIndex(backupFile)
+        }
+        val primaryIndexPresent = indexFile.exists()
+        val backupIndexPresent = backupFile.exists()
+        indexReadHealthy = when {
+            !primaryIndexPresent && !backupIndexPresent -> true
+            read != null && read.complete && read.file == indexFile -> true
+            else -> false
         }
         val list = read?.tracks.orEmpty()
         val kept = list.filter { File(audioDir, it.file).isFile }
