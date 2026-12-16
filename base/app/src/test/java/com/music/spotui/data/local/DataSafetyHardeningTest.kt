@@ -2029,4 +2029,302 @@ class DataSafetyHardeningTest {
             ListenHistory.clear()
         }
     }
+
+    @Test
+    fun bug014A_unsupportedVersionAndPartialSchemaRefuseSaveWithoutPhantomIdOrFileLoss() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(ctx.cacheDir, "bug014a_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        val savedFile = File(dir, "guest_saved_library.json")
+        val prefs = ctx.getSharedPreferences("bug014a_saved_${System.nanoTime()}", Context.MODE_PRIVATE)
+        val mixTracks = listOf(
+            com.music.spotui.data.ai.DailyMixTrack(
+                key = "spotify:track:1234567890123456789012",
+                title = "Future Guard Song",
+                artist = "Artist",
+                artists = listOf("Artist"),
+                album = "Album",
+                coverUri = "",
+                spotifyTrackId = "1234567890123456789012",
+                source = ListenHistory.Source.SPOTIFY,
+                playCount = 3,
+                score = 5.0,
+            ),
+        )
+
+        try {
+            // 1. Exact BUG-014 repro: version 999 on disk -> save mix -> no phantom ID, no file loss after restart.
+            val v999Json = """{"version":999,"playlists":[{"id":"future-1","name":"Future Schema","created":1,"items":[]}],"additions":{}}"""
+            plFile.writeText(v999Json)
+            LocalPlaylists.resetForTest(plFile)
+
+            val mixId = com.music.spotui.data.ai.LocalMixPlayback.saveAsLocalPlaylist(ctx, "Should Fail Mix", mixTracks)
+            org.junit.Assert.assertNull("saveAsLocalPlaylist must return null (no phantom ID) on version 999 schema", mixId)
+            val directRes = LocalPlaylists.createWithItems("Should Fail Direct", listOf(sampleTrack(1L, "One")))
+            assertTrue("createWithItems must return failure on version 999 schema", directRes.isFailure)
+            assertTrue("LocalPlaylists must report readFailed on version 999", LocalPlaylists.isReadFailed())
+            assertTrue("No phantom playlist may appear in memory", LocalPlaylists.list().isEmpty())
+            try {
+                LocalPlaylists.exportJson()
+                fail("exportJson must refuse exporting empty state after version 999 read failure")
+            } catch (_: IOException) {
+                // expected
+            }
+
+            // Simulate restart: version 999 bytes on disk must be byte-for-byte untouched.
+            assertEquals(v999Json, plFile.readText())
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.awaitLoaded()
+            assertTrue(LocalPlaylists.isReadFailed())
+            assertEquals(v999Json, plFile.readText())
+
+            // 2. Partially invalid schema (1 valid playlist + 1 item missing required 'uri') refused without partial load.
+            val partialInvalidJson = """
+                {
+                  "version": 1,
+                  "playlists": [
+                    {"id":"good-1","name":"Valid One","created":10,"items":[]},
+                    {"id":"bad-2","name":"Partial Bad","created":20,"items":[{"key":"k1","title":"Missing URI"}]}
+                  ],
+                  "additions": {}
+                }
+            """.trimIndent()
+            plFile.writeText(partialInvalidJson)
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.awaitLoaded()
+            assertTrue("Partially invalid local playlists schema must fail load", LocalPlaylists.isReadFailed())
+            assertTrue("No partial playlists may be published to live maps", LocalPlaylists.list().isEmpty())
+            assertTrue(LocalPlaylists.createWithItems("Blocked", listOf(sampleTrack(2L, "Two"))).isFailure)
+            assertEquals(partialInvalidJson, plFile.readText())
+
+            // 3. GuestSavedLibraryStore (both file-backed and SharedPreferences-backed) refuses partially invalid schema.
+            val validEntry = CatalogueEntry("spotify:track:1234567890123456789012", "Good Track", "Artist", "", CatalogueKind.TRACK)
+            val partialInvalidSaved = """
+                [
+                  {"uri":"spotify:track:1234567890123456789012","title":"Good Track","subtitle":"Artist","image":"","kind":"TRACK"},
+                  {"uri":"spotify:podcast:1234567890123456789013","title":"Future Kind","subtitle":"Host","image":"","kind":"PODCAST"}
+                ]
+            """.trimIndent()
+            savedFile.writeText(partialInvalidSaved)
+            val fileSavedStore = GuestSavedLibraryStore(savedFile, null)
+            fileSavedStore.load()
+            assertTrue("File-backed GuestSavedLibraryStore must refuse partially invalid schema", fileSavedStore.isReadFailed())
+            assertFalse("setSaved must return false instead of overwriting partially invalid file", fileSavedStore.setSaved(validEntry, true))
+            assertEquals(partialInvalidSaved, savedFile.readText())
+
+            prefs.edit().putString("entries", partialInvalidSaved).commit()
+            val prefsSavedStore = GuestSavedLibraryStore(prefs)
+            prefsSavedStore.load()
+            assertTrue("SharedPreferences-backed GuestSavedLibraryStore must refuse partially invalid schema", prefsSavedStore.isReadFailed())
+            assertFalse("setSaved must return false instead of overwriting partially invalid prefs", prefsSavedStore.setSaved(validEntry, true))
+            assertEquals(partialInvalidSaved, prefs.getString("entries", null))
+
+            // Legacy-prefs migration path (non-existent file + corrupt/partial prefs) must fail without migrating or clearing prefs.
+            val migrationTarget = File(dir, "guest_saved_migration_target.json")
+            assertFalse(migrationTarget.exists())
+            val migrationStore = GuestSavedLibraryStore(migrationTarget, prefs)
+            migrationStore.load()
+            assertTrue("Legacy migration with partially invalid prefs must set readFailed", migrationStore.isReadFailed())
+            assertFalse("Failed legacy migration must not create target file", migrationTarget.exists())
+            assertEquals("Failed legacy migration must preserve legacy prefs intact", partialInvalidSaved, prefs.getString("entries", null))
+
+            // 4. Clean save commits in ONE serialized write off the main thread and survives restart.
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            var writeCount = 0
+            var wroteOnMainThread = false
+            LocalPlaylists.diskWriterForTest = { target, content ->
+                writeCount++
+                if (com.music.spotui.data.AppHttp.isMainThread()) wroteOnMainThread = true
+                com.music.spotui.data.writeTextSafely(target, content)
+            }
+            val committedId = com.music.spotui.data.ai.LocalMixPlayback.saveAsLocalPlaylist(ctx, "Committed Mix", mixTracks)
+            org.junit.Assert.assertNotNull("Valid mix save must return committed playlist ID", committedId)
+            assertEquals("createWithItems must persist playlist + items in a single write", 1, writeCount)
+            assertFalse("Disk write must never execute on main thread", wroteOnMainThread)
+            assertEquals("Committed Mix", LocalPlaylists.playlists[committedId]?.name)
+            assertEquals(1, LocalPlaylists.playlists[committedId]?.items?.size)
+
+            // Main-thread legacy create() preserves immediate SnapshotStateMap visibility for UI navigation.
+            LocalPlaylists.diskWriterForTest = null
+            val immediatePl = LocalPlaylists.create("Immediate UI Playlist")
+            assertEquals("Immediate UI Playlist", LocalPlaylists.playlists[immediatePl.id]?.name)
+            LocalPlaylists.drainPendingWrites()
+
+            // Restart and verify committed playlists + items survive on disk.
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.awaitLoaded()
+            assertEquals("Committed Mix", LocalPlaylists.playlists[committedId]?.name)
+            assertEquals(1, LocalPlaylists.playlists[committedId]?.items?.size)
+            assertEquals("Immediate UI Playlist", LocalPlaylists.playlists[immediatePl.id]?.name)
+        } finally {
+            LocalPlaylists.diskWriterForTest = null
+            LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = null
+            prefs.edit().clear().commit()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bug014B_diskFullAfterSnapshotWithNewerRenamePreservesRenameOrFailsExplicitlyWithoutStaleRollback() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(ctx.cacheDir, "bug014b_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+
+        try {
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            val basePlaylist = LocalPlaylists.createWithItems("Original", listOf(sampleTrack(1L, "Base"))).getOrThrow()
+            assertEquals("Original", LocalPlaylists.playlists[basePlaylist.id]?.name)
+
+            // Subcase 1: Disk fills after snapshot of Doomed Mix; newer renameDurable succeeds ->
+            // Renamed Winner survives in memory & on disk without stale rollback, Doomed Mix fails cleanly.
+            var hookFired = false
+            var renameResult1: Result<LocalPlaylist>? = null
+            LocalPlaylists.diskWriterForTest = { target, content ->
+                if (content.contains("Doomed Mix")) {
+                    throw IOException("ENOSPC: simulated disk full for mix write")
+                }
+                com.music.spotui.data.writeTextSafely(target, content)
+            }
+            LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = { _ ->
+                if (!hookFired) {
+                    hookFired = true
+                    // Clear hook before submitting newer rename to avoid recursion.
+                    LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = null
+                    val t = Thread {
+                        renameResult1 = runBlocking { LocalPlaylists.renameDurable(basePlaylist.id, "Renamed Winner") }
+                    }
+                    t.start()
+                    t.join(5_000)
+                }
+            }
+
+            val doomedRes = LocalPlaylists.createWithItems("Doomed Mix", listOf(sampleTrack(2L, "Two")))
+            assertTrue("Hook must have fired after snapshot", hookFired)
+            assertTrue("Doomed mix write must return explicit failure", doomedRes.isFailure)
+            assertTrue("Newer rename must succeed", renameResult1?.isSuccess == true)
+            assertEquals("Renamed Winner", LocalPlaylists.playlists[basePlaylist.id]?.name)
+            assertFalse("Doomed Mix must not appear in memory", LocalPlaylists.list().any { it.name == "Doomed Mix" })
+
+            // Restart confirms Renamed Winner persisted and no stale rollback occurred.
+            LocalPlaylists.diskWriterForTest = null
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.awaitLoaded()
+            assertEquals(listOf("Renamed Winner"), LocalPlaylists.list().map { it.name })
+
+            // Subcase 2: Disk stays completely full after snapshot for BOTH Doomed Mix 2 and newer rename ->
+            // Both return explicit failure, live state stays "Renamed Winner" matching disk (no stale rollback).
+            val committedBytesBeforeFull = plFile.readBytes()
+            var hook2Fired = false
+            var renameResult2: Result<LocalPlaylist>? = null
+            LocalPlaylists.diskWriterForTest = { _, _ ->
+                throw IOException("ENOSPC: disk completely full")
+            }
+            LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = { _ ->
+                if (!hook2Fired) {
+                    hook2Fired = true
+                    LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = null
+                    val t = Thread {
+                        renameResult2 = runBlocking { LocalPlaylists.renameDurable(basePlaylist.id, "Blocked Rename") }
+                    }
+                    t.start()
+                    t.join(5_000)
+                }
+            }
+            val doomedRes2 = LocalPlaylists.createWithItems("Doomed Mix 2", listOf(sampleTrack(3L, "Three")))
+            assertTrue(hook2Fired)
+            assertTrue("Failed mix save must return explicit failure", doomedRes2.isFailure)
+            assertTrue("Failed rename on full disk must return explicit failure", renameResult2?.isFailure == true)
+            assertEquals("Live state must match last committed disk state", "Renamed Winner", LocalPlaylists.playlists[basePlaylist.id]?.name)
+            assertTrue("Disk file must be untouched", committedBytesBeforeFull.contentEquals(plFile.readBytes()))
+
+            // Subcase 3: Disk succeeds for BOTH concurrent rename and mix save -> generation check retries
+            // cleanly on latest state so BOTH Coexisting Rename AND Coexisting Mix survive!
+            LocalPlaylists.diskWriterForTest = null
+            var hook3Fired = false
+            var renameResult3: Result<LocalPlaylist>? = null
+            LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = { _ ->
+                if (!hook3Fired) {
+                    hook3Fired = true
+                    LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = null
+                    val t = Thread {
+                        renameResult3 = runBlocking { LocalPlaylists.renameDurable(basePlaylist.id, "Coexisting Rename") }
+                    }
+                    t.start()
+                    t.join(5_000)
+                }
+            }
+            val coexistingRes = LocalPlaylists.createWithItems("Coexisting Mix", listOf(sampleTrack(4L, "Four")))
+            assertTrue(hook3Fired)
+            assertTrue("Concurrent rename must succeed", renameResult3?.isSuccess == true)
+            assertTrue("Generation-checked retry must commit mix without overwriting rename", coexistingRes.isSuccess)
+            assertEquals("Coexisting Rename", LocalPlaylists.playlists[basePlaylist.id]?.name)
+            assertEquals("Coexisting Mix", LocalPlaylists.playlists[coexistingRes.getOrThrow().id]?.name)
+
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.awaitLoaded()
+            assertEquals(setOf("Coexisting Rename", "Coexisting Mix"), LocalPlaylists.list().map { it.name }.toSet())
+
+            // Subcase 4: Two concurrent durable commits snapshot the SAME baseGen before either writes to disk.
+            // First winner writes & publishes atomically under diskLock -> lock; second's stale persist is
+            // rejected BEFORE writing to disk, retries on latest state, and hits ENOSPC -> zero divergence
+            // between disk and in-memory state, and winner's Result.success matches disk!
+            val bothSnapshotted = java.util.concurrent.CountDownLatch(2)
+            val releaseSubmit = java.util.concurrent.CountDownLatch(1)
+            val snapCalls = java.util.concurrent.atomic.AtomicInteger(0)
+            LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = { _ ->
+                if (snapCalls.incrementAndGet() <= 2) {
+                    bothSnapshotted.countDown()
+                    releaseSubmit.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            }
+            LocalPlaylists.diskWriterForTest = { target, content ->
+                // Let "Overlap Winner" succeed; fail "Overlap Loser" with ENOSPC once it retries on top of winner.
+                if (content.contains("Overlap Loser") && content.contains("Overlap Winner")) {
+                    throw IOException("ENOSPC on loser retry")
+                }
+                com.music.spotui.data.writeTextSafely(target, content)
+            }
+            var winnerRes: Result<LocalPlaylist>? = null
+            var loserRes: Result<LocalPlaylist>? = null
+            val tWinner = Thread {
+                winnerRes = runBlocking { LocalPlaylists.createWithItems("Overlap Winner", listOf(sampleTrack(5L, "Five"))) }
+            }
+            val tLoser = Thread {
+                loserRes = runBlocking { LocalPlaylists.renameDurable(basePlaylist.id, "Overlap Loser") }
+            }
+            tWinner.start()
+            tLoser.start()
+            assertTrue("Both concurrent commits must snapshot the same baseGen", bothSnapshotted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            releaseSubmit.countDown()
+            tWinner.join(5_000)
+            tLoser.join(5_000)
+            LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = null
+            LocalPlaylists.diskWriterForTest = null
+
+            // Exactly whichever thread committed first MUST match disk identically, and whichever hit ENOSPC
+            // must NOT diverge disk vs memory!
+            val inMemoryNames = LocalPlaylists.list().map { it.name }.toSet()
+            LocalPlaylists.resetForTest(plFile)
+            LocalPlaylists.awaitLoaded()
+            val onDiskNames = LocalPlaylists.list().map { it.name }.toSet()
+            assertEquals("In-memory state and disk state must NEVER diverge after overlapping commits", onDiskNames, inMemoryNames)
+            assertTrue(
+                "Exactly one overlapping writer must commit while the losing retry hits ENOSPC",
+                (winnerRes?.isSuccess == true) xor (loserRes?.isSuccess == true),
+            )
+            if (winnerRes?.isSuccess == true) {
+                assertTrue("Result.success for Overlap Winner must be present on disk", "Overlap Winner" in onDiskNames)
+                assertFalse("Failed Overlap Loser must not exist on disk", "Overlap Loser" in onDiskNames)
+            } else {
+                assertTrue("Result.success for Overlap Loser must be present on disk", "Overlap Loser" in onDiskNames)
+                assertFalse("Failed Overlap Winner must not exist on disk", "Overlap Winner" in onDiskNames)
+            }
+        } finally {
+            LocalPlaylists.diskWriterForTest = null
+            LocalPlaylists.onAfterSnapshotBeforeDiskWriteForTest = null
+            dir.deleteRecursively()
+        }
+    }
 }

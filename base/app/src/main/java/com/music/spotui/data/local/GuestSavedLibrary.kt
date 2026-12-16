@@ -33,7 +33,9 @@ class GuestSavedLibraryStore(
     private val state = MutableStateFlow<List<CatalogueEntry>>(emptyList())
     val entries: StateFlow<List<CatalogueEntry>> = state
     private var loaded = false
-    private var readFailed = false
+    @Volatile private var readFailed = false
+
+    fun isReadFailed(): Boolean = readFailed
 
     suspend fun load() = withContext(Dispatchers.IO) {
         if (BackupWriteFence.isScopeBlocked(guest = true)) {
@@ -129,19 +131,51 @@ class GuestSavedLibraryStore(
                 }
             } else {
                 val legacyRaw = legacyPreferences?.getString(KEY, null)
-                val migrated = if (!legacyRaw.isNullOrBlank()) decode(legacyRaw) else emptyList()
-                if (migrated.isNotEmpty()) {
-                    val migratedOk = runCatching { writeTextSafely(target, encode(migrated)); true }.getOrDefault(false)
-                    if (migratedOk) legacyPreferences?.edit()?.remove(KEY)?.apply()
+                if (legacyRaw == null) {
+                    state.value = emptyList()
+                    readFailed = false
+                    loaded = true
+                } else {
+                    val parsed = runCatching { decodeStrict(legacyRaw) }
+                    if (parsed.isSuccess) {
+                        val migrated = parsed.getOrThrow()
+                        if (migrated.isNotEmpty()) {
+                            val migratedOk = runCatching { writeTextSafely(target, encode(migrated)); true }.getOrDefault(false)
+                            if (!migratedOk) {
+                                readFailed = true
+                                app.myspoti.host.android.Logbook.log("guest saved library legacy migration write failed")
+                                return
+                            }
+                            legacyPreferences?.edit()?.remove(KEY)?.apply()
+                        } else {
+                            legacyPreferences?.edit()?.remove(KEY)?.apply()
+                        }
+                        state.value = migrated
+                        readFailed = false
+                        loaded = true
+                    } else {
+                        readFailed = true
+                        app.myspoti.host.android.Logbook.log("guest saved library legacy prefs not read: ${parsed.exceptionOrNull()?.message}")
+                    }
                 }
-                state.value = migrated
-                readFailed = false
-                loaded = true
             }
         } else {
-            state.value = decode(legacyPreferences?.getString(KEY, "[]").orEmpty())
-            readFailed = false
-            loaded = true
+            val raw = legacyPreferences?.getString(KEY, null)
+            if (raw == null) {
+                state.value = emptyList()
+                readFailed = false
+                loaded = true
+            } else {
+                val parsed = runCatching { decodeStrict(raw) }
+                if (parsed.isSuccess) {
+                    state.value = parsed.getOrThrow()
+                    readFailed = false
+                    loaded = true
+                } else {
+                    readFailed = true
+                    app.myspoti.host.android.Logbook.log("guest saved library prefs not read: ${parsed.exceptionOrNull()?.message}")
+                }
+            }
         }
     }
 
@@ -179,18 +213,12 @@ class GuestSavedLibraryStore(
             }
         }.toString()
 
-        internal fun decodeStrict(raw: String): List<CatalogueEntry> {
-            val array = JSONArray(raw)
-            return (0 until minOf(array.length(), LIMIT)).mapNotNull { index ->
-                runCatching {
-                    val value = array.getJSONObject(index)
-                    CatalogueEntry(
-                        value.getString("uri"), value.getString("title"), value.optString("subtitle"),
-                        value.optString("image"), CatalogueKind.valueOf(value.getString("kind"))
-                    ).takeIf(::valid)
-                }.getOrNull()
-            }.distinctBy { it.uri }
-        }
+        /**
+         * Strictly decodes the complete document into a temporary list, refusing malformed JSON,
+         * unknown enum kinds, or partially invalid rows so a failed read can never silently drop
+         * entries and overwrite disk state on a later edit.
+         */
+        internal fun decodeStrict(raw: String): List<CatalogueEntry> = decodeValidated(raw)
 
         /**
          * Strictly decodes and validates every bookmark record for backup import without dropping
