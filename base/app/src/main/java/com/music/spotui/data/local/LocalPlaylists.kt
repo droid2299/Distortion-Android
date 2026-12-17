@@ -279,6 +279,7 @@ object LocalPlaylists {
         allowOverwriteAfterReadError: Boolean = false,
         bypassFence: Boolean = false,
         alreadyEnteredFence: Boolean = false,
+        onSerialized: (String) -> Unit = {},
         change: (MutableMap<String, LocalPlaylist>, MutableMap<String, List<LocalItem>>) -> T,
     ): T {
         val enteredHere = !bypassFence && !alreadyEnteredFence
@@ -318,6 +319,7 @@ object LocalPlaylists {
                         seq = 0L
                     }
                 }
+                if (snapshot != null) onSerialized(snapshot)
                 if (target == null || snapshot == null) {
                     val published = synchronized(diskLock) {
                         synchronized(lock) {
@@ -712,7 +714,9 @@ object LocalPlaylists {
         replacePlaylists: Boolean = replace,
         replaceAdditions: Boolean = replace,
         importAdditions: Boolean = true,
+        onSerialized: (String) -> Unit = {},
     ): Int = commitDurable(
+        onSerialized = onSerialized,
         allowOverwriteAfterReadError = replacePlaylists || replaceAdditions,
         bypassFence = bypassFence,
     ) { pl, adds ->

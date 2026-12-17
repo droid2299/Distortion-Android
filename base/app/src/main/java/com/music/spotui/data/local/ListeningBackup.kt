@@ -970,21 +970,13 @@ object ListeningBackup {
         }
     }
 
-    private fun captureAfterDigest(entry: StoreJournalEntry, app: Context): StoreJournalEntry {
-        if (entry.name == "guestSearches") {
-            val raw = GuestSearchHistory(app).exportRawJson()
-            return if (raw != null) {
-                entry.copy(afterExists = true, afterSha256 = sha256Hex(raw.toByteArray(Charsets.UTF_8)))
-            } else {
-                entry.copy(afterExists = false, afterSha256 = "")
-            }
+    private fun verifyAfterImage(entry: StoreJournalEntry, app: Context): Boolean {
+        if (entry.name != "guestSearches") {
+            return verifyFileEntry(File(entry.path), entry.afterExists, entry.afterSha256)
         }
-        val target = File(entry.path)
-        return if (target.isFile) {
-            entry.copy(afterExists = true, afterSha256 = sha256Hex(target.readBytes()))
-        } else {
-            entry.copy(afterExists = false, afterSha256 = "")
-        }
+        val raw = GuestSearchHistory(app).exportRawJson()
+        return if (!entry.afterExists) raw == null
+        else raw != null && sha256Hex(raw.toByteArray(Charsets.UTF_8)) == entry.afterSha256
     }
 
     private fun verifyFileEntry(target: File, expectedExists: Boolean, expectedSha256: String): Boolean {
@@ -1042,15 +1034,8 @@ object ListeningBackup {
             when (journal.state) {
                 "COMMITTED" -> {
                     onRecoveryStepForTest?.invoke("verify_committed")
-                    for ((name, entry) in journal.stores) {
-                        val ok = if (name == "guestSearches") {
-                            val raw = GuestSearchHistory(app).exportRawJson()
-                            if (!entry.afterExists) raw == null
-                            else raw != null && sha256Hex(raw.toByteArray(Charsets.UTF_8)) == entry.afterSha256
-                        } else {
-                            verifyFileEntry(File(entry.path), entry.afterExists, entry.afterSha256)
-                        }
-                        if (!ok) {
+                    for (entry in journal.stores.values) {
+                        if (!verifyAfterImage(entry, app)) {
                             BackupWriteFence.markRecoveryRequired(journal.isGuest)
                             return RecoveryOutcome.FAILED_RETAINED
                         }
@@ -1298,6 +1283,18 @@ object ListeningBackup {
 
                 onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_PREPARE_BEFORE_FIRST_WRITE)
 
+                // Untouched stores must remain byte-identical. Derive changed digests from
+                // writer inputs or published in-memory values, never from the file under test.
+                val committedEntries = beforeEntries.mapValuesTo(LinkedHashMap()) { (_, entry) ->
+                    entry.copy(afterExists = entry.exists, afterSha256 = entry.sha256)
+                }
+                fun expect(name: String, text: String) {
+                    committedEntries[name] = beforeEntries.getValue(name).copy(
+                        afterExists = true,
+                        afterSha256 = sha256Hex(text.toByteArray(Charsets.UTF_8)),
+                    )
+                }
+
                 // Apply staged validated values through existing safe writers.
                 val listensCount = try {
                     ListenHistory.importListens(
@@ -1318,6 +1315,9 @@ object ListeningBackup {
                     }
                     throw io
                 }
+                val rows = if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
+                if (rows.size != listensCount) throw java.io.IOException("History count changed during restore")
+                expect("listens", if (rows.isEmpty()) "" else rows.joinToString("\n", postfix = "\n", transform = ListenHistory::serialize))
                 onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_LISTENS_WRITE)
 
                 // Shared device-wide sections (local playlists & mood overrides) default to non-destructive
@@ -1333,6 +1333,7 @@ object ListeningBackup {
                         replacePlaylists = replaceShared,
                         replaceAdditions = false,
                         importAdditions = !isGuest,
+                        onSerialized = { expect("playlists", it) },
                     )
                 } else {
                     LocalPlaylists.list().size
@@ -1348,6 +1349,7 @@ object ListeningBackup {
                             replace = replace,
                             bypassFence = true,
                         )
+                        expect("guestSaved", GuestSavedLibraryStore.encode(GuestSavedLibrary.store.entries.value))
                     }
                     onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_SAVED_WRITE)
 
@@ -1357,6 +1359,7 @@ object ListeningBackup {
                         } else {
                             validated.guestSearches + searchStore.read()
                         }
+                        expect("guestSearches", searchStore.encodeForRestore(mergedTerms))
                         if (!searchStore.replaceAllCommitted(mergedTerms, bypassFence = true)) {
                             throw java.io.IOException("Failed committing guest search history")
                         }
@@ -1372,6 +1375,7 @@ object ListeningBackup {
                         replace = replaceShared,
                         bypassFence = true,
                         sync = true,
+                        onSerialized = { expect("moodTags", it) },
                     )
                     if (!ok) throw java.io.IOException("Failed to import mood tags from backup")
                     true
@@ -1381,9 +1385,10 @@ object ListeningBackup {
                 onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_MOODS_WRITE_BEFORE_COMMIT)
 
                 // Verify all store after-images & record COMMITTED marker durably before cleanup.
-                val committedEntries = LinkedHashMap<String, StoreJournalEntry>(beforeEntries.size)
-                for ((k, entry) in beforeEntries) {
-                    committedEntries[k] = captureAfterDigest(entry, app)
+                for (entry in committedEntries.values) {
+                    if (!verifyAfterImage(entry, app)) {
+                        throw java.io.IOException("Restore verification failed for ${entry.name}")
+                    }
                 }
                 val committedJournal = preparedJournal.copy(
                     state = "COMMITTED",
