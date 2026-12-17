@@ -354,6 +354,23 @@ object ListenHistory {
         }
     }
 
+    private fun mergedListens(target: File, incoming: List<Listen>, replace: Boolean): List<Listen> {
+        val base = if (!replace && target.isFile) read(target) else emptyList()
+        return (base + incoming).distinctBy { it.atMs to it.key }.sortedBy { it.atMs }
+    }
+
+    /** Called under the restore fence so the merge base cannot change before import. */
+    internal fun requireRestoreCapacity(target: File, incoming: List<Listen>, replace: Boolean) {
+        val rows = mergedListens(target, incoming, replace)
+        var bytes = 0L
+        for (row in rows) {
+            bytes += serialize(row).toByteArray(Charsets.UTF_8).size + 1L // JSONL newline
+            if (bytes > MAX_BYTES || rows.size > MAX_ENTRIES) {
+                throw BackupException(BackupErrorCode.INVALID_FORMAT, "Restored listening history exceeds storage capacity")
+            }
+        }
+    }
+
     /**
      * Imports [incoming] listens into either the account history (`guest = false`) or guest
      * history (`guest = true`). When [replace] is false, merges and deduplicates by `(atMs, key)`
@@ -393,13 +410,7 @@ object ListenHistory {
                     throw IOException("Listen history target is not a regular file")
                 }
                 val valid = incoming.filter { it.playedMs >= MIN_PLAYED_MS && it.title.isNotBlank() }
-                val base = if (replace) emptyList() else {
-                    if (target.isFile) read(target) else emptyList()
-                }
-                val combined = (base + valid)
-                    .distinctBy { "${it.atMs}|${it.key}" }
-                    .sortedBy { it.atMs }
-                    .takeLast(MAX_ENTRIES)
+                val combined = mergedListens(target, valid, replace).takeLast(MAX_ENTRIES)
                 val payload = if (combined.isEmpty()) "" else combined.joinToString("\n", postfix = "\n", transform = ::serialize)
                 writeTextSafely(target, payload, sync = sync)
                 val kept = compactFileLocked(target, MAX_ENTRIES, MAX_BYTES) ?: combined
