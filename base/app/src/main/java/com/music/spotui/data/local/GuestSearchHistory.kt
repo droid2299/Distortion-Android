@@ -19,19 +19,23 @@ class GuestSearchHistory(context: Context) {
     /** Captures exact raw preference payload (`null` when absent) for crash-safe restore journaling. */
     internal fun exportRawJson(): String? = preferences.getString(KEY, null)
 
+    internal fun encodeForRestore(terms: List<String>): String {
+        val normalized = terms.asSequence()
+            .map { it.trim().take(MAX_TERM_LENGTH) }
+            .filter { it.length >= MIN_TERM_LENGTH }
+            .distinctBy { it.lowercase() }
+            .take(LIMIT)
+            .toList()
+        return JSONArray(normalized).toString()
+    }
+
     /** Atomically replaces all search terms with verified synchronous [SharedPreferences.Editor.commit]. */
     internal fun replaceAllCommitted(terms: List<String>, bypassFence: Boolean = false): Boolean {
         if (!bypassFence) {
             if (!BackupWriteFence.tryEnterEdit()) return false
         }
         return try {
-            val normalized = terms.asSequence()
-                .map { it.trim().take(MAX_TERM_LENGTH) }
-                .filter { it.length >= MIN_TERM_LENGTH }
-                .distinctBy { it.lowercase() }
-                .take(LIMIT)
-                .toList()
-            preferences.edit().putString(KEY, JSONArray(normalized).toString()).commit()
+            preferences.edit().putString(KEY, encodeForRestore(terms)).commit()
         } finally {
             if (!bypassFence) BackupWriteFence.exitEdit()
         }
