@@ -80,6 +80,27 @@ class RecoveryOwnerTest {
     }
 
     @Test
+    fun failedJournalRetirementPreservesEvidenceAndBlocksFurtherWrites() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val journal = File(ctx.filesDir, "backup_recovery/journal.json")
+        ListeningBackup.onRecoveryStepForTest = { if (it == "retire_journal") throw IOException("busy") }
+        try {
+            ListeningBackup.restoreSnapshot(ctx, BackupPayload(isGuestScope = true), true, BackupRestoreMode.REPLACE)
+            fail("Expected blocked cleanup")
+        } catch (e: BackupException) {
+            assertEquals(BackupErrorCode.IO_ERROR, e.code)
+            assertTrue(journal.isFile)
+            assertTrue(BackupWriteFence.isRecoveryRequired())
+            assertFalse(BackupWriteFence.tryEnterEdit())
+        } finally {
+            ListeningBackup.onRecoveryStepForTest = null
+        }
+        assertEquals(RecoveryOutcome.COMMITTED_CLEANED, ListeningBackup.recoverIfNeeded(ctx))
+        assertFalse(journal.exists())
+        assertFalse(BackupWriteFence.isRecoveryRequired())
+    }
+
+    @Test
     fun unknownRecoveryScopeCannotClearOwner() {
         ListenHistory.init(ApplicationProvider.getApplicationContext<Context>())
         assertTrue(ListenHistory.claim("A"))

@@ -894,6 +894,15 @@ object ListeningBackup {
 
     private fun recoveryDir(app: Context): File = File(app.filesDir, RECOVERY_DIR_NAME)
 
+    // Retire the replay marker first. A failed unlink must leave all before-images
+    // intact and the fence closed. Leftover staging without a marker is inert.
+    private fun retireJournal(dir: File) {
+        onRecoveryStepForTest?.invoke("retire_journal")
+        val marker = File(dir, JOURNAL_FILE_NAME)
+        if (!marker.delete() && marker.exists()) throw java.io.IOException("Cannot retire restore journal")
+        dir.deleteRecursively()
+    }
+
     private fun restrictPrivateDir(dir: File) {
         dir.mkdirs()
         runCatching {
@@ -1040,7 +1049,7 @@ object ListeningBackup {
                             return RecoveryOutcome.FAILED_RETAINED
                         }
                     }
-                    dir.deleteRecursively()
+                    retireJournal(dir)
                     BackupWriteFence.clearRecoveryRequired()
                     reloadAllStoresAfterRecovery(app, journal)
                     return RecoveryOutcome.COMMITTED_CLEANED
@@ -1091,7 +1100,7 @@ object ListeningBackup {
                             return RecoveryOutcome.FAILED_RETAINED
                         }
                     }
-                    dir.deleteRecursively()
+                    retireJournal(dir)
                     BackupWriteFence.clearRecoveryRequired()
                     reloadAllStoresAfterRecovery(app, journal)
                     return RecoveryOutcome.ROLLED_BACK
@@ -1388,7 +1397,7 @@ object ListeningBackup {
                 onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_COMMIT_BEFORE_CLEANUP)
 
                 // Cleanup recovery staging after durable COMMITTED verification.
-                dir.deleteRecursively()
+                retireJournal(dir)
                 BackupWriteFence.clearRecoveryRequired()
 
                 result
