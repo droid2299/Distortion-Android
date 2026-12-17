@@ -307,7 +307,7 @@ object ListenHistory {
 
     private fun read(f: File): List<Listen> = f.readLines().mapNotNull(::parseLine)
 
-    fun clear() = BackupWriteFence.withAccountTransitionFence {
+    fun clear() = BackupWriteFence.withAccountTransitionFence(Unit) {
         synchronized(lock) {
             loaded = null
             expectedOwner = null
@@ -325,7 +325,7 @@ object ListenHistory {
      * by [key], plus any parked copy for [key]). A blank or null [key] is never authorization and
      * never deletes any active file or clears another account's ownership gate.
      */
-    fun clearForAccount(key: String?) = BackupWriteFence.withAccountTransitionFence {
+    fun clearForAccount(key: String?) = BackupWriteFence.withAccountTransitionFence(Unit) {
         synchronized(lock) {
             val cleanKey = key?.trim()?.ifBlank { null } ?: return@synchronized
             val activeOwner = ownerKey()
@@ -486,7 +486,7 @@ object ListenHistory {
     }
 
     /** Leaving the account [key] (its stamp wins): its history goes aside, the next account starts with none. */
-    fun park(key: String?) = BackupWriteFence.withAccountTransitionFence {
+    fun park(key: String?) = BackupWriteFence.withAccountTransitionFence(Unit) {
         synchronized(lock) {
             val f = file ?: return@synchronized
             val owner = ownerKey() ?: key ?: "unclaimed-${System.currentTimeMillis()}"
@@ -525,7 +525,7 @@ object ListenHistory {
      * the owner stamp. Returns `true` only when ownership is verified; on failure, preserves prior
      * bytes, blocks reads/writes for the failed session, and exposes [retryClaim].
      */
-    fun claim(key: String): Boolean = BackupWriteFence.withAccountTransitionFence {
+    fun claim(key: String): Boolean = BackupWriteFence.withAccountTransitionFence(false) {
         synchronized(lock) { claimLocked(key) }
     }
 
@@ -618,7 +618,7 @@ object ListenHistory {
     }
 
     /** Retries a previously failed [claim] for the pending account key. */
-    fun retryClaim(): Boolean = BackupWriteFence.withAccountTransitionFence {
+    fun retryClaim(): Boolean = BackupWriteFence.withAccountTransitionFence(false) {
         synchronized(lock) {
             val pending = claimFailedKey ?: expectedOwner ?: return@synchronized false
             claimLocked(pending)
@@ -626,7 +626,7 @@ object ListenHistory {
     }
 
     /** The account [key] is removed from the phone: its history put aside goes with it. */
-    fun forget(key: String) = BackupWriteFence.withAccountTransitionFence {
+    fun forget(key: String) = BackupWriteFence.withAccountTransitionFence(Unit) {
         synchronized(lock) { parked(key)?.delete(); Unit }
     }
 

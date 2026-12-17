@@ -107,9 +107,14 @@ internal object BackupWriteFence {
      * Blocking account-transition entry (`park`, `claim`, `clearForAccount`, `forget`): waits for
      * any active restore/recovery to finish so account switches never move files mid-restore.
      */
-    inline fun <T> withAccountTransitionFence(block: () -> T): T {
+    inline fun <T> withAccountTransitionFence(blocked: T, block: () -> T): T {
         synchronized(gate) {
             while (restoreActive) gate.wait()
+            if (isScopeBlocked(guest = false)) {
+                refusedEditCount.incrementAndGet()
+                ListenHistory.markSessionUnverified()
+                return blocked
+            }
             activeEdits++
         }
         return try {
@@ -1008,6 +1013,15 @@ object ListeningBackup {
             return RecoveryOutcome.FAILED_RETAINED
         }
 
+        // Startup recovery can precede ListenHistory.init. Bind replay to the durable stamp,
+        // never to a process cache or to whichever profile happens to be signing in.
+        if (!journal.isGuest) {
+            val stamp = runCatching { File(app.filesDir, "listen_history.owner").readText().trim() }.getOrNull()
+            if (journal.ownerKey.isBlank() || stamp != journal.ownerKey) {
+                BackupWriteFence.markRecoveryRequired(false)
+                return RecoveryOutcome.FAILED_RETAINED
+            }
+        }
         val beforeDir = File(dir, BEFORE_DIR_NAME)
         try {
             when (journal.state) {
