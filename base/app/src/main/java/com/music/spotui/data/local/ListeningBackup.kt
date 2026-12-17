@@ -722,7 +722,7 @@ object ListeningBackup {
                 "Invalid backup section '$listenSection' (total ${rawListens.size} rows): exceeds limit ${ListenHistory.MAX_ENTRIES}",
             )
         }
-        val parsedListens = ArrayList<ListenHistory.Listen>(rawListens.size)
+        val parsedListens = LinkedHashMap<Pair<Long, String>, ListenHistory.Listen>(rawListens.size)
         for (i in rawListens.indices) {
             val parsed = try {
                 ListenHistory.parseLineStrict(rawListens[i])
@@ -733,7 +733,13 @@ object ListeningBackup {
                     e,
                 )
             }
-            parsedListens += parsed
+            val existing = parsedListens.putIfAbsent(parsed.atMs to parsed.key, parsed)
+            if (existing != null && existing != parsed) {
+                throw BackupException(
+                    BackupErrorCode.INVALID_FORMAT,
+                    "Invalid backup section '$listenSection' at row $i: conflicting listen identity",
+                )
+            }
         }
 
         val parsedPlaylists = if (payload.localPlaylistsJson.isNotEmpty()) {
@@ -803,7 +809,7 @@ object ListeningBackup {
         }
 
         return ValidatedRestore(
-            listens = parsedListens,
+            listens = parsedListens.values.toList(),
             playlists = parsedPlaylists,
             guestSaved = parsedGuestSaved,
             guestSearches = parsedGuestSearches,
