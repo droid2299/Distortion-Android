@@ -1227,6 +1227,7 @@ object ListeningBackup {
 
             val listensFile = ListenHistory.backingFile(isGuest)
                 ?: throw BackupException(BackupErrorCode.IO_ERROR, "Listening history storage is not initialized")
+            ListenHistory.requireRestoreCapacity(listensFile, validated.listens, replace)
             val playlistsFile = LocalPlaylists.backingFile() ?: File(app.filesDir, "local_playlists.json")
             val savedFile = if (isGuest) {
                 GuestSavedLibrary.store.backingFile() ?: File(app.filesDir, GuestSavedLibraryStore.FILE_NAME)
