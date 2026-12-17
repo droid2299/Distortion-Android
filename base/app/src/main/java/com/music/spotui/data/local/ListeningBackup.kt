@@ -1303,7 +1303,8 @@ object ListeningBackup {
                         replacePlaylists = replaceShared,
                         replaceAdditions = false,
                         importAdditions = !isGuest,
-                    ).also { expect("playlists", LocalPlaylists.exportJson()) }
+                        onSerialized = { expect("playlists", it) },
+                    )
                 } else {
                     LocalPlaylists.list().size
                 }

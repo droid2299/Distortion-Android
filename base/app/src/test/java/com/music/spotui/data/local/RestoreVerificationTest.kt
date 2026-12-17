@@ -34,14 +34,35 @@ class RestoreVerificationTest {
     @Test
     fun replacedOutputRollsBack() = verifyRollback { it.writeText("corrupt") }
 
+    @Test
+    fun commitUsesWriterOrderEvenIfPublishedMapReordersKeys() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        LocalPlaylists.init(ctx)
+        LocalPlaylists.awaitLoaded()
+        val extra = """{"legacy":[{"key":"k","uri":"content://music/1"}]}"""
+        LocalPlaylists.importJson("""{"version":1,"playlists":[],"additions":$extra}""", true)
+        val lists = listOf("z", "q", "c", "a").joinToString(",") { """{"id":"$it","items":[]}""" }
+        val payload = BackupPayload(
+            isGuestScope = true,
+            localPlaylistsJson = """{"version":1,"playlists":[$lists],"additions":{}}""",
+        )
+        val result = ListeningBackup.restoreSnapshot(ctx, payload, true, BackupRestoreMode.REPLACE)
+        assertEquals(4, result.playlistsInStore)
+        assertTrue(LocalPlaylists.exportJson().contains("legacy"))
+    }
+
     private fun verifyRollback(tamper: (File) -> Unit) = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         ListenHistory.init(ctx)
         ListenHistory.record(sampleListen("old"), guest = true)
         val file = File(ctx.filesDir, "guest_listen_history.jsonl")
         val original = file.readBytes()
+        var injected = false
         ListeningBackup.onFaultPointForTest = {
-            if (it == ListeningBackup.RestoreFaultPoint.AFTER_MOODS_WRITE_BEFORE_COMMIT) tamper(file)
+            if (it == ListeningBackup.RestoreFaultPoint.AFTER_MOODS_WRITE_BEFORE_COMMIT) {
+                tamper(file)
+                injected = true
+            }
         }
         try {
             val rows = listOf(ListenHistory.serialize(sampleListen("new")))
@@ -53,6 +74,7 @@ class RestoreVerificationTest {
         } finally {
             ListeningBackup.onFaultPointForTest = null
         }
+        assertTrue(injected)
         assertTrue(original.contentEquals(file.readBytes()))
         assertEquals("old", ListenHistory.allGuest().single().title)
     }
