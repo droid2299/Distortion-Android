@@ -24,6 +24,7 @@ class ListeningBackupTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ListenHistory.init(context)
         ListenHistory.clear()
+        check(ListenHistory.claim("test-account"))
         val listen = ListenHistory.Listen(123, "scope-test", "Keep me", "Artist", "", "", 60_000, ListenHistory.Source.SPOTIFY)
         ListenHistory.record(listen)
         try {
