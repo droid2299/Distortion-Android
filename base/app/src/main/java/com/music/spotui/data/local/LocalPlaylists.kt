@@ -624,12 +624,14 @@ object LocalPlaylists {
             )
         }
 
+        val ids = HashSet<String>()
         val parsedLists = ArrayList<LocalPlaylist>(lists.length())
         for (i in 0 until lists.length()) {
             val p = lists.opt(i) as? JSONObject
                 ?: throw IllegalArgumentException("Invalid backup section 'localPlaylists' at row $i (total ${lists.length()} rows): expected JSON object")
             val id = (p.opt("id") as? String)?.takeIf { it.isNotBlank() }
                 ?: throw IllegalArgumentException("Invalid backup section 'localPlaylists' at row $i (total ${lists.length()} rows): missing or blank 'id'")
+            require(ids.add(id)) { "Invalid backup section 'localPlaylists' at row $i: duplicate playlist id" }
             val name = if (!p.has("name") || p.isNull("name")) "" else {
                 p.opt("name") as? String
                     ?: throw IllegalArgumentException("Invalid backup section 'localPlaylists' at row $i (total ${lists.length()} rows): non-string 'name'")
@@ -649,8 +651,13 @@ object LocalPlaylists {
                 )
             }
             val parsedItems = ArrayList<LocalItem>(itemsArr.length())
+            val keys = HashSet<String>()
             for (j in 0 until itemsArr.length()) {
-                parsedItems += parseItemStrict(itemsArr.opt(j), "localPlaylists", i, lists.length(), j)
+                val item = parseItemStrict(itemsArr.opt(j), "localPlaylists", i, lists.length(), j)
+                require(keys.add(item.key)) {
+                    "Invalid backup section 'localPlaylists' at row $i: duplicate occurrence key at item $j"
+                }
+                parsedItems += item
             }
             parsedLists += LocalPlaylist(id, name, parsedItems, created)
         }
@@ -676,8 +683,13 @@ object LocalPlaylists {
                     throw IllegalArgumentException("Invalid backup section 'localPlaylists.additions' at row $addRow (total $addCount rows): item count exceeds limit")
                 }
                 val list = ArrayList<LocalItem>(arr.length())
+                val keys = HashSet<String>()
                 for (j in 0 until arr.length()) {
-                    list += parseItemStrict(arr.opt(j), "localPlaylists.additions", addRow, addCount, j)
+                    val item = parseItemStrict(arr.opt(j), "localPlaylists.additions", addRow, addCount, j)
+                    require(keys.add(item.key)) {
+                        "Invalid backup section 'localPlaylists.additions' at row $addRow: duplicate occurrence key at item $j"
+                    }
+                    list += item
                 }
                 if (list.isNotEmpty()) parsedAdds[playlistId] = list
                 addRow++
