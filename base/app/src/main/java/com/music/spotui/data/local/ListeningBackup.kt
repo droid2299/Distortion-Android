@@ -119,21 +119,58 @@ internal object BackupWriteFence {
         }
     }
 
-    fun acquireRestoreFence() = synchronized(gate) {
-        while (restoreActive) gate.wait()
-        restoreActive = true
+    // Only scoped playback events may wait for restore. Ordinary edits still fail fast.
+    private val deferredListens = ArrayDeque<() -> Unit>()
+    private const val MAX_PENDING_LISTENS = 128
+
+    fun submitListen(write: () -> Unit): Boolean {
+        synchronized(gate) {
+            if ((restoreActive || isRecoveryRequired()) && deferredListens.size >= MAX_PENDING_LISTENS) {
+                refusedEditCount.incrementAndGet()
+                return false
+            }
+            if (restoreActive || isRecoveryRequired()) {
+                deferredListens.addLast(write)
+                return true
+            }
+            activeEdits++
+        }
         try {
-            while (activeEdits > 0) gate.wait()
+            write()
+            return true
+        } finally {
+            exitEdit()
+        }
+    }
+
+    fun acquireRestoreFence() {
+        synchronized(gate) {
+            while (restoreActive) gate.wait()
+            restoreActive = true
+        }
+        try {
+            synchronized(gate) { while (activeEdits > 0) gate.wait() }
         } catch (t: Throwable) {
-            restoreActive = false
-            gate.notifyAll()
+            releaseRestoreFence()
             throw t
         }
     }
 
-    fun releaseRestoreFence() = synchronized(gate) {
-        restoreActive = false
-        gate.notifyAll()
+    fun releaseRestoreFence() {
+        // Keep transitions out until the last accepted listen has rechecked its original owner.
+        while (true) {
+            val write = synchronized(gate) {
+                if (isRecoveryRequired() || deferredListens.isEmpty()) {
+                    restoreActive = false
+                    gate.notifyAll()
+                    return
+                }
+                deferredListens.removeFirst()
+            }
+            runCatching { write() }.onFailure {
+                app.myspoti.host.android.Logbook.log("deferred listen failed: ${it.javaClass.simpleName}")
+            }
+        }
     }
 
     /** Exclusive, non-thread-affine fence for backup restore and crash recovery; never hold over UI pickers. */
