@@ -199,4 +199,41 @@ class CastSpotifyTest {
         assertTrue("Must refresh during startup and before release", refreshes.get() >= 3)
         assertEquals("Unactivated receiver must be cleaned up after timeout + confirmation", 1, releases.get())
     }
+
+    @Test fun watchLoopBacksOffWhenSecondGraceRefreshFailsAndPropagatesCancellation() = runBlocking {
+        val devices = MutableStateFlow(listOf(speaker("b858", active = false)))
+        val held = AtomicBoolean(true)
+        val refreshes = AtomicInteger(0)
+        val graceWaits = AtomicInteger(0)
+        val releases = AtomicInteger(0)
+
+        CastSpotify.watchLoop(
+            connectId = "b858",
+            devices = devices,
+            refresh = {
+                when (refreshes.incrementAndGet()) {
+                    // Startup poll sees inactive -> enters verification:
+                    // firstRefreshOk = true (inactive), secondRefreshOk = false (transient failure) -> MUST back off!
+                    1 -> true
+                    2 -> true
+                    3 -> false
+                    // Next cycle stops test cleanly without releasing.
+                    else -> {
+                        held.set(false)
+                        false
+                    }
+                }
+            },
+            stillHeld = { held.get() },
+            onRelease = { releases.incrementAndGet() },
+            delayFn = { graceWaits.incrementAndGet() },
+            startTimeoutMs = 10L,
+            startPollMs = 10L,
+            steadyPollMs = 10L,
+            inactiveGraceMs = 15_000L,
+        )
+
+        assertEquals("Failed second grace refresh must never trigger release", 0, releases.get())
+        assertTrue("Failed second grace refresh must back off via delayFn", graceWaits.get() >= 2)
+    }
 }

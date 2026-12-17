@@ -18,6 +18,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Spotify's own songs on a Cast device, the way the Spotify app does it: the Spotify receiver
@@ -79,23 +80,22 @@ object CastSpotify {
         connectDevice(d, id)?.let { log("already a Spotify Connect device"); return it }
         release()
         val inbox = Channel<Pair<CastMessage, JSONObject>>(Channel.UNLIMITED)
-        var wakingInbox: Channel<Pair<CastMessage, JSONObject>>? = inbox
-        var heldRef: Held? = null
+        val wakingInbox = AtomicReference<Channel<Pair<CastMessage, JSONObject>>?>(inbox)
         lateinit var c: CastChannel
         c = CastChannel(
             d.host,
             d.port,
-            onMessage = { m, j -> wakingInbox?.trySend(m to j) },
+            onMessage = { m, j -> wakingInbox.get()?.trySend(m to j) },
             onClosed = { why ->
-                wakingInbox?.close(why)
-                val active = heldRef
-                if (why != null && active != null && held === active && active.channel === c && !active.closedByUs.get()) {
+                wakingInbox.get()?.close(why)
+                val active = held
+                if (why != null && active != null && active.channel === c && !active.closedByUs.get()) {
                     onChannelDropped(active, why)
                 }
             },
         )
-        withContext(Dispatchers.IO) { c.open(10_000) }
         try {
+            withContext(Dispatchers.IO) { c.open(10_000) }
             log("connected, launching the Spotify receiver")
             c.send(CastProtocol.RECEIVER, CastProtocol.NS_RECEIVER, CastProtocol.launch(requestId.incrementAndGet(), CastProtocol.SPOTIFY_RECEIVER))
             val app = inbox.next(25_000) { m, j ->
@@ -126,7 +126,6 @@ object CastSpotify {
             if (added !is CastProtocol.SpotifyReply.UserAdded) throw IOException((added as? CastProtocol.SpotifyReply.Failed)?.type ?: "no answer to addUser")
             log("logged in on the device, waiting for it among the Spotify devices")
             val nextHeld = Held(d, id, c, app)
-            heldRef = nextHeld
             held = nextHeld
             for (k in 0 until 14) {
                 delay(1500)
@@ -142,9 +141,8 @@ object CastSpotify {
             if (held?.channel !== c) c.close()
             throw t
         } finally {
-            // Detach wake inbox so post-wake receiver messages are not buffered indefinitely.
-            wakingInbox = null
-            inbox.close()
+            // Detach wake inbox atomically so post-wake receiver messages are not buffered indefinitely.
+            wakingInbox.getAndSet(null)?.close()
         }
     }
 
@@ -168,7 +166,14 @@ object CastSpotify {
     private suspend fun refreshDevicesBounded(): Boolean {
         val api = MyspotiRuntime.spotify.devices
         return withTimeoutOrNull(REFRESH_TIMEOUT_MS) {
-            runCatching { api.refresh(); true }.getOrDefault(false)
+            try {
+                api.refresh()
+                true
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
+            }
         } ?: false
     }
 
@@ -179,6 +184,7 @@ object CastSpotify {
     private fun onChannelDropped(h: Held, why: Throwable) {
         if (!h.reconnecting.compareAndSet(false, true)) return
         h.reconnectJob = scope.launch {
+            var cleared = false
             try {
                 log("cast channel dropped (${why.message.orEmpty().take(60)}); checking speaker")
                 val backoffs = longArrayOf(3_000L, 6_000L, 12_000L)
@@ -186,6 +192,7 @@ object CastSpotify {
                     delay(waitMs)
                     if (held !== h || h.closedByUs.get()) return@launch
                     val refreshed = refreshDevicesBounded()
+                    if (held !== h || h.closedByUs.get()) return@launch
                     if (refreshed && MyspotiRuntime.spotify.devices.devices.value.none { it.id == h.connectId && it.active }) {
                         // Speaker is no longer active on Spotify; let watch() handle release cleanly.
                         return@launch
@@ -198,33 +205,35 @@ object CastSpotify {
                         false
                     }
                     if (reattached) {
+                        cleared = true
                         log("reconnected to the Spotify receiver")
                         return@launch
                     }
                 }
             } finally {
-                h.reconnecting.set(false)
+                if (!cleared) h.reconnecting.set(false)
             }
         }
     }
 
     private suspend fun reattachReceiver(h: Held): Boolean {
         val statusInbox = Channel<Pair<CastMessage, JSONObject>>(Channel.UNLIMITED)
-        var activeInbox: Channel<Pair<CastMessage, JSONObject>>? = statusInbox
+        val activeInbox = AtomicReference<Channel<Pair<CastMessage, JSONObject>>?>(statusInbox)
         lateinit var ch: CastChannel
         ch = CastChannel(
             h.device.host,
             h.device.port,
-            onMessage = { m, j -> activeInbox?.trySend(m to j) },
+            onMessage = { m, j -> activeInbox.get()?.trySend(m to j) },
             onClosed = { why ->
-                activeInbox?.close(why)
-                if (why != null && held === h && h.channel === ch && !h.closedByUs.get()) {
+                activeInbox.get()?.close(why)
+                val active = held
+                if (why != null && active === h && h.channel === ch && !h.closedByUs.get()) {
                     onChannelDropped(h, why)
                 }
             },
         )
-        withContext(Dispatchers.IO) { ch.open(10_000) }
         try {
+            withContext(Dispatchers.IO) { ch.open(10_000) }
             ch.send(CastProtocol.RECEIVER, CastProtocol.NS_RECEIVER, CastProtocol.getStatus(requestId.incrementAndGet()))
             val runningApp = statusInbox.next(8_000) { m, j ->
                 if (m.namespace == CastProtocol.NS_RECEIVER && j.optString("type") == "RECEIVER_STATUS") {
@@ -238,19 +247,26 @@ object CastSpotify {
                 return false
             }
             ch.send(runningApp.transportId, CastProtocol.NS_CONNECTION, CastProtocol.connect())
-            if (held !== h || h.closedByUs.get()) {
+            val installed = synchronized(h) {
+                if (held !== h || h.closedByUs.get()) {
+                    false
+                } else {
+                    h.channel = ch
+                    h.app = runningApp
+                    h.reconnecting.set(false)
+                    true
+                }
+            }
+            if (!installed) {
                 ch.close()
                 return false
             }
-            h.channel = ch
-            h.app = runningApp
             return true
         } catch (t: Throwable) {
             ch.close()
             throw t
         } finally {
-            activeInbox = null
-            statusInbox.close()
+            activeInbox.getAndSet(null)?.close()
         }
     }
 
@@ -329,7 +345,11 @@ object CastSpotify {
 
             val secondRefreshOk = refresh()
             if (!stillHeld()) return
-            if (!secondRefreshOk || isPlaying()) {
+            if (!secondRefreshOk) {
+                delayFn(inactiveGraceMs)
+                continue
+            }
+            if (isPlaying()) {
                 continue
             }
 
@@ -341,13 +361,16 @@ object CastSpotify {
 
     private fun release(target: Held? = held) {
         val h = target ?: return
-        if (held !== h) return
-        if (!h.closedByUs.compareAndSet(false, true)) return
-        held = null
+        val (channel, app) = synchronized(h) {
+            if (held !== h) return
+            if (!h.closedByUs.compareAndSet(false, true)) return
+            held = null
+            h.channel to h.app
+        }
         h.watchJob?.cancel()
         h.reconnectJob?.cancel()
-        runCatching { h.channel.send(CastProtocol.RECEIVER, CastProtocol.NS_RECEIVER, CastProtocol.stopApp(requestId.incrementAndGet(), h.app.sessionId)) }
-        h.channel.close()
+        runCatching { channel.send(CastProtocol.RECEIVER, CastProtocol.NS_RECEIVER, CastProtocol.stopApp(requestId.incrementAndGet(), app.sessionId)) }
+        channel.close()
         log("released the Spotify receiver")
     }
 
