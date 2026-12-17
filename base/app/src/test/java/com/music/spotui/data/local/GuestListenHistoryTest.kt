@@ -53,6 +53,7 @@ class GuestListenHistoryTest {
     }
 
     @Test fun eligibleGuestAndAccountListensAdvanceRevision() {
+        check(ListenHistory.claim("test-account"))
         val before = ListenHistory.revision.value
         ListenHistory.record(listen("too short", 29_999), guest = true)
         assertEquals(before, ListenHistory.revision.value)
