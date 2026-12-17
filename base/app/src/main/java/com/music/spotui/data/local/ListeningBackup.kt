@@ -107,9 +107,14 @@ internal object BackupWriteFence {
      * Blocking account-transition entry (`park`, `claim`, `clearForAccount`, `forget`): waits for
      * any active restore/recovery to finish so account switches never move files mid-restore.
      */
-    inline fun <T> withAccountTransitionFence(block: () -> T): T {
+    inline fun <T> withAccountTransitionFence(blocked: T, block: () -> T): T {
         synchronized(gate) {
             while (restoreActive) gate.wait()
+            if (isScopeBlocked(guest = false)) {
+                refusedEditCount.incrementAndGet()
+                ListenHistory.markSessionUnverified()
+                return blocked
+            }
             activeEdits++
         }
         return try {
@@ -889,6 +894,15 @@ object ListeningBackup {
 
     private fun recoveryDir(app: Context): File = File(app.filesDir, RECOVERY_DIR_NAME)
 
+    // Retire the replay marker first. A failed unlink must leave all before-images
+    // intact and the fence closed. Leftover staging without a marker is inert.
+    private fun retireJournal(dir: File) {
+        onRecoveryStepForTest?.invoke("retire_journal")
+        val marker = File(dir, JOURNAL_FILE_NAME)
+        if (!marker.delete() && marker.exists()) throw java.io.IOException("Cannot retire restore journal")
+        dir.deleteRecursively()
+    }
+
     private fun restrictPrivateDir(dir: File) {
         dir.mkdirs()
         runCatching {
@@ -1008,6 +1022,15 @@ object ListeningBackup {
             return RecoveryOutcome.FAILED_RETAINED
         }
 
+        // Startup recovery can precede ListenHistory.init. Bind replay to the durable stamp,
+        // never to a process cache or to whichever profile happens to be signing in.
+        if (!journal.isGuest) {
+            val stamp = runCatching { File(app.filesDir, "listen_history.owner").readText().trim() }.getOrNull()
+            if (journal.ownerKey.isBlank() || stamp != journal.ownerKey) {
+                BackupWriteFence.markRecoveryRequired(false)
+                return RecoveryOutcome.FAILED_RETAINED
+            }
+        }
         val beforeDir = File(dir, BEFORE_DIR_NAME)
         try {
             when (journal.state) {
@@ -1026,7 +1049,7 @@ object ListeningBackup {
                             return RecoveryOutcome.FAILED_RETAINED
                         }
                     }
-                    dir.deleteRecursively()
+                    retireJournal(dir)
                     BackupWriteFence.clearRecoveryRequired()
                     reloadAllStoresAfterRecovery(app, journal)
                     return RecoveryOutcome.COMMITTED_CLEANED
@@ -1077,7 +1100,7 @@ object ListeningBackup {
                             return RecoveryOutcome.FAILED_RETAINED
                         }
                     }
-                    dir.deleteRecursively()
+                    retireJournal(dir)
                     BackupWriteFence.clearRecoveryRequired()
                     reloadAllStoresAfterRecovery(app, journal)
                     return RecoveryOutcome.ROLLED_BACK
@@ -1374,7 +1397,7 @@ object ListeningBackup {
                 onFaultPointForTest?.invoke(RestoreFaultPoint.AFTER_COMMIT_BEFORE_CLEANUP)
 
                 // Cleanup recovery staging after durable COMMITTED verification.
-                dir.deleteRecursively()
+                retireJournal(dir)
                 BackupWriteFence.clearRecoveryRequired()
 
                 result
