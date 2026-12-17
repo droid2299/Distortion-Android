@@ -190,45 +190,60 @@ object ListenHistory {
 
     fun record(listen: Listen, guest: Boolean = false, expectedOwnerKey: String? = null) {
         if (listen.playedMs < MIN_PLAYED_MS || listen.title.isBlank()) return
-        if (!BackupWriteFence.tryEnterEdit()) return
-        try {
-            if (BackupWriteFence.isScopeBlocked(guest)) return
-            val f = (if (guest) guestFile else file) ?: return
-            val line = serialize(listen)
-            synchronized(lock) {
-                if (!guest) {
-                    if (!isAccountAccessAllowedLocked()) {
-                        app.myspoti.host.android.Logbook.log("listen history write blocked: account ownership unverified")
-                        return
-                    }
-                    if (expectedOwnerKey != null) {
-                        val cleanExpected = expectedOwnerKey.trim()
-                        val activeOwner = ownerKey()
-                        if (cleanExpected.isBlank() || activeOwner != cleanExpected || (expectedOwner != null && expectedOwner != cleanExpected)) {
-                            app.myspoti.host.android.Logbook.log("listen history write blocked: account owner mismatch")
-                            return
-                        }
-                    }
-                }
-                val appended = runCatching { f.appendText(line + "\n") }
-                if (appended.isFailure) {
-                    app.myspoti.host.android.Logbook.log("listen history not saved: ${appended.exceptionOrNull()?.message}")
+        if (!guest && expectedOwnerKey == null) {
+            if (!BackupWriteFence.tryEnterEdit()) return
+            try {
+                appendListen(listen, false, null)
+            } finally {
+                BackupWriteFence.exitEdit()
+            }
+        } else {
+            // Authorize synchronously while the retiring session is still verified. Session loss
+            // blocks new events immediately, but the accepted event may drain against the same stamp.
+            if (!guest && verifiedOwnerKey() != expectedOwnerKey) return
+            if (!BackupWriteFence.submitListen { appendListen(listen, guest, expectedOwnerKey) }) {
+                app.myspoti.host.android.Logbook.log("listen queue saturated")
+            }
+        }
+    }
+
+    private fun appendListen(listen: Listen, guest: Boolean, expectedOwnerKey: String?) {
+        if (BackupWriteFence.isScopeBlocked(guest)) return
+        val f = (if (guest) guestFile else file) ?: return
+        val line = serialize(listen)
+        synchronized(lock) {
+            if (!guest) {
+                if (expectedOwnerKey == null && !isAccountAccessAllowedLocked()) {
+                    app.myspoti.host.android.Logbook.log("listen history write blocked: account ownership unverified")
                     return
                 }
-                changed()
-                if (guest) loadedGuest?.let { loadedGuest = it + listen }
-                else loaded?.let { loaded = it + listen }
-                val currentSize = if (guest) loadedGuest?.size ?: 0 else loaded?.size ?: 0
-                val needsCompact = f.length() > MAX_BYTES || currentSize > MAX_ENTRIES
-                if (needsCompact) {
-                    val kept = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
-                    if (kept != null) {
-                        if (guest) loadedGuest = kept else loaded = kept
+                if (expectedOwnerKey != null) {
+                    val cleanExpected = expectedOwnerKey.trim()
+                    val activeOwner = ownerKey()
+                    if (cleanExpected.isBlank() || activeOwner != cleanExpected || expectedOwner != cleanExpected ||
+                        claimFailedKey != null || parkFailedOwner != null
+                    ) {
+                        app.myspoti.host.android.Logbook.log("listen history write blocked: account owner mismatch")
+                        return
                     }
                 }
             }
-        } finally {
-            BackupWriteFence.exitEdit()
+            val appended = runCatching { f.appendText(line + "\n") }
+            if (appended.isFailure) {
+                app.myspoti.host.android.Logbook.log("listen history not saved: ${appended.exceptionOrNull()?.message}")
+                return
+            }
+            changed()
+            if (guest) loadedGuest?.let { loadedGuest = it + listen }
+            else loaded?.let { loaded = it + listen }
+            val currentSize = if (guest) loadedGuest?.size ?: 0 else loaded?.size ?: 0
+            val needsCompact = f.length() > MAX_BYTES || currentSize > MAX_ENTRIES
+            if (needsCompact) {
+                val kept = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
+                if (kept != null) {
+                    if (guest) loadedGuest = kept else loaded = kept
+                }
+            }
         }
     }
 
