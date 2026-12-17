@@ -74,6 +74,7 @@ class DataSafetyHardeningTest {
         val historyFile = File(ctx.filesDir, "listen_history.jsonl")
         ListenHistory.init(ctx)
         ListenHistory.clear()
+        check(ListenHistory.claim("test-account"))
         historyFile.mkdirs()
         try {
             // Must not throw IOException into playback state handlers
