@@ -305,6 +305,7 @@ object MoodTagStore {
         replace: Boolean,
         bypassFence: Boolean = false,
         sync: Boolean = false,
+        onSerialized: (String) -> Unit = {},
     ): Boolean {
         if (!bypassFence && !com.music.spotui.data.local.BackupWriteFence.tryEnterEdit()) return false
         return try {
@@ -316,7 +317,9 @@ object MoodTagStore {
                 val target = file ?: return@synchronized false
                 if (target.exists() && !target.isFile) return@synchronized false
                 val output = JSONObject().apply { result.forEach { (key, moods) -> put(key, JSONArray(moods.map { it.name })) } }
-                val written = runCatching { writeTextSafely(target, output.toString(), sync = sync); true }.getOrDefault(false)
+                val text = output.toString()
+                onSerialized(text)
+                val written = runCatching { writeTextSafely(target, text, sync = sync); true }.getOrDefault(false)
                 if (!written) return@synchronized false
                 overrides = result
                 true

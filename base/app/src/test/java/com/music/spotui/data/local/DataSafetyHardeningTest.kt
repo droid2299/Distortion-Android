@@ -74,6 +74,7 @@ class DataSafetyHardeningTest {
         val historyFile = File(ctx.filesDir, "listen_history.jsonl")
         ListenHistory.init(ctx)
         ListenHistory.clear()
+        check(ListenHistory.claim("test-account"))
         historyFile.mkdirs()
         try {
             // Must not throw IOException into playback state handlers
@@ -619,14 +620,17 @@ class DataSafetyHardeningTest {
         val blocker = File(filesDir, "listen-history/acct-a.jsonl")
         try {
             // 1. Blank/null/unverified clearForAccount must NOT delete an unstamped active file.
-            ListenHistory.record(sampleListen("Unstamped Track", at = 1_700_007_000_000L))
+            // Legacy bytes must survive, but an unclaimed session can no longer create or read them.
+            val legacy = ListenHistory.serialize(sampleListen("Unstamped Track", at = 1_700_007_000_000L)) + "\n"
             val activeFile = File(filesDir, "listen_history.jsonl")
+            activeFile.writeText(legacy)
             assertTrue(activeFile.isFile)
             ListenHistory.clearForAccount(null)
             ListenHistory.clearForAccount("   ")
             ListenHistory.clearForAccount("acct-unknown")
             assertTrue("Unverified clearForAccount must not delete unstamped history", activeFile.isFile)
-            assertEquals(listOf("Unstamped Track"), ListenHistory.all().map { it.title })
+            assertEquals(legacy, activeFile.readText())
+            assertTrue(ListenHistory.all().isEmpty())
 
             // 2. Failed-claim isolation: if claim("acct-b") fails while acct-a's file stays on disk,
             // clearForAccount("acct-b") must keep acct-a's file intact AND keep access BLOCKED.

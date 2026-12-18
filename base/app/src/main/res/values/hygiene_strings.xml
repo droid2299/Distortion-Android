@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">Scan again</string>
     <string name="hygiene_cat_clean">All clear — nothing to clean here</string>
     <string name="hygiene_cat_duplicates">Duplicate playlist tracks</string>
-    <string name="hygiene_cat_duplicates_count">%1$d exact duplicates in local playlists</string>
+    <string name="hygiene_cat_duplicates_count">%1$d repeated URIs in local playlists</string>
+    <string name="hygiene_cat_possible_duplicates_count">%1$d possible metadata matches to review</string>
+    <string name="hygiene_cat_duplicates_split">%1$d repeated URIs · %2$d possible matches</string>
+    <string name="hygiene_dup_section_exact">Repeated URI (same file)</string>
+    <string name="hygiene_dup_section_possible">Possible matches (different files — review before removing)</string>
+    <string name="hygiene_dup_badge_exact">Same URI</string>
+    <string name="hygiene_dup_badge_possible">Possible match</string>
+    <string name="hygiene_dup_duration_unknown">Unknown duration</string>
     <string name="hygiene_action_remove_duplicates">Remove selected (%1$d)</string>
     <string name="hygiene_cat_missing">Missing local entries</string>
     <string name="hygiene_cat_missing_count">%1$d playlist entries pointing to missing files</string>

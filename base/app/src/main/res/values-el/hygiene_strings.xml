@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">Σάρωση ξανά</string>
     <string name="hygiene_cat_clean">Όλα καθαρά — τίποτα για αφαίρεση εδώ</string>
     <string name="hygiene_cat_duplicates">Διπλότυπα σε λίστες</string>
-    <string name="hygiene_cat_duplicates_count">%1$d ακριβή διπλότυπα σε τοπικές λίστες</string>
+    <string name="hygiene_cat_duplicates_count">%1$d επαναλαμβανόμενα URI σε τοπικές λίστες</string>
+    <string name="hygiene_cat_possible_duplicates_count">%1$d πιθανές αντιστοιχίες μεταδεδομένων προς έλεγχο</string>
+    <string name="hygiene_cat_duplicates_split">%1$d επαναλαμβανόμενα URI · %2$d πιθανές αντιστοιχίες</string>
+    <string name="hygiene_dup_section_exact">Επαναλαμβανόμενο URI (ίδιο αρχείο)</string>
+    <string name="hygiene_dup_section_possible">Πιθανές αντιστοιχίες (διαφορετικά αρχεία — έλεγχος πριν την αφαίρεση)</string>
+    <string name="hygiene_dup_badge_exact">Ίδιο URI</string>
+    <string name="hygiene_dup_badge_possible">Πιθανή αντιστοιχία</string>
+    <string name="hygiene_dup_duration_unknown">Άγνωστη διάρκεια</string>
     <string name="hygiene_action_remove_duplicates">Αφαίρεση επιλεγμένων (%1$d)</string>
     <string name="hygiene_cat_missing">Χαμένες τοπικές καταχωρήσεις</string>
     <string name="hygiene_cat_missing_count">%1$d καταχωρήσεις που δείχνουν σε αρχεία που λείπουν</string>

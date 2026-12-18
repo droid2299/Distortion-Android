@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">Escanear de nuevo</string>
     <string name="hygiene_cat_clean">Todo limpio — nada que eliminar aquí</string>
     <string name="hygiene_cat_duplicates">Canciones duplicadas en listas</string>
-    <string name="hygiene_cat_duplicates_count">%1$d duplicados exactos en listas locales</string>
+    <string name="hygiene_cat_duplicates_count">%1$d URI repetidos en listas locales</string>
+    <string name="hygiene_cat_possible_duplicates_count">%1$d posibles coincidencias de metadatos para revisar</string>
+    <string name="hygiene_cat_duplicates_split">%1$d URI repetidos · %2$d posibles coincidencias</string>
+    <string name="hygiene_dup_section_exact">URI repetido (mismo archivo)</string>
+    <string name="hygiene_dup_section_possible">Posibles coincidencias (archivos distintos — revisar antes de quitar)</string>
+    <string name="hygiene_dup_badge_exact">Mismo URI</string>
+    <string name="hygiene_dup_badge_possible">Posible coincidencia</string>
+    <string name="hygiene_dup_duration_unknown">Duración desconocida</string>
     <string name="hygiene_action_remove_duplicates">Eliminar seleccionados (%1$d)</string>
     <string name="hygiene_cat_missing">Entradas locales perdidas</string>
     <string name="hygiene_cat_missing_count">%1$d entradas apuntando a archivos que no existen</string>
