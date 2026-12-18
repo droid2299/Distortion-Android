@@ -88,6 +88,7 @@ data class MissingPlaylistEntry(
     val title: String,
     val artist: String,
     val uri: String,
+    val presence: UriPresence = UriPresence.MISSING,
 )
 
 data class StaleDownloadEntry(
@@ -477,9 +478,9 @@ object LibraryHygieneEngine {
                         UriPresence.EXISTS
                     } else {
                         val parent = file.parentFile
-                        // Only treat as confirmed missing if we can actually read the parent directory;
-                        // otherwise a storage permission gap could masquerade as a missing file.
-                        if (parent != null && parent.exists() && parent.canRead()) {
+                        // Only treat as confirmed missing if we can actually read and list the parent
+                        // directory; otherwise a storage permission gap could masquerade as missing.
+                        if (parent != null && parent.exists() && parent.isDirectory && parent.canRead() && parent.list() != null) {
                             UriPresence.MISSING
                         } else {
                             UriPresence.UNKNOWN
@@ -496,24 +497,72 @@ object LibraryHygieneEngine {
                 if (uri.authority == "media" && !hasMediaPerm) {
                     return UriPresence.UNKNOWN
                 }
-                try {
-                    val afd = context.contentResolver.openAssetFileDescriptor(uri, "r")
-                    if (afd != null) {
-                        afd.use { UriPresence.EXISTS }
-                    } else {
-                        UriPresence.UNKNOWN
-                    }
-                } catch (_: FileNotFoundException) {
-                    UriPresence.MISSING
-                } catch (_: SecurityException) {
-                    UriPresence.UNKNOWN
-                } catch (_: Throwable) {
-                    UriPresence.UNKNOWN
-                }
+                checkContentUriPresence(context, uri)
             }
             else -> UriPresence.EXISTS
         }
     }
+
+    /**
+     * Checks a `content://` URI without letting a single transient [FileNotFoundException]
+     * authorize removal. Returns [UriPresence.MISSING] only when BOTH independent provider
+     * metadata query confirms 0 rows AND a second open attempt also fails with
+     * [FileNotFoundException]. Any uncertainty or transient failure maps to [UriPresence.EXISTS]
+     * (if retry succeeds) or [UriPresence.UNKNOWN].
+     */
+    private fun checkContentUriPresence(context: Context, uri: Uri): UriPresence {
+        val resolver = context.contentResolver
+        val firstOpen = tryOpenContentUri(resolver, uri)
+        if (firstOpen == UriPresence.EXISTS) return UriPresence.EXISTS
+        if (firstOpen == UriPresence.UNKNOWN) return UriPresence.UNKNOWN
+
+        val rowPresence = queryContentRowPresence(resolver, uri)
+        return when (rowPresence) {
+            UriPresence.EXISTS, UriPresence.UNKNOWN -> {
+                if (tryOpenContentUri(resolver, uri) == UriPresence.EXISTS) {
+                    UriPresence.EXISTS
+                } else {
+                    UriPresence.UNKNOWN
+                }
+            }
+            UriPresence.MISSING -> {
+                when (tryOpenContentUri(resolver, uri)) {
+                    UriPresence.EXISTS -> UriPresence.EXISTS
+                    UriPresence.MISSING -> UriPresence.MISSING
+                    UriPresence.UNKNOWN -> UriPresence.UNKNOWN
+                }
+            }
+        }
+    }
+
+    private fun tryOpenContentUri(resolver: android.content.ContentResolver, uri: Uri): UriPresence =
+        try {
+            val afd = resolver.openAssetFileDescriptor(uri, "r")
+            if (afd != null) {
+                afd.use { UriPresence.EXISTS }
+            } else {
+                UriPresence.UNKNOWN
+            }
+        } catch (_: FileNotFoundException) {
+            UriPresence.MISSING
+        } catch (_: SecurityException) {
+            UriPresence.UNKNOWN
+        } catch (_: Throwable) {
+            UriPresence.UNKNOWN
+        }
+
+    private fun queryContentRowPresence(resolver: android.content.ContentResolver, uri: Uri): UriPresence =
+        try {
+            val cursor = resolver.query(uri, arrayOf(android.provider.BaseColumns._ID), null, null, null)
+                ?: return UriPresence.UNKNOWN
+            cursor.use { c ->
+                if (c.moveToFirst() || c.count > 0) UriPresence.EXISTS else UriPresence.MISSING
+            }
+        } catch (_: SecurityException) {
+            UriPresence.UNKNOWN
+        } catch (_: Throwable) {
+            UriPresence.UNKNOWN
+        }
 
     /** Safe user-triggered cleanup: removes only the identified duplicate item keys from local playlists. */
     fun cleanDuplicatePlaylistEntries(entries: List<DuplicatePlaylistEntry>): Int {
@@ -525,14 +574,30 @@ object LibraryHygieneEngine {
         return removed
     }
 
-    /** Safe user-triggered cleanup: prunes broken local URI entries from local playlists. */
-    fun cleanMissingPlaylistEntries(entries: List<MissingPlaylistEntry>): Int {
+    /**
+     * Safe user-triggered cleanup: re-queries each entry's URI presence immediately before
+     * pruning and removes ONLY entries confirmed [UriPresence.MISSING]. Entries whose
+     * re-check returns [UriPresence.EXISTS] or [UriPresence.UNKNOWN] are preserved.
+     */
+    suspend fun cleanMissingPlaylistEntries(
+        context: Context,
+        entries: List<MissingPlaylistEntry>,
+        uriPresence: (String) -> UriPresence = { uriStr -> checkUriPresence(context, uriStr) },
+    ): Int = withContext(Dispatchers.IO) {
         var removed = 0
         for (entry in entries) {
-            LocalPlaylists.remove(entry.playlistId, entry.itemKey)
-            removed++
+            if (entry.presence != UriPresence.MISSING) continue
+            val currentItem = LocalPlaylists.playlists[entry.playlistId]?.items?.firstOrNull { it.key == entry.itemKey }
+                ?: continue
+            if (uriPresence(currentItem.uri.trim()) == UriPresence.MISSING) {
+                LocalPlaylists.remove(entry.playlistId, entry.itemKey)
+                val stillPresent = LocalPlaylists.playlists[entry.playlistId]?.items?.any { it.key == entry.itemKey } == true
+                if (!stillPresent) {
+                    removed++
+                }
+            }
         }
-        return removed
+        removed
     }
 
     /** Safe user-triggered cleanup: deletes stale offline downloads via OfflineStore. */
