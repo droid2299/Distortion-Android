@@ -242,6 +242,7 @@ class LibraryHygieneEngineTest {
             LibraryHygieneEngine.localTracksProviderForTest = { emptyList() }
             ListenHistory.init(ctx)
             ListenHistory.clear()
+            assertTrue(ListenHistory.claim("acct_bug022a"))
             val historyFile = File(filesDir, "listen_history.jsonl")
 
             // 1. Unreadable history via IOException on regular file -> READ_ERROR, 0 stale candidates, not spotless.
@@ -294,6 +295,7 @@ class LibraryHygieneEngineTest {
 
             // 5. Healthy history + corrupt OfflineStore index -> offlineIndex READ_ERROR, downloads protected.
             ListenHistory.clear()
+            assertTrue(ListenHistory.claim("acct_bug022a"))
             historyFile.writeText("$validLine\n")
             File(offlineDir, "index.json").writeText("{corrupt index")
             File(offlineDir, "index.json.bak").writeText(org.json.JSONArray().put(oldDownload.toJson()).toString())
@@ -369,6 +371,7 @@ class LibraryHygieneEngineTest {
 
             ListenHistory.init(ctx)
             ListenHistory.clear()
+            assertTrue(ListenHistory.claim("acct_bug022b"))
             File(filesDir, "listen_history.jsonl").writeText(
                 ListenHistory.serialize(
                     ListenHistory.Listen(oldMs, "other2", "Other2", "Artist", "", "", 60_000L, ListenHistory.Source.LOCAL),
