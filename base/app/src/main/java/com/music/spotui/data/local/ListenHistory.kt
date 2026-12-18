@@ -33,6 +33,8 @@ object ListenHistory {
         val status: HistoryReadStatus,
         val malformedLineCount: Int = 0,
         val truncated: Boolean = false,
+        val compacted: Boolean = false,
+        val playbackStarts: Map<String, Long> = emptyMap(),
     )
 
     data class Listen(
@@ -62,6 +64,8 @@ object ListenHistory {
     const val MIN_PLAYED_MS = 30_000L
     const val MAX_ENTRIES = 10_000
     const val MAX_BYTES = 2L * 1024L * 1024L
+    private const val MAX_PLAY_STARTS = 5_000
+    private const val PLAY_STARTS_VERSION = 1
 
     private var file: File? = null
     private var guestFile: File? = null
@@ -295,7 +299,118 @@ object ListenHistory {
         keptPairs.reverse()
         val payload = if (keptPairs.isEmpty()) "" else keptPairs.joinToString("\n", postfix = "\n") { it.second }
         runCatching { writeTextSafely(target, payload, sync = false) }
+        if (rawLines.size > keptPairs.size) {
+            runCatching { writeTextSafely(compactedMarker(target), "1", sync = false) }
+        }
         return keptPairs.map { it.first }
+    }
+
+    private fun compactedMarker(target: File): File = File(target.parentFile, "${target.name}.compacted")
+
+    private fun startsFileLocked(guest: Boolean, accountKey: String? = null): File? =
+        if (guest) {
+            guestFile?.let { File(it.parentFile, "guest_play_starts.json") }
+        } else {
+            val owner = accountKey?.trim()?.ifBlank { null } ?: ownerKey() ?: expectedOwner
+            if (owner.isNullOrBlank()) null
+            else file?.let { File(it.parentFile, "listen-history/$owner.starts.json") }
+        }
+
+    private fun readStartsFileLocked(f: File): Map<String, Long>? {
+        if (!f.exists()) return emptyMap()
+        if (!f.isFile || !f.canRead()) return null
+        return runCatching {
+            val obj = JSONObject(f.readText())
+            if (obj.optInt("version", -1) != PLAY_STARTS_VERSION) return null
+            val startsObj = obj.optJSONObject("starts") ?: return null
+            val out = LinkedHashMap<String, Long>(startsObj.length())
+            val keys = startsObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = startsObj.opt(k)
+                if (k.isNotBlank() && v is Number) {
+                    val ts = v.toLong()
+                    if (ts > 0L) out[k] = ts
+                }
+            }
+            out
+        }.getOrNull()
+    }
+
+    /**
+     * Records a playback start for [trackId] separately from 30s recap analytics so short plays
+     * (e.g., 5s) still protect downloaded tracks from stale-download cleanup without polluting
+     * [ListenHistory.all] or Wrapped/Daily Mix counts.
+     */
+    fun recordPlaybackStart(
+        trackId: String,
+        atMs: Long = System.currentTimeMillis(),
+        guest: Boolean = false,
+        expectedOwnerKey: String? = null,
+    ) {
+        val cleanId = trackId.trim()
+        if (cleanId.isEmpty() || atMs <= 0L) return
+        if (!guest && expectedOwnerKey == null) {
+            if (!BackupWriteFence.tryEnterEdit()) return
+            try {
+                persistPlaybackStart(cleanId, atMs, false, null)
+            } finally {
+                BackupWriteFence.exitEdit()
+            }
+        } else {
+            if (!guest && verifiedOwnerKey() != expectedOwnerKey) return
+            if (!BackupWriteFence.submitListen { persistPlaybackStart(cleanId, atMs, guest, expectedOwnerKey) }) {
+                app.myspoti.host.android.Logbook.log("playback start queue saturated")
+            }
+        }
+    }
+
+    private fun persistPlaybackStart(cleanId: String, atMs: Long, guest: Boolean, expectedOwnerKey: String?) {
+        if (BackupWriteFence.isScopeBlocked(guest)) return
+        synchronized(lock) {
+            val targetOwner = if (guest) null else {
+                if (expectedOwnerKey == null) {
+                    if (!isAccountAccessAllowedLocked()) return
+                    ownerKey()
+                } else {
+                    val cleanExpected = expectedOwnerKey.trim()
+                    val activeOwner = ownerKey()
+                    if (cleanExpected.isBlank() || activeOwner != cleanExpected || expectedOwner != cleanExpected ||
+                        claimFailedKey != null || parkFailedOwner != null
+                    ) {
+                        return
+                    }
+                    cleanExpected
+                }
+            }
+            val startsFile = startsFileLocked(guest, targetOwner) ?: return
+            val existing = readStartsFileLocked(startsFile)?.toMutableMap() ?: LinkedHashMap()
+            val prev = existing[cleanId]
+            if (prev != null && prev >= atMs) return
+            existing[cleanId] = atMs
+            val trimmed = if (existing.size > MAX_PLAY_STARTS) {
+                existing.entries.sortedByDescending { it.value }.take(MAX_PLAY_STARTS).associate { it.key to it.value }
+            } else {
+                existing
+            }
+            val startsObj = JSONObject()
+            for ((k, v) in trimmed) startsObj.put(k, v)
+            val payload = JSONObject()
+                .put("version", PLAY_STARTS_VERSION)
+                .put("starts", startsObj)
+                .toString()
+            startsFile.parentFile?.mkdirs()
+            runCatching { writeTextSafely(startsFile, payload, sync = false) }
+                .onFailure { app.myspoti.host.android.Logbook.log("playback starts not saved: ${it.message}") }
+        }
+    }
+
+    /** Snapshot of recorded playback starts (`stableId -> lastStartAtMs`) for the active scope. */
+    fun playbackStarts(guest: Boolean = false): Map<String, Long> = synchronized(lock) {
+        if (BackupWriteFence.isScopeBlocked(guest)) return@synchronized emptyMap()
+        if (!guest && !isAccountAccessAllowedLocked()) return@synchronized emptyMap()
+        val f = startsFileLocked(guest) ?: return@synchronized emptyMap()
+        readStartsFileLocked(f) ?: emptyMap()
     }
 
     /** The history as last read, kept while the file only grows by [record]: not read again for every screen. */
@@ -338,8 +453,22 @@ object ListenHistory {
         }
         val f = (if (guest) guestFile else file)
             ?: return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.READ_ERROR)
+        val startsFile = startsFileLocked(guest)
+        val starts = if (startsFile == null) {
+            emptyMap()
+        } else {
+            readStartsFileLocked(startsFile)
+                ?: return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.READ_ERROR)
+        }
+        val compacted = compactedMarker(f).isFile
         if (!f.exists()) {
-            return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.OK)
+            return@synchronized HistoryReadResult(
+                listens = emptyList(),
+                status = if (compacted) HistoryReadStatus.TRUNCATED else HistoryReadStatus.OK,
+                truncated = compacted,
+                compacted = compacted,
+                playbackStarts = starts,
+            )
         }
         if (!f.isFile || !f.canRead()) {
             return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.READ_ERROR)
@@ -351,7 +480,13 @@ object ListenHistory {
             return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.READ_ERROR)
         }
         if (rawBytes.isEmpty()) {
-            return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.OK)
+            return@synchronized HistoryReadResult(
+                listens = emptyList(),
+                status = if (compacted) HistoryReadStatus.TRUNCATED else HistoryReadStatus.OK,
+                truncated = compacted,
+                compacted = compacted,
+                playbackStarts = starts,
+            )
         }
         val hasNul = rawBytes.any { it == 0.toByte() }
         val missingTrailingNewline = rawBytes.last() != '\n'.code.toByte()
@@ -377,7 +512,7 @@ object ListenHistory {
         }
         val truncatedByIncompleteWrite = hasNul || (missingTrailingNewline && lastNonBlankMalformed)
         val truncatedByCap = parsed.size >= MAX_ENTRIES || rawBytes.size.toLong() >= MAX_BYTES
-        val truncated = truncatedByIncompleteWrite || truncatedByCap
+        val truncated = truncatedByIncompleteWrite || truncatedByCap || compacted
         val status = when {
             truncated -> HistoryReadStatus.TRUNCATED
             malformedCount > 0 -> HistoryReadStatus.CORRUPTED_LINES
@@ -388,6 +523,8 @@ object ListenHistory {
             status = status,
             malformedLineCount = malformedCount,
             truncated = truncated,
+            compacted = compacted,
+            playbackStarts = starts,
         )
     }
 
@@ -413,6 +550,8 @@ object ListenHistory {
             markSessionUnverified()
             return false
         }
+        compactedMarker(active).delete()
+        startsFileLocked(guest = false)?.delete()
         owner()?.delete()
         return true
     }
@@ -440,6 +579,8 @@ object ListenHistory {
             val activeOwner = ownerKey()
             val ownsActive = activeOwner == cleanKey
             parked(cleanKey)?.delete()
+            parkedCompacted(cleanKey)?.delete()
+            startsFileLocked(guest = false, accountKey = cleanKey)?.delete()
             if (ownsActive) {
                 if (!deleteActiveLocked()) return@synchronized
                 loaded = null
@@ -538,6 +679,7 @@ object ListenHistory {
      */
     private fun owner(): File? = file?.let { File(it.parentFile, "listen_history.owner") }
     private fun parked(key: String): File? = file?.let { File(it.parentFile, "listen-history/$key.jsonl") }
+    private fun parkedCompacted(key: String): File? = file?.let { File(it.parentFile, "listen-history/$key.jsonl.compacted") }
     private fun ownerKey(): String? = owner()?.takeIf { it.isFile }?.let { runCatching { it.readText().trim() }.getOrNull() }?.ifBlank { null }
 
     /** Current signed-in owner key stamped on account history, or null if unclaimed. */
@@ -623,6 +765,16 @@ object ListenHistory {
             // Only drop the owner stamp once the file is actually parked; otherwise keep it and gate
             // account access until the owner is verified on the next successful claim.
             if (parkedOk) {
+                val activeCompacted = compactedMarker(f)
+                if (activeCompacted.isFile) {
+                    if (owner != null) {
+                        parkedCompacted(owner)?.let { dest ->
+                            dest.parentFile?.mkdirs()
+                            runCatching { writeTextSafely(dest, "1", sync = false) }
+                        }
+                    }
+                    activeCompacted.delete()
+                }
                 owner()?.let { if (it.exists()) deleteFileForTest(it) }
                 parkFailedOwner = null
             } else {
@@ -676,6 +828,14 @@ object ListenHistory {
             if (!parkedPrev) {
                 return failClaimLocked(cleanKey)
             }
+            val activeCompacted = compactedMarker(f)
+            if (activeCompacted.isFile) {
+                parkedCompacted(currentOwner)?.let { dest ->
+                    dest.parentFile?.mkdirs()
+                    runCatching { writeTextSafely(dest, "1", sync = false) }
+                }
+                activeCompacted.delete()
+            }
             val stampFile = owner()
             if (stampFile != null && stampFile.exists() && !deleteFileForTest(stampFile) && stampFile.exists()) {
                 return failClaimLocked(cleanKey)
@@ -725,6 +885,13 @@ object ListenHistory {
             }
         }
 
+        // Restore incoming owner's parked compacted marker if present.
+        val incomingCompacted = parkedCompacted(cleanKey)
+        if (incomingCompacted != null && incomingCompacted.isFile) {
+            runCatching { writeTextSafely(compactedMarker(f), "1", sync = false) }
+            incomingCompacted.delete()
+        }
+
         claimFailedKey = null
         parkFailedOwner = null
         sessionUnverified = false
@@ -743,7 +910,12 @@ object ListenHistory {
 
     /** The account [key] is removed from the phone: its history put aside goes with it. */
     fun forget(key: String) = BackupWriteFence.withAccountTransitionFence(Unit) {
-        synchronized(lock) { parked(key)?.delete(); Unit }
+        synchronized(lock) {
+            parked(key)?.delete()
+            parkedCompacted(key)?.delete()
+            startsFileLocked(guest = false, accountKey = key)?.delete()
+            Unit
+        }
     }
 
     data class Ranked(val name: String, val subtitle: String, val cover: String, val count: Int, val minutes: Long)

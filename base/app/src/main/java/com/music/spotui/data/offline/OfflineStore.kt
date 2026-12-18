@@ -362,6 +362,19 @@ object OfflineStore {
     fun byLocalId(id: Long): OfflineTrack? =
         tracks.values.firstOrNull { localIdOf(it.trackId) == id }
 
+    /** All stable playback identifiers that refer to [track] in listen history or play-start logs. */
+    fun stablePlayIds(track: OfflineTrack): Set<String> {
+        val id = track.trackId.trim()
+        if (id.isEmpty()) return emptySet()
+        val out = LinkedHashSet<String>(3)
+        out += id
+        if (!track.isEpisode) {
+            out += "spotify:track:$id"
+        }
+        out += "local:${localIdOf(id)}"
+        return out
+    }
+
     /** An index read from [file]; [complete] is false when some entries could not be read. */
     internal class IndexRead(val file: File, val tracks: List<OfflineTrack>, val complete: Boolean)
 

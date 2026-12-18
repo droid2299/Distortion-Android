@@ -964,6 +964,19 @@ object SongPlayer {
         onRecordForOwner = { listen, guest, ownerKey ->
             com.music.spotui.data.local.ListenHistory.record(listen, guest = guest, expectedOwnerKey = ownerKey)
         },
+        onPlaybackStart = { key, song, _, atMs, guest, ownerKey ->
+            val stableId = song.spotifyTrackId.takeIf { it.isNotBlank() }
+                ?: song.url.takeIf { it.startsWith("episode:") }
+                ?: key.removePrefix("local:").toLongOrNull()?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it)?.trackId }
+            if (!stableId.isNullOrBlank()) {
+                com.music.spotui.data.local.ListenHistory.recordPlaybackStart(
+                    trackId = stableId,
+                    atMs = atMs,
+                    guest = guest,
+                    expectedOwnerKey = ownerKey,
+                )
+            }
+        },
     )
 
     /** Adds the time played since the last call; a new [key] closes the previous listen. */

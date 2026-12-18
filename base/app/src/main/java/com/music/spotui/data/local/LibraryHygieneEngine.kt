@@ -153,6 +153,7 @@ data class HygieneReport(
 object LibraryHygieneEngine {
     const val STALE_DAYS_THRESHOLD = 60
     private const val DAY_MS = 86_400_000L
+    const val STALE_WINDOW_MS = STALE_DAYS_THRESHOLD * DAY_MS
     private const val DUPLICATE_DURATION_TOLERANCE_MS = 3_000L
 
     private val NON_ALNUM_RE = Regex("""[^\p{L}\p{Nd}\s]""")
@@ -176,11 +177,14 @@ object LibraryHygieneEngine {
     internal fun fingerprint(title: String, artist: String): String =
         "${normalizeArtist(artist)}::${normalizeTitle(title)}"
 
-    /** Test hook for deterministic media permission simulation in unit tests. */
+    /** Test hooks for deterministic media permission, track, and clock simulation in unit tests. */
     internal var hasMediaPermissionForTest: (() -> Boolean)? = null
     internal var localTracksProviderForTest: ((Context) -> List<LocalTrack>)? = null
+    internal var clockForTest: (() -> Long)? = null
 
     suspend fun scan(context: Context, isGuest: Boolean): HygieneReport = withContext(Dispatchers.IO) {
+        // Snapshot the wall clock once per scan so all recency decisions share a single timebase.
+        val nowMs = clockForTest?.invoke() ?: System.currentTimeMillis()
         val playlists: List<LocalPlaylist>
         val playlistsHealth: HygieneSourceHealth
         if (BackupWriteFence.isRecoveryRequired()) {
@@ -236,16 +240,19 @@ object LibraryHygieneEngine {
         }
 
         val listens: List<ListenHistory.Listen>
+        val playbackStarts: Map<String, Long>
         val historyHealth: HygieneSourceHealth
         val malformedHistoryLines: Int
         if (isGuest) {
             listens = emptyList()
+            playbackStarts = emptyMap()
             historyHealth = HygieneSourceHealth.SKIPPED
             malformedHistoryLines = 0
         } else {
             ListenHistory.init(context)
             val historyResult = ListenHistory.readWithHealth(guest = false)
             listens = historyResult.listens
+            playbackStarts = historyResult.playbackStarts
             malformedHistoryLines = historyResult.malformedLineCount
             historyHealth = when (historyResult.status) {
                 ListenHistory.HistoryReadStatus.OK -> HygieneSourceHealth.OK
@@ -271,9 +278,10 @@ object LibraryHygieneEngine {
             localTracks = localTracks,
             listens = listens,
             isGuest = isGuest,
-            nowMs = System.currentTimeMillis(),
+            nowMs = nowMs,
             uriPresence = { uriStr -> checkUriPresence(context, uriStr) },
             scanHealth = scanHealth,
+            playbackStarts = playbackStarts,
         )
     }
 
@@ -287,6 +295,7 @@ object LibraryHygieneEngine {
         nowMs: Long = System.currentTimeMillis(),
         uriPresence: (String) -> UriPresence = { UriPresence.EXISTS },
         scanHealth: HygieneScanHealth = HygieneScanHealth(),
+        playbackStarts: Map<String, Long> = emptyMap(),
     ): HygieneReport {
         val effectiveHealth = if (isGuest) {
             scanHealth.copy(
@@ -367,26 +376,47 @@ object LibraryHygieneEngine {
         val staleDownloads = if (isGuest || !effectiveHealth.staleEvidenceTrusted) {
             emptyList()
         } else {
-            val playedIds = HashSet<String>()
-            val playedFingerprints = HashSet<String>()
+            val lastPlayedById = HashMap<String, Long>()
+            fun recordPlay(id: String, atMs: Long) {
+                val clean = id.trim()
+                if (clean.isEmpty() || atMs <= 0L) return
+                val prev = lastPlayedById[clean]
+                if (prev == null || atMs > prev) lastPlayedById[clean] = atMs
+            }
             for (listen in listens) {
-                if (listen.spotifyTrackId.isNotBlank()) playedIds += listen.spotifyTrackId
-                if (listen.key.isNotBlank()) playedIds += listen.key
-                playedFingerprints += fingerprint(listen.title, listen.artist)
+                recordPlay(listen.spotifyTrackId, listen.atMs)
+                recordPlay(listen.key, listen.atMs)
+            }
+            for ((id, startAtMs) in playbackStarts) {
+                recordPlay(id, startAtMs)
             }
 
             offlineTracks.mapNotNull { track ->
-                val ageDays = ((nowMs - track.addedAt).coerceAtLeast(0L) / DAY_MS).toInt()
-                if (ageDays < STALE_DAYS_THRESHOLD) return@mapNotNull null
-                val wasPlayed = track.trackId in playedIds ||
-                    fingerprint(track.title, track.artist) in playedFingerprints
-                if (wasPlayed) return@mapNotNull null
+                // Missing or future download timestamp -> unknown, protect from deletion.
+                if (track.addedAt <= 0L || track.addedAt > nowMs) return@mapNotNull null
+                val ids = OfflineStore.stablePlayIds(track)
+                if (ids.isEmpty()) return@mapNotNull null
+
+                var verifiedLastPlayAt: Long? = null
+                for (id in ids) {
+                    val ts = lastPlayedById[id] ?: continue
+                    if (verifiedLastPlayAt == null || ts > verifiedLastPlayAt) {
+                        verifiedLastPlayAt = ts
+                    }
+                }
+                // Future playback timestamp -> clock skew / unknown, protect from deletion.
+                if (verifiedLastPlayAt != null && verifiedLastPlayAt > nowMs) return@mapNotNull null
+
+                val lastActivityMs = maxOf(track.addedAt, verifiedLastPlayAt ?: Long.MIN_VALUE)
+                val idleMs = nowMs - lastActivityMs
+                if (idleMs < STALE_WINDOW_MS) return@mapNotNull null
+
                 StaleDownloadEntry(
                     trackId = track.trackId,
                     title = track.title,
                     artist = track.artist,
                     bytes = track.bytes,
-                    ageDays = ageDays,
+                    ageDays = (idleMs / DAY_MS).toInt(),
                 )
             }.sortedByDescending { it.bytes }
         }
