@@ -46,4 +46,5 @@
     <string name="hygiene_cat_stale_protected">Downloads protected — complete verified scan required</string>
     <string name="hygiene_cat_media_permission_denied">Skipped — audio storage permission not granted</string>
     <string name="hygiene_cat_source_unavailable">Skipped — source could not be read safely</string>
+    <string name="hygiene_cleaned_summary_toast">%1$d removed · %2$d skipped · %3$d failed</string>
 </resources>

@@ -46,4 +46,5 @@
     <string name="hygiene_cat_stale_protected">Downloads protegidos — verificação completa necessária</string>
     <string name="hygiene_cat_media_permission_denied">Ignorado — permissão de áudio não concedida</string>
     <string name="hygiene_cat_source_unavailable">Ignorado — não foi possível ler a fonte com segurança</string>
+    <string name="hygiene_cleaned_summary_toast">%1$d removidos · %2$d ignorados · %3$d falharam</string>
 </resources>
