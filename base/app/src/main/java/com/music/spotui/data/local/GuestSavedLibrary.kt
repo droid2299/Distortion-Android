@@ -33,47 +33,89 @@ class GuestSavedLibraryStore(
     private val state = MutableStateFlow<List<CatalogueEntry>>(emptyList())
     val entries: StateFlow<List<CatalogueEntry>> = state
     private var loaded = false
-    private var readFailed = false
+    @Volatile private var readFailed = false
+
+    fun isReadFailed(): Boolean = readFailed
 
     suspend fun load() = withContext(Dispatchers.IO) {
+        if (BackupWriteFence.isScopeBlocked(guest = true)) {
+            mutex.withLock {
+                state.value = emptyList()
+                loaded = false
+            }
+            return@withContext
+        }
         mutex.withLock { ensureLoadedLocked() }
     }
 
-    /** Returns false on invalid input, unreadable existing file, or a failed disk write. */
+    /** Returns false on invalid input, unreadable existing file, active backup recovery, or failed disk write. */
     suspend fun setSaved(entry: CatalogueEntry, saved: Boolean): Boolean = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            ensureLoadedLocked()
-            if (readFailed) return@withLock false
-            if (!valid(entry)) return@withLock false
-            val next = state.value.filterNot { it.uri == entry.uri }.let { if (saved) listOf(entry) + it else it }
-            if (next.size > LIMIT) return@withLock false
-            val written = writeLocked(next)
-            if (written) state.value = next
-            written
+        if (!BackupWriteFence.tryEnterEdit()) return@withContext false
+        try {
+            if (BackupWriteFence.isScopeBlocked(guest = true)) return@withContext false
+            mutex.withLock {
+                ensureLoadedLocked()
+                if (readFailed) return@withLock false
+                if (!valid(entry)) return@withLock false
+                val next = state.value.filterNot { it.uri == entry.uri }.let { if (saved) listOf(entry) + it else it }
+                if (next.size > LIMIT) return@withLock false
+                val written = writeLocked(next)
+                if (written) state.value = next
+                written
+            }
+        } finally {
+            BackupWriteFence.exitEdit()
         }
     }
 
     /** Merges or replaces saved catalogue entries from a local encrypted backup. Throws on write failure. */
-    suspend fun importEntries(incoming: List<CatalogueEntry>, replace: Boolean): Int = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            ensureLoadedLocked()
-            if (readFailed && !replace) {
-                throw java.io.IOException("Existing saved library could not be read safely")
+    suspend fun importEntries(incoming: List<CatalogueEntry>, replace: Boolean, bypassFence: Boolean = false): Int = withContext(Dispatchers.IO) {
+        if (!bypassFence && !BackupWriteFence.tryEnterEdit()) {
+            throw java.io.IOException("Saved library edit refused while backup restore or recovery is active")
+        }
+        try {
+            mutex.withLock {
+                ensureLoadedLocked()
+                if (readFailed && !replace) {
+                    throw java.io.IOException("Existing saved library could not be read safely")
+                }
+                val validIncoming = incoming.filter(::valid)
+                val base = if (replace) emptyList() else state.value
+                val merged = (validIncoming + base).distinctBy { it.uri }.take(LIMIT)
+                if (!writeLocked(merged)) {
+                    throw java.io.IOException("Failed to persist guest saved library")
+                }
+                readFailed = false
+                loaded = true
+                state.value = merged
+                state.value.size
             }
-            val validIncoming = incoming.filter(::valid)
-            val base = if (replace) emptyList() else state.value
-            val merged = (validIncoming + base).distinctBy { it.uri }.take(LIMIT)
-            if (!writeLocked(merged)) {
-                throw java.io.IOException("Failed to persist guest saved library")
-            }
-            readFailed = false
-            loaded = true
-            state.value = merged
-            state.value.size
+        } finally {
+            if (!bypassFence) BackupWriteFence.exitEdit()
         }
     }
 
+    internal fun backingFile(): File? = file
+
+    internal suspend fun reloadAfterRecovery() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            loaded = false
+            readFailed = false
+            ensureLoadedLocked()
+        }
+    }
+
+    internal fun clearInMemoryForRecoveryBlock() {
+        state.value = emptyList()
+        loaded = false
+    }
+
     private fun ensureLoadedLocked() {
+        if (BackupWriteFence.isScopeBlocked(guest = true)) {
+            state.value = emptyList()
+            loaded = false
+            return
+        }
         if (loaded) return
         val target = file
         if (target != null) {
@@ -89,19 +131,51 @@ class GuestSavedLibraryStore(
                 }
             } else {
                 val legacyRaw = legacyPreferences?.getString(KEY, null)
-                val migrated = if (!legacyRaw.isNullOrBlank()) decode(legacyRaw) else emptyList()
-                if (migrated.isNotEmpty()) {
-                    val migratedOk = runCatching { writeTextSafely(target, encode(migrated)); true }.getOrDefault(false)
-                    if (migratedOk) legacyPreferences?.edit()?.remove(KEY)?.apply()
+                if (legacyRaw == null) {
+                    state.value = emptyList()
+                    readFailed = false
+                    loaded = true
+                } else {
+                    val parsed = runCatching { decodeStrict(legacyRaw) }
+                    if (parsed.isSuccess) {
+                        val migrated = parsed.getOrThrow()
+                        if (migrated.isNotEmpty()) {
+                            val migratedOk = runCatching { writeTextSafely(target, encode(migrated)); true }.getOrDefault(false)
+                            if (!migratedOk) {
+                                readFailed = true
+                                app.myspoti.host.android.Logbook.log("guest saved library legacy migration write failed")
+                                return
+                            }
+                            legacyPreferences?.edit()?.remove(KEY)?.apply()
+                        } else {
+                            legacyPreferences?.edit()?.remove(KEY)?.apply()
+                        }
+                        state.value = migrated
+                        readFailed = false
+                        loaded = true
+                    } else {
+                        readFailed = true
+                        app.myspoti.host.android.Logbook.log("guest saved library legacy prefs not read: ${parsed.exceptionOrNull()?.message}")
+                    }
                 }
-                state.value = migrated
-                readFailed = false
-                loaded = true
             }
         } else {
-            state.value = decode(legacyPreferences?.getString(KEY, "[]").orEmpty())
-            readFailed = false
-            loaded = true
+            val raw = legacyPreferences?.getString(KEY, null)
+            if (raw == null) {
+                state.value = emptyList()
+                readFailed = false
+                loaded = true
+            } else {
+                val parsed = runCatching { decodeStrict(raw) }
+                if (parsed.isSuccess) {
+                    state.value = parsed.getOrThrow()
+                    readFailed = false
+                    loaded = true
+                } else {
+                    readFailed = true
+                    app.myspoti.host.android.Logbook.log("guest saved library prefs not read: ${parsed.exceptionOrNull()?.message}")
+                }
+            }
         }
     }
 
@@ -139,17 +213,54 @@ class GuestSavedLibraryStore(
             }
         }.toString()
 
-        internal fun decodeStrict(raw: String): List<CatalogueEntry> {
-            val array = JSONArray(raw)
-            return (0 until minOf(array.length(), LIMIT)).mapNotNull { index ->
-                runCatching {
-                    val value = array.getJSONObject(index)
-                    CatalogueEntry(
-                        value.getString("uri"), value.getString("title"), value.optString("subtitle"),
-                        value.optString("image"), CatalogueKind.valueOf(value.getString("kind"))
-                    ).takeIf(::valid)
-                }.getOrNull()
-            }.distinctBy { it.uri }
+        /**
+         * Strictly decodes the complete document into a temporary list, refusing malformed JSON,
+         * unknown enum kinds, or partially invalid rows so a failed read can never silently drop
+         * entries and overwrite disk state on a later edit.
+         */
+        internal fun decodeStrict(raw: String): List<CatalogueEntry> = decodeValidated(raw)
+
+        /**
+         * Strictly decodes and validates every bookmark record for backup import without dropping
+         * invalid rows or silently truncating past [LIMIT].
+         */
+        internal fun decodeValidated(raw: String): List<CatalogueEntry> {
+            val array = try {
+                JSONArray(raw)
+            } catch (e: Exception) {
+                throw IllegalArgumentException("Invalid backup section 'guestSaved': expected JSON array", e)
+            }
+            val total = array.length()
+            if (total > LIMIT) {
+                throw IllegalArgumentException("Invalid backup section 'guestSaved' (total $total rows): exceeds limit $LIMIT")
+            }
+            val result = ArrayList<CatalogueEntry>(total)
+            for (index in 0 until total) {
+                val value = array.opt(index) as? JSONObject
+                    ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): expected JSON object")
+                val uri = value.opt("uri") as? String
+                    ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): missing string 'uri'")
+                val title = value.opt("title") as? String
+                    ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): missing string 'title'")
+                val subtitle = if (!value.has("subtitle") || value.isNull("subtitle")) "" else {
+                    value.opt("subtitle") as? String
+                        ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): non-string 'subtitle'")
+                }
+                val image = if (!value.has("image") || value.isNull("image")) "" else {
+                    value.opt("image") as? String
+                        ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): non-string 'image'")
+                }
+                val kindRaw = value.opt("kind") as? String
+                    ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): missing string 'kind'")
+                val kind = CatalogueKind.entries.firstOrNull { it.name == kindRaw }
+                    ?: throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): unknown kind '$kindRaw'")
+                val entry = CatalogueEntry(uri, title, subtitle, image, kind)
+                if (!valid(entry)) {
+                    throw IllegalArgumentException("Invalid backup section 'guestSaved' at row $index (total $total rows): invalid bookmark identifier or field bounds")
+                }
+                result += entry
+            }
+            return result.distinctBy { it.uri }
         }
 
         internal fun decode(raw: String): List<CatalogueEntry> = runCatching { decodeStrict(raw) }.getOrDefault(emptyList())
@@ -157,16 +268,26 @@ class GuestSavedLibraryStore(
 }
 
 object GuestSavedLibrary {
+    private val lock = Any()
+    private var currentFile: File? = null
     lateinit var store: GuestSavedLibraryStore
         private set
 
-    fun init(context: Context) {
-        if (!::store.isInitialized) {
-            val app = context.applicationContext
-            store = GuestSavedLibraryStore(
-                file = File(app.filesDir, GuestSavedLibraryStore.FILE_NAME),
-                legacyPreferences = app.getSharedPreferences(GuestSavedLibraryStore.LEGACY_PREFS_NAME, Context.MODE_PRIVATE),
-            )
-        }
+    fun init(context: Context) = synchronized(lock) {
+        val app = context.applicationContext
+        val nextFile = File(app.filesDir, GuestSavedLibraryStore.FILE_NAME)
+        val sameTarget = ::store.isInitialized && runCatching {
+            currentFile?.canonicalFile == nextFile.canonicalFile
+        }.getOrDefault(false)
+        if (sameTarget) return@synchronized
+        currentFile = nextFile
+        store = GuestSavedLibraryStore(
+            file = nextFile,
+            legacyPreferences = app.getSharedPreferences(GuestSavedLibraryStore.LEGACY_PREFS_NAME, Context.MODE_PRIVATE),
+        )
+    }
+
+    internal fun clearInMemoryForRecoveryBlock() = synchronized(lock) {
+        if (::store.isInitialized) store.clearInMemoryForRecoveryBlock()
     }
 }

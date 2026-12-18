@@ -24,6 +24,7 @@ class ListeningBackupTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ListenHistory.init(context)
         ListenHistory.clear()
+        check(ListenHistory.claim("test-account"))
         val listen = ListenHistory.Listen(123, "scope-test", "Keep me", "Artist", "", "", 60_000, ListenHistory.Source.SPOTIFY)
         ListenHistory.record(listen)
         try {
@@ -63,6 +64,9 @@ class ListeningBackupTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ListenHistory.init(context)
         ListenHistory.clear()
+        val ownerKey = com.music.spotui.data.offline.OfflineAccounts.keyOf("acct-mood")
+        com.music.spotui.data.api.ProfileCache.setIdForTest("acct-mood")
+        ListenHistory.claim(ownerKey)
         val restoredListen = ListenHistory.Listen(789, "restored", "Restored Song", "Artist", "", "", 60_000, ListenHistory.Source.SPOTIFY)
         ListenHistory.record(restoredListen)
         try {
@@ -70,10 +74,17 @@ class ListeningBackupTest {
             MoodTagStore.pinMood(context, "restored", TrackMood.DARK)
             val payload = BackupPayload(
                 isGuestScope = false,
+                accountOwnerHash = ListeningBackup.hashAccountOwner(ownerKey),
                 accountListens = listOf(ListenHistory.serialize(restoredListen)),
                 moodTagsJson = """{"restored":["CHILL"]}""",
             )
-            ListeningBackup.restoreSnapshot(context, payload, isGuest = false, mode = BackupRestoreMode.REPLACE)
+            ListeningBackup.restoreSnapshot(
+                context,
+                payload,
+                isGuest = false,
+                mode = BackupRestoreMode.REPLACE,
+                replaceSharedSections = true,
+            )
             // Verify live in-memory MoodTagStore cache reflects restored CHILL immediately before any further edit.
             val tagged = MoodTagStore.loadTaggedLibrary(context, isGuest = false)
             assertEquals(listOf(TrackMood.CHILL), tagged.first { it.key == "restored" }.moods)
@@ -84,6 +95,7 @@ class ListeningBackupTest {
             assertEquals("HAPPY", saved.getJSONArray("after-restore").getString(0))
             assertTrue(!saved.has("before-restore"))
         } finally {
+            com.music.spotui.data.api.ProfileCache.setIdForTest(null)
             ListenHistory.clear()
         }
     }
