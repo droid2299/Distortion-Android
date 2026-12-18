@@ -16,7 +16,9 @@ import com.music.spotui.data.local.DuplicatePlaylistEntry
 import com.music.spotui.data.local.HygieneReport
 import com.music.spotui.data.local.HygieneScanHealth
 import com.music.spotui.data.local.HygieneSourceHealth
+import com.music.spotui.data.local.MissingPlaylistEntry
 import com.music.spotui.data.local.StaleDownloadEntry
+import com.music.spotui.data.local.UriPresence
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -202,5 +204,67 @@ class HygieneUiTest {
         rule.onNodeWithText("Downloads protected — complete verified scan required").assertIsDisplayed()
         rule.onNodeWithText("Delete selected (1 · 9.0 MB)").assertDoesNotExist()
         assertEquals(emptyList<StaleDownloadEntry>(), staleCleaned)
+    }
+
+    @Test
+    fun reg002B_onlyVerifiedMissingLinksCanBeSelectedAndConfirmed() {
+        var prunedEntries: List<MissingPlaylistEntry> = emptyList()
+        val verifiedMissing = MissingPlaylistEntry(
+            playlistId = "p1",
+            playlistName = "Local List",
+            itemKey = "k_deleted",
+            title = "Confirmed Deleted",
+            artist = "Artist",
+            uri = "file:///music/gone.mp3",
+            presence = UriPresence.MISSING,
+        )
+        val uncertainEntry = MissingPlaylistEntry(
+            playlistId = "p1",
+            playlistName = "Local List",
+            itemKey = "k_unknown",
+            title = "Transient Provider Error",
+            artist = "Artist",
+            uri = "content://media/external/audio/media/77",
+            presence = UriPresence.UNKNOWN,
+        )
+        val report = HygieneReport(
+            duplicatePlaylistTracks = emptyList(),
+            missingPlaylistEntries = listOf(verifiedMissing, uncertainEntry),
+            staleDownloads = emptyList(),
+            duplicateLocalFiles = emptyList(),
+            scannedPlaylists = 1,
+            scannedDownloads = 0,
+            scannedLocalFiles = 1,
+        )
+
+        rule.setContent {
+            MaterialTheme {
+                ImmersiveHygieneContent(
+                    report = report,
+                    scanning = false,
+                    isGuest = true,
+                    onBack = {},
+                    onRescan = {},
+                    onCleanDuplicates = {},
+                    onPruneMissing = { prunedEntries = it },
+                    onCleanStaleDownloads = {},
+                )
+            }
+        }
+
+        // Only the verified missing link is offered; transient/UNKNOWN link is never selectable.
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Prune selected (0)"))
+        rule.onNodeWithText("Prune selected (0)").assertIsNotEnabled()
+        rule.onNodeWithText("Confirmed Deleted · Local List").assertIsDisplayed()
+        rule.onNodeWithText("Transient Provider Error · Local List").assertDoesNotExist()
+
+        // Explicitly select the verified missing link and confirm removal.
+        rule.onNodeWithText("Confirmed Deleted · Local List").performClick()
+        rule.onNodeWithText("Prune selected (1)").performClick()
+        assertEquals(emptyList<MissingPlaylistEntry>(), prunedEntries)
+        rule.onNodeWithText("Confirm cleanup").assertIsDisplayed()
+        rule.onNodeWithText("Remove").performClick()
+
+        assertEquals(listOf(verifiedMissing), prunedEntries)
     }
 }

@@ -62,6 +62,7 @@ import com.music.spotui.data.local.HygieneSourceHealth
 import com.music.spotui.data.local.LibraryHygieneEngine
 import com.music.spotui.data.local.MissingPlaylistEntry
 import com.music.spotui.data.local.StaleDownloadEntry
+import com.music.spotui.data.local.UriPresence
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.expressivePress
 import kotlinx.coroutines.launch
@@ -114,9 +115,11 @@ fun ImmersiveHygieneScreen(
             triggerScan()
         },
         onPruneMissing = { selected ->
-            val removed = LibraryHygieneEngine.cleanMissingPlaylistEntries(selected)
-            Toast.makeText(ctx, ctx.getString(R.string.hygiene_cleaned_toast, removed), Toast.LENGTH_SHORT).show()
-            triggerScan()
+            scope.launch {
+                val removed = LibraryHygieneEngine.cleanMissingPlaylistEntries(ctx, selected)
+                Toast.makeText(ctx, ctx.getString(R.string.hygiene_cleaned_toast, removed), Toast.LENGTH_SHORT).show()
+                triggerScan()
+            }
         },
         onCleanStaleDownloads = { selected ->
             val removed = LibraryHygieneEngine.cleanStaleDownloads(selected)
@@ -148,12 +151,10 @@ internal fun ImmersiveHygieneContent(
     }
     val rescanInteraction = remember { MutableInteractionSource() }
 
-    // Default both ambiguous metadata suggestions and intentional repeated URIs unchecked so users
-    // explicitly review and pick which playlist occurrences to remove.
+    // Default both ambiguous metadata suggestions, intentional repeated URIs, and verified missing
+    // links unchecked so users explicitly select and confirm every removal.
     var selectedDupIds by remember(report) { mutableStateOf(emptySet<String>()) }
-    var selectedMissingIds by remember(report) {
-        mutableStateOf(report?.missingPlaylistEntries?.map { "${it.playlistId}:${it.itemKey}" }?.toSet().orEmpty())
-    }
+    var selectedMissingIds by remember(report) { mutableStateOf(emptySet<String>()) }
     var selectedStaleIds by remember(report) {
         mutableStateOf(
             if (report == null || report.isIncomplete || !report.scanHealth.staleEvidenceTrusted) {
@@ -447,26 +448,27 @@ internal fun ImmersiveHygieneContent(
             }
 
             item(key = "hygiene:missing") {
-                val chosen = report.missingPlaylistEntries.filter { "${it.playlistId}:${it.itemKey}" in selectedMissingIds }
+                val verifiedMissing = report.missingPlaylistEntries.filter { it.presence == UriPresence.MISSING }
+                val chosen = verifiedMissing.filter { "${it.playlistId}:${it.itemKey}" in selectedMissingIds }
                 HygieneCategoryCard(
                     icon = Icons.Rounded.BrokenImage,
                     title = stringResource(R.string.hygiene_cat_missing),
                     subtitle = when {
                         report.scanHealth.playlists != HygieneSourceHealth.OK ->
                             stringResource(R.string.hygiene_cat_source_unavailable)
-                        report.missingPlaylistEntries.isEmpty() ->
+                        verifiedMissing.isEmpty() ->
                             stringResource(R.string.hygiene_cat_clean)
                         else ->
-                            stringResource(R.string.hygiene_cat_missing_count, report.missingPlaylistEntries.size)
+                            stringResource(R.string.hygiene_cat_missing_count, verifiedMissing.size)
                     },
-                    selectableRows = report.missingPlaylistEntries.map {
+                    selectableRows = verifiedMissing.map {
                         SelectableHygieneRow("${it.playlistId}:${it.itemKey}", "${it.title} · ${it.playlistName}")
                     },
                     selectedIds = selectedMissingIds,
                     onToggleRow = { id ->
                         selectedMissingIds = if (id in selectedMissingIds) selectedMissingIds - id else selectedMissingIds + id
                     },
-                    actionLabel = if (report.missingPlaylistEntries.isNotEmpty()) {
+                    actionLabel = if (verifiedMissing.isNotEmpty()) {
                         stringResource(R.string.hygiene_action_prune_missing, chosen.size)
                     } else null,
                     actionEnabled = chosen.isNotEmpty(),

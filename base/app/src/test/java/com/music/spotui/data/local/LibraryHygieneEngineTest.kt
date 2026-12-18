@@ -1,7 +1,15 @@
 package com.music.spotui.data.local
 
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.content.pm.ProviderInfo
+import android.content.res.AssetFileDescriptor
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.BaseColumns
 import androidx.test.core.app.ApplicationProvider
 import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.data.offline.OfflineTrack
@@ -14,8 +22,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -400,6 +411,194 @@ class LibraryHygieneEngineTest {
             LibraryHygieneEngine.localTracksProviderForTest = null
             ListenHistory.clear()
             OfflineStore.tracks.clear()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reg002A_transientProviderFileNotFoundNeverAuthorizesRemovalAndPruneRequeries() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(ctx.cacheDir, "reg002a_${System.nanoTime()}").apply { mkdirs() }
+        val backingFile = File(dir, "live_audio.mp3").apply { writeBytes(ByteArray(32) { 7 }) }
+        val authority = "com.music.spotui.test.flaky.${System.nanoTime()}"
+        val flakyCalls = AtomicInteger(0)
+        val flakyEmptyQueryCalls = AtomicInteger(0)
+
+        val provider = object : ContentProvider() {
+            override fun onCreate(): Boolean = true
+            override fun query(
+                uri: Uri,
+                projection: Array<out String>?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+                sortOrder: String?,
+            ): Cursor? = when (uri.lastPathSegment) {
+                "flaky_with_row" -> MatrixCursor(arrayOf(BaseColumns._ID)).apply { addRow(arrayOf(1L)) }
+                "flaky_empty_query" -> MatrixCursor(arrayOf(BaseColumns._ID))
+                "unverifiable_null_query" -> null
+                "unverifiable_throwing_query" -> throw IllegalStateException("provider busy")
+                "row_exists_open_always_fnf" -> MatrixCursor(arrayOf(BaseColumns._ID)).apply { addRow(arrayOf(2L)) }
+                "authoritative_deleted" -> MatrixCursor(arrayOf(BaseColumns._ID))
+                else -> null
+            }
+
+            override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor? = when (uri.lastPathSegment) {
+                "flaky_with_row" -> {
+                    if (flakyCalls.incrementAndGet() == 1) {
+                        throw FileNotFoundException("transient first-open failure")
+                    }
+                    AssetFileDescriptor(
+                        ParcelFileDescriptor.open(backingFile, ParcelFileDescriptor.MODE_READ_ONLY),
+                        0L,
+                        AssetFileDescriptor.UNKNOWN_LENGTH,
+                    )
+                }
+                "flaky_empty_query" -> {
+                    if (flakyEmptyQueryCalls.incrementAndGet() == 1) {
+                        throw FileNotFoundException("transient first-open failure")
+                    }
+                    AssetFileDescriptor(
+                        ParcelFileDescriptor.open(backingFile, ParcelFileDescriptor.MODE_READ_ONLY),
+                        0L,
+                        AssetFileDescriptor.UNKNOWN_LENGTH,
+                    )
+                }
+                "unverifiable_null_query",
+                "unverifiable_throwing_query",
+                "row_exists_open_always_fnf",
+                "authoritative_deleted",
+                -> throw FileNotFoundException("not found")
+                else -> throw FileNotFoundException("unknown")
+            }
+
+            override fun getType(uri: Uri): String? = "audio/mpeg"
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+        }
+        provider.attachInfo(ctx, ProviderInfo().apply { this.authority = authority })
+        ShadowContentResolver.registerProviderInternal(authority, provider)
+
+        val plFile = File(dir, "local_playlists.json")
+        try {
+            // 1. Flaky provider: fails first open with FileNotFoundException, succeeds on retry -> EXISTS, never MISSING.
+            assertEquals(
+                UriPresence.EXISTS,
+                LibraryHygieneEngine.checkUriPresence(ctx, "content://$authority/flaky_with_row"),
+            )
+            assertEquals(2, flakyCalls.get())
+
+            assertEquals(
+                UriPresence.EXISTS,
+                LibraryHygieneEngine.checkUriPresence(ctx, "content://$authority/flaky_empty_query"),
+            )
+            assertEquals(2, flakyEmptyQueryCalls.get())
+
+            // 2. Unverifiable FileNotFoundException (null query, throwing query, or row still present) -> UNKNOWN.
+            assertEquals(
+                UriPresence.UNKNOWN,
+                LibraryHygieneEngine.checkUriPresence(ctx, "content://$authority/unverifiable_null_query"),
+            )
+            assertEquals(
+                UriPresence.UNKNOWN,
+                LibraryHygieneEngine.checkUriPresence(ctx, "content://$authority/unverifiable_throwing_query"),
+            )
+            assertEquals(
+                UriPresence.UNKNOWN,
+                LibraryHygieneEngine.checkUriPresence(ctx, "content://$authority/row_exists_open_always_fnf"),
+            )
+
+            // 3. Authoritative absence (0-row cursor + confirmed FNF on retry) -> MISSING.
+            assertEquals(
+                UriPresence.MISSING,
+                LibraryHygieneEngine.checkUriPresence(ctx, "content://$authority/authoritative_deleted"),
+            )
+
+            // 4. Prune re-queries immediately before removing and preserves entries on EXISTS or UNKNOWN.
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            val tExistsNow = LocalTrack(1L, Uri.parse("content://$authority/exists_at_prune"), "Recovered", "Artist", "", 180_000L, Uri.EMPTY)
+            val tUnknownNow = LocalTrack(2L, Uri.parse("content://$authority/unknown_at_prune"), "Uncertain", "Artist", "", 180_000L, Uri.EMPTY)
+            val tConfirmedMissing = LocalTrack(3L, Uri.parse("content://$authority/authoritative_deleted"), "Deleted", "Artist", "", 180_000L, Uri.EMPTY)
+            val pl = LocalPlaylists.createWithItems("Mix", listOf(tExistsNow, tUnknownNow, tConfirmedMissing)).getOrThrow()
+
+            val staleEntries = pl.items.map { item ->
+                MissingPlaylistEntry(pl.id, pl.name, item.key, item.title, item.artist, item.uri, UriPresence.MISSING)
+            }
+            val requeryCount = AtomicInteger(0)
+            val removed = LibraryHygieneEngine.cleanMissingPlaylistEntries(ctx, staleEntries) { uri ->
+                requeryCount.incrementAndGet()
+                when {
+                    uri.endsWith("exists_at_prune") -> UriPresence.EXISTS
+                    uri.endsWith("unknown_at_prune") -> UriPresence.UNKNOWN
+                    else -> UriPresence.MISSING
+                }
+            }
+
+            assertEquals(3, requeryCount.get())
+            assertEquals("Only confirmed-missing entry should be pruned", 1, removed)
+            val remaining = LocalPlaylists.playlists[pl.id]!!.items.map { it.title }
+            assertEquals(listOf("Recovered", "Uncertain"), remaining)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reg002B_readableParentDeletedLocalFileConfirmedMissingWhileUnreadableParentIsUnknown() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(ctx.cacheDir, "reg002b_${System.nanoTime()}").apply { mkdirs() }
+        val readableParent = File(dir, "music_dir").apply { mkdirs() }
+        val deletedFile = File(readableParent, "gone.mp3").apply {
+            writeBytes(ByteArray(16) { 3 })
+            assertTrue(delete())
+        }
+        val missingParentFile = File(File(dir, "unmounted_parent"), "ghost.mp3")
+        val plFile = File(dir, "local_playlists.json")
+
+        try {
+            assertEquals(UriPresence.MISSING, LibraryHygieneEngine.checkUriPresence(ctx, deletedFile.toURI().toString()))
+            assertEquals(UriPresence.UNKNOWN, LibraryHygieneEngine.checkUriPresence(ctx, missingParentFile.toURI().toString()))
+
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            LibraryHygieneEngine.hasMediaPermissionForTest = { true }
+            LibraryHygieneEngine.localTracksProviderForTest = { emptyList() }
+
+            val confirmedDeletedTrack = LocalTrack(
+                id = 10L,
+                uri = Uri.fromFile(deletedFile),
+                title = "Confirmed Deleted",
+                artist = "Artist",
+                album = "",
+                durationMs = 150_000L,
+                artUri = Uri.EMPTY,
+            )
+            val unmountedTrack = LocalTrack(
+                id = 11L,
+                uri = Uri.fromFile(missingParentFile),
+                title = "Unmounted Parent",
+                artist = "Artist",
+                album = "",
+                durationMs = 150_000L,
+                artUri = Uri.EMPTY,
+            )
+            val pl = LocalPlaylists.createWithItems("Local List", listOf(confirmedDeletedTrack, unmountedTrack)).getOrThrow()
+
+            val beforeReport = LibraryHygieneEngine.scan(ctx, isGuest = true)
+            assertEquals(listOf("Confirmed Deleted"), beforeReport.missingPlaylistEntries.map { it.title })
+            assertEquals(UriPresence.MISSING, beforeReport.missingPlaylistEntries.single().presence)
+
+            val removed = LibraryHygieneEngine.cleanMissingPlaylistEntries(ctx, beforeReport.missingPlaylistEntries)
+            assertEquals(1, removed)
+
+            // Consumer sees committed result: confirmed deleted entry gone, uncertain parent entry preserved.
+            val afterReport = LibraryHygieneEngine.scan(ctx, isGuest = true)
+            assertTrue(afterReport.missingPlaylistEntries.isEmpty())
+            assertEquals(listOf("Unmounted Parent"), LocalPlaylists.playlists[pl.id]!!.items.map { it.title })
+        } finally {
+            LibraryHygieneEngine.hasMediaPermissionForTest = null
+            LibraryHygieneEngine.localTracksProviderForTest = null
             dir.deleteRecursively()
         }
     }
