@@ -19,6 +19,7 @@ internal class ListenTracker(
         ListenHistory.record(listen, guest = guest)
     },
     private val onRecordForOwner: ((ListenHistory.Listen, Boolean, String?) -> Unit)? = null,
+    private val onPlaybackStart: ((key: String, song: SongsModel, source: ListenHistory.Source, atMs: Long, guest: Boolean, ownerKey: String?) -> Unit)? = null,
 ) {
     private data class PendingFlush(
         val listen: ListenHistory.Listen,
@@ -27,9 +28,20 @@ internal class ListenTracker(
         val generation: Long,
     )
 
+    private data class PendingStart(
+        val key: String,
+        val song: SongsModel,
+        val source: ListenHistory.Source,
+        val atMs: Long,
+        val guest: Boolean,
+        val ownerKey: String?,
+        val generation: Long,
+    )
+
     private val stateLock = Any()
     private val writeLock = Any()
     private val pendingQueue = ArrayDeque<PendingFlush>()
+    private val pendingStarts = ArrayDeque<PendingStart>()
 
     /** Test hook invoked between releasing [stateLock] and entering [drainWrites] in [update]. */
     internal var onBeforeDrainForTest: (() -> Unit)? = null
@@ -45,6 +57,7 @@ internal class ListenTracker(
     private var ownerKey: String? = null
     private var listenGeneration = 0L
     private var recordedCurrent = false
+    private var startRecordedCurrent = false
 
     /** Callbacks from generations `<= retiredGeneration` are discarded as stale. */
     private var retiredGeneration = Long.MIN_VALUE
@@ -92,11 +105,62 @@ internal class ListenTracker(
         ownerKey = null
         listenGeneration = nextGeneration
         recordedCurrent = false
+        startRecordedCurrent = false
+    }
+
+    private fun enqueueStartIfNeededLocked(
+        nextKey: String,
+        nextSong: SongsModel?,
+        nextSource: ListenHistory.Source,
+        isPlaying: Boolean,
+        isGuest: Boolean,
+        cleanNextOwner: String?,
+        generation: Long,
+    ): Boolean {
+        if (onPlaybackStart == null || !isPlaying || nextSong == null || startRecordedCurrent) return false
+        val resolvedOwner = if (isGuest) null else (cleanNextOwner ?: ownerKey)
+        if (requireVerifiedOwner && !isGuest && resolvedOwner == null) return false
+        startRecordedCurrent = true
+        pendingStarts.addLast(
+            PendingStart(
+                key = nextKey,
+                song = nextSong,
+                source = nextSource,
+                atMs = currentTimeMillis(),
+                guest = isGuest,
+                ownerKey = resolvedOwner,
+                generation = generation,
+            ),
+        )
+        return true
     }
 
     private fun drainWrites() {
         synchronized(writeLock) {
             while (true) {
+                val nextStart = synchronized(stateLock) {
+                    var candidate: PendingStart? = null
+                    while (pendingStarts.isNotEmpty()) {
+                        val item = pendingStarts.removeFirst()
+                        if (!item.guest && item.generation <= cancelledUpToGeneration) continue
+                        candidate = item
+                        break
+                    }
+                    candidate
+                }
+                if (nextStart != null) {
+                    if (!requireVerifiedOwner || nextStart.guest || !nextStart.ownerKey.isNullOrBlank()) {
+                        onPlaybackStart?.invoke(
+                            nextStart.key,
+                            nextStart.song,
+                            nextStart.source,
+                            nextStart.atMs,
+                            nextStart.guest,
+                            nextStart.ownerKey,
+                        )
+                    }
+                    continue
+                }
                 val next = synchronized(stateLock) {
                     var candidate: PendingFlush? = null
                     while (pendingQueue.isNotEmpty()) {
@@ -156,7 +220,9 @@ internal class ListenTracker(
                 this.ownerKey = cleanNextOwner
                 listenGeneration = generation
                 recordedCurrent = false
-                return@synchronized oldFlush != null
+                startRecordedCurrent = false
+                val startAdded = enqueueStartIfNeededLocked(nextKey, nextSong, nextSource, isPlaying, isGuest, cleanNextOwner, generation)
+                return@synchronized oldFlush != null || startAdded
             }
 
             if (wasPlaying && hasTick) playedMs += (now - tickAt).coerceAtLeast(0L)
@@ -172,6 +238,7 @@ internal class ListenTracker(
                 this.ownerKey = cleanNextOwner
                 listenGeneration = generation
                 recordedCurrent = false
+                startRecordedCurrent = false
             } else {
                 if (!isGuest && this.ownerKey == null && cleanNextOwner != null) {
                     this.ownerKey = cleanNextOwner
@@ -183,10 +250,11 @@ internal class ListenTracker(
                 }
             }
             if (flush != null) pendingQueue.addLast(flush)
+            val startAdded = enqueueStartIfNeededLocked(nextKey, nextSong, nextSource, isPlaying, isGuest, cleanNextOwner, generation)
             tickAt = now
             hasTick = true
             wasPlaying = isPlaying
-            flush != null
+            flush != null || startAdded
         }
         if (hasPending) {
             onBeforeDrainForTest?.invoke()

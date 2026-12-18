@@ -602,4 +602,176 @@ class LibraryHygieneEngineTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun bug023A_recencyUsesLaterOfAddedAndVerifiedLastPlayByStableId() {
+        val now = 1_800_000_000_000L
+        val dayMs = 86_400_000L
+        val added90d = now - 90L * dayMs
+
+        val offline = listOf(
+            // 90d download last played 61d ago -> idle 61d >= 60d -> MUST qualify (ageDays = 61).
+            OfflineTrack("t_played_61d", "Played 61d Ago", "Artist A", "", "", 200_000L, "", "a.ogg", "", "ext", true, 10_000_000L, added90d),
+            // 90d download last played 1d ago -> idle 1d < 60d -> MUST NOT qualify.
+            OfflineTrack("t_played_1d", "Played 1d Ago", "Artist B", "", "", 200_000L, "", "b.ogg", "", "ext", true, 9_000_000L, added90d),
+            // 90d download with same title/artist as a different recently played track -> MUST qualify (stable ID only).
+            OfflineTrack("t_same_title", "Shared Title", "Shared Artist", "", "", 200_000L, "", "c.ogg", "", "ext", true, 8_000_000L, added90d),
+            // 90d download played 1d ago via local:<localIdOf> key -> MUST NOT qualify.
+            OfflineTrack("t_local_key", "Local Key Track", "Artist D", "", "", 200_000L, "", "d.ogg", "", "ext", true, 7_000_000L, added90d),
+            // 90d downloaded episode played 1d ago via episode:<id> key -> MUST NOT qualify.
+            OfflineTrack("episode:ep_recent", "Recent Episode", "Show", "", "", 600_000L, "", "e.ogg", "", "ext", true, 6_000_000L, added90d),
+        )
+
+        val listens = listOf(
+            ListenHistory.Listen(now - 61L * dayMs, "spotify:track:t_played_61d", "Played 61d Ago", "Artist A", "", "", 120_000L, ListenHistory.Source.DOWNLOAD, spotifyTrackId = "t_played_61d"),
+            ListenHistory.Listen(now - 1L * dayMs, "spotify:track:t_played_1d", "Played 1d Ago", "Artist B", "", "", 120_000L, ListenHistory.Source.DOWNLOAD, spotifyTrackId = "t_played_1d"),
+            // Different stable ID with matching title/artist must NOT protect t_same_title.
+            ListenHistory.Listen(now - 1L * dayMs, "spotify:track:other_id", "Shared Title", "Shared Artist", "", "", 120_000L, ListenHistory.Source.SPOTIFY, spotifyTrackId = "other_id"),
+            ListenHistory.Listen(now - 1L * dayMs, "local:${OfflineStore.localIdOf("t_local_key")}", "Local Key Track", "Artist D", "", "", 120_000L, ListenHistory.Source.DOWNLOAD),
+            ListenHistory.Listen(now - 1L * dayMs, "episode:ep_recent", "Recent Episode", "Show", "", "", 120_000L, ListenHistory.Source.DOWNLOAD),
+        )
+
+        val report = LibraryHygieneEngine.audit(
+            playlists = emptyList(),
+            offlineTracks = offline,
+            localTracks = emptyList(),
+            listens = listens,
+            isGuest = false,
+            nowMs = now,
+        )
+
+        assertEquals(listOf("t_played_61d", "t_same_title"), report.staleDownloads.map { it.trackId })
+        assertEquals(61, report.staleDownloads.first { it.trackId == "t_played_61d" }.ageDays)
+        assertEquals(90, report.staleDownloads.first { it.trackId == "t_same_title" }.ageDays)
+    }
+
+    @Test
+    fun bug023B_exact60DayBoundaryFutureTimestampYesterday5sPlayAndCompactedCoverage() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = ctx.filesDir.apply { mkdirs() }
+        val dir = File(ctx.cacheDir, "bug023b_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        val offlineDir = File(dir, "offline").apply { mkdirs() }
+        val now = 1_800_000_000_000L
+        val dayMs = 86_400_000L
+        val exact60d = now - LibraryHygieneEngine.STALE_WINDOW_MS
+
+        // Part 1: Pure boundary + future timestamp checks on snapshotted clock.
+        val boundaryTracks = listOf(
+            // Exactly 60d idle (unplayed) -> qualifies.
+            OfflineTrack("t_exact_added", "Exact Added", "A", "", "", 180_000L, "", "1.ogg", "", "ext", true, 5_000_000L, exact60d),
+            // 1ms younger than 60d (unplayed) -> does NOT qualify.
+            OfflineTrack("t_younger_1ms", "1ms Younger", "A", "", "", 180_000L, "", "2.ogg", "", "ext", true, 5_000_000L, exact60d + 1L),
+            // 90d old, last played exactly 60d ago -> qualifies.
+            OfflineTrack("t_exact_play", "Exact Play", "A", "", "", 180_000L, "", "3.ogg", "", "ext", true, 5_000_000L, now - 90L * dayMs),
+            // 90d old, last played 1ms younger than 60d ago -> does NOT qualify.
+            OfflineTrack("t_play_younger_1ms", "Play 1ms Younger", "A", "", "", 180_000L, "", "4.ogg", "", "ext", true, 5_000_000L, now - 90L * dayMs),
+            // Future addedAt -> unknown, does NOT qualify.
+            OfflineTrack("t_future_added", "Future Added", "A", "", "", 180_000L, "", "5.ogg", "", "ext", true, 5_000_000L, now + 1_000L),
+            // 90d old with future lastPlayAt -> unknown, does NOT qualify.
+            OfflineTrack("t_future_play", "Future Play", "A", "", "", 180_000L, "", "6.ogg", "", "ext", true, 5_000_000L, now - 90L * dayMs),
+            // Missing addedAt (0L) -> unknown, does NOT qualify.
+            OfflineTrack("t_zero_added", "Zero Added", "A", "", "", 180_000L, "", "7.ogg", "", "ext", true, 5_000_000L, 0L),
+        )
+        val boundaryListens = listOf(
+            ListenHistory.Listen(exact60d, "t_exact_play", "Exact Play", "A", "", "", 60_000L, ListenHistory.Source.DOWNLOAD, spotifyTrackId = "t_exact_play"),
+            ListenHistory.Listen(exact60d + 1L, "t_play_younger_1ms", "Play 1ms Younger", "A", "", "", 60_000L, ListenHistory.Source.DOWNLOAD, spotifyTrackId = "t_play_younger_1ms"),
+            ListenHistory.Listen(now + 1_000L, "t_future_play", "Future Play", "A", "", "", 60_000L, ListenHistory.Source.DOWNLOAD, spotifyTrackId = "t_future_play"),
+        )
+        val boundaryReport = LibraryHygieneEngine.audit(
+            playlists = emptyList(),
+            offlineTracks = boundaryTracks,
+            localTracks = emptyList(),
+            listens = boundaryListens,
+            isGuest = false,
+            nowMs = now,
+        )
+        assertEquals(
+            setOf("t_exact_added", "t_exact_play"),
+            boundaryReport.staleDownloads.map { it.trackId }.toSet(),
+        )
+        assertTrue(boundaryReport.staleDownloads.all { it.ageDays == 60 })
+
+        // Part 2: End-to-end yesterday's 5s play protects 90d download without polluting 30s analytics,
+        // and compacted history coverage protects downloads as unknown/truncated.
+        val shortPlayed90d = OfflineTrack("t_5s_play", "Short Play Track", "Artist", "", "", 200_000L, "", "s1.ogg", "", "ext", true, 12_000_000L, now - 90L * dayMs)
+        val unplayed90d = OfflineTrack("t_unplayed_90d", "Unplayed Track", "Artist", "", "", 200_000L, "", "s2.ogg", "", "ext", true, 11_000_000L, now - 90L * dayMs)
+        try {
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            File(offlineDir, "audio").apply { mkdirs() }
+            File(offlineDir, "audio/s1.ogg").writeBytes(ByteArray(16) { 1 })
+            File(offlineDir, "audio/s2.ogg").writeBytes(ByteArray(16) { 2 })
+            File(offlineDir, "index.json").writeText(
+                org.json.JSONArray().put(shortPlayed90d.toJson()).put(unplayed90d.toJson()).toString(),
+            )
+            OfflineStore.load(offlineDir)
+
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            assertTrue(ListenHistory.claim("acct_bug023b"))
+            LibraryHygieneEngine.hasMediaPermissionForTest = { true }
+            LibraryHygieneEngine.localTracksProviderForTest = { emptyList() }
+            LibraryHygieneEngine.clockForTest = { now }
+
+            // Simulate a 5-second playback yesterday via ListenTracker -> records playback start only, NOT a 30s listen.
+            var elapsed = 1_000L
+            val yesterday = now - dayMs
+            val tracker = com.music.spotui.di.ListenTracker(
+                elapsedRealtime = { elapsed },
+                currentTimeMillis = { yesterday },
+                currentOwnerKey = { "acct_bug023b" },
+                requireVerifiedOwner = true,
+                onRecordForOwner = { listen, guest, ownerKey ->
+                    ListenHistory.record(listen, guest = guest, expectedOwnerKey = ownerKey)
+                },
+                onPlaybackStart = { _, song, _, atMs, guest, ownerKey ->
+                    ListenHistory.recordPlaybackStart(song.spotifyTrackId, atMs = atMs, guest = guest, expectedOwnerKey = ownerKey)
+                },
+            )
+            val song5s = com.music.spotui.data.entity.SongsModel(
+                id = 1, title = "Short Play Track", album = "", singer = "Artist",
+                coverUri = "", url = "spotify:track:t_5s_play", spotifyTrackId = "t_5s_play",
+            )
+            tracker.update("local:${OfflineStore.localIdOf("t_5s_play")}", song5s, ListenHistory.Source.DOWNLOAD, isPlaying = true, isGuest = false)
+            elapsed += 5_000L // Only 5 seconds (< 30s MIN_PLAYED_MS)
+            tracker.update("local:${OfflineStore.localIdOf("t_5s_play")}", song5s, ListenHistory.Source.DOWNLOAD, isPlaying = false, isGuest = false)
+
+            // 30s analytics must NOT contain the 5s play, while playbackStarts records it.
+            assertTrue("5s play must not pollute 30s analytics", ListenHistory.all().isEmpty())
+            assertEquals(yesterday, ListenHistory.playbackStarts()["t_5s_play"])
+
+            val scanAfter5s = LibraryHygieneEngine.scan(ctx, isGuest = false)
+            assertFalse(scanAfter5s.isIncomplete)
+            assertEquals(
+                "Yesterday's 5s play must protect t_5s_play while t_unplayed_90d still qualifies",
+                listOf("t_unplayed_90d"),
+                scanAfter5s.staleDownloads.map { it.trackId },
+            )
+
+            // Compacted history coverage must be treated as unknown/truncated and protect all downloads.
+            val historyFile = File(filesDir, "listen_history.jsonl")
+            val lines = (1..5).map { idx ->
+                ListenHistory.serialize(
+                    ListenHistory.Listen(now - (100L - idx) * dayMs, "other_$idx", "Other $idx", "Artist", "", "", 60_000L, ListenHistory.Source.LOCAL),
+                )
+            }
+            historyFile.writeText(lines.joinToString("\n", postfix = "\n"))
+            val compacted = ListenHistory.compactIfNeeded(historyFile, maxEntries = 2, maxBytes = 4_096L)
+            assertEquals(2, compacted?.size)
+
+            val compactedScan = LibraryHygieneEngine.scan(ctx, isGuest = false)
+            assertEquals(HygieneSourceHealth.TRUNCATED, compactedScan.scanHealth.listenHistory)
+            assertTrue(compactedScan.isIncomplete)
+            assertTrue(compactedScan.downloadsProtected)
+            assertTrue("Compacted history coverage must protect downloads", compactedScan.staleDownloads.isEmpty())
+        } finally {
+            LibraryHygieneEngine.hasMediaPermissionForTest = null
+            LibraryHygieneEngine.localTracksProviderForTest = null
+            LibraryHygieneEngine.clockForTest = null
+            ListenHistory.clear()
+            OfflineStore.tracks.clear()
+            dir.deleteRecursively()
+        }
+    }
 }
