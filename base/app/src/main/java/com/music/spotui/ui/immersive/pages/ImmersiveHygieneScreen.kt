@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,6 +58,7 @@ import app.myspoti.engine.R
 import com.music.spotui.data.local.DuplicateMatchKind
 import com.music.spotui.data.local.DuplicatePlaylistEntry
 import com.music.spotui.data.local.HygieneReport
+import com.music.spotui.data.local.HygieneSourceHealth
 import com.music.spotui.data.local.LibraryHygieneEngine
 import com.music.spotui.data.local.MissingPlaylistEntry
 import com.music.spotui.data.local.StaleDownloadEntry
@@ -137,8 +139,13 @@ internal fun ImmersiveHygieneContent(
     onCleanStaleDownloads: (List<StaleDownloadEntry>) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val isClean = report != null && report.totalIssues == 0
-    val heroShape = if (isClean) MaterialShapes.Sunny.toShape() else MaterialShapes.Cookie9Sided.toShape()
+    val isIncomplete = report?.isIncomplete == true
+    val isClean = report != null && report.isSpotless
+    val heroShape = when {
+        isIncomplete -> MaterialShapes.Pill.toShape()
+        isClean -> MaterialShapes.Sunny.toShape()
+        else -> MaterialShapes.Cookie9Sided.toShape()
+    }
     val rescanInteraction = remember { MutableInteractionSource() }
 
     // Default both ambiguous metadata suggestions and intentional repeated URIs unchecked so users
@@ -148,7 +155,13 @@ internal fun ImmersiveHygieneContent(
         mutableStateOf(report?.missingPlaylistEntries?.map { "${it.playlistId}:${it.itemKey}" }?.toSet().orEmpty())
     }
     var selectedStaleIds by remember(report) {
-        mutableStateOf(report?.staleDownloads?.map { it.trackId }?.toSet().orEmpty())
+        mutableStateOf(
+            if (report == null || report.isIncomplete || !report.scanHealth.staleEvidenceTrusted) {
+                emptySet()
+            } else {
+                report.staleDownloads.map { it.trackId }.toSet()
+            },
+        )
     }
     var pendingCleanup by remember { mutableStateOf<PendingHygieneCleanup?>(null) }
 
@@ -223,9 +236,19 @@ internal fun ImmersiveHygieneContent(
         onBack = onBack,
     ) {
         item(key = "hygiene:hero") {
+            val heroContainer = when {
+                isIncomplete -> scheme.errorContainer
+                isClean -> scheme.primaryContainer
+                else -> scheme.tertiaryContainer
+            }
+            val contentColor = when {
+                isIncomplete -> scheme.onErrorContainer
+                isClean -> scheme.onPrimaryContainer
+                else -> scheme.onTertiaryContainer
+            }
             Surface(
                 shape = RoundedCornerShape(30.dp),
-                color = if (isClean) scheme.primaryContainer else scheme.tertiaryContainer,
+                color = heroContainer,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = Immersive.Gutter, vertical = 10.dp),
@@ -238,14 +261,17 @@ internal fun ImmersiveHygieneContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        val contentColor = if (isClean) scheme.onPrimaryContainer else scheme.onTertiaryContainer
                         Surface(
                             shape = heroShape,
                             color = contentColor.copy(alpha = 0.14f),
                             modifier = Modifier.size(56.dp),
                         ) {
                             Icon(
-                                imageVector = if (isClean) Icons.Rounded.CheckCircle else Icons.Rounded.CleaningServices,
+                                imageVector = when {
+                                    isIncomplete -> Icons.Rounded.WarningAmber
+                                    isClean -> Icons.Rounded.CheckCircle
+                                    else -> Icons.Rounded.CleaningServices
+                                },
                                 contentDescription = null,
                                 tint = contentColor,
                                 modifier = Modifier.padding(14.dp),
@@ -261,6 +287,7 @@ internal fun ImmersiveHygieneContent(
                             Text(
                                 text = when {
                                     scanning || report == null -> stringResource(R.string.hygiene_scanning)
+                                    isIncomplete -> stringResource(R.string.hygiene_hero_incomplete)
                                     isClean -> stringResource(R.string.hygiene_hero_clean)
                                     else -> stringResource(R.string.hygiene_hero_issues, report.totalIssues)
                                 },
@@ -270,11 +297,15 @@ internal fun ImmersiveHygieneContent(
                             )
                             if (report != null) {
                                 Text(
-                                    text = stringResource(
-                                        R.string.hygiene_hero_summary,
-                                        report.healthScore,
-                                        formatMegabytes(report.reclaimableBytes),
-                                    ),
+                                    text = if (isIncomplete) {
+                                        stringResource(R.string.hygiene_hero_incomplete_summary)
+                                    } else {
+                                        stringResource(
+                                            R.string.hygiene_hero_summary,
+                                            report.healthScore,
+                                            formatMegabytes(report.reclaimableBytes),
+                                        )
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = contentColor.copy(alpha = 0.84f),
                                 )
@@ -295,8 +326,61 @@ internal fun ImmersiveHygieneContent(
                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = stringResource(R.string.hygiene_rescan_button),
+                            text = stringResource(
+                                if (isIncomplete) R.string.hygiene_retry_scan_button else R.string.hygiene_rescan_button,
+                            ),
                             fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (report != null && isIncomplete) {
+            item(key = "hygiene:incomplete-warning") {
+                val health = report.scanHealth
+                val detailRes = when {
+                    health.localMedia == HygieneSourceHealth.PERMISSION_DENIED &&
+                        health.playlists == HygieneSourceHealth.OK &&
+                        (health.offlineIndex == HygieneSourceHealth.OK || health.offlineIndex == HygieneSourceHealth.SKIPPED) &&
+                        (health.listenHistory == HygieneSourceHealth.OK || health.listenHistory == HygieneSourceHealth.SKIPPED) ->
+                        R.string.hygiene_incomplete_playlist_only
+                    health.listenHistory != HygieneSourceHealth.OK && health.listenHistory != HygieneSourceHealth.SKIPPED ->
+                        R.string.hygiene_incomplete_history_unhealthy
+                    else -> R.string.hygiene_incomplete_generic
+                }
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = scheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Immersive.Gutter, vertical = 6.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = scheme.error,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.hygiene_incomplete_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onSurface,
+                            )
+                        }
+                        Text(
+                            text = stringResource(detailRes),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -336,6 +420,8 @@ internal fun ImmersiveHygieneContent(
                     icon = Icons.Rounded.LibraryMusic,
                     title = stringResource(R.string.hygiene_cat_duplicates),
                     subtitle = when {
+                        report.scanHealth.playlists != HygieneSourceHealth.OK ->
+                            stringResource(R.string.hygiene_cat_source_unavailable)
                         report.duplicatePlaylistTracks.isEmpty() -> stringResource(R.string.hygiene_cat_clean)
                         exactDups.isNotEmpty() && possibleDups.isNotEmpty() -> stringResource(
                             R.string.hygiene_cat_duplicates_split,
@@ -365,10 +451,13 @@ internal fun ImmersiveHygieneContent(
                 HygieneCategoryCard(
                     icon = Icons.Rounded.BrokenImage,
                     title = stringResource(R.string.hygiene_cat_missing),
-                    subtitle = if (report.missingPlaylistEntries.isEmpty()) {
-                        stringResource(R.string.hygiene_cat_clean)
-                    } else {
-                        stringResource(R.string.hygiene_cat_missing_count, report.missingPlaylistEntries.size)
+                    subtitle = when {
+                        report.scanHealth.playlists != HygieneSourceHealth.OK ->
+                            stringResource(R.string.hygiene_cat_source_unavailable)
+                        report.missingPlaylistEntries.isEmpty() ->
+                            stringResource(R.string.hygiene_cat_clean)
+                        else ->
+                            stringResource(R.string.hygiene_cat_missing_count, report.missingPlaylistEntries.size)
                     },
                     selectableRows = report.missingPlaylistEntries.map {
                         SelectableHygieneRow("${it.playlistId}:${it.itemKey}", "${it.title} · ${it.playlistName}")
@@ -394,14 +483,17 @@ internal fun ImmersiveHygieneContent(
                     HygieneCategoryCard(
                         icon = Icons.Rounded.DeleteSweep,
                         title = stringResource(R.string.hygiene_cat_stale),
-                        subtitle = if (report.staleDownloads.isEmpty()) {
-                            stringResource(R.string.hygiene_cat_clean)
-                        } else {
-                            stringResource(
-                                R.string.hygiene_cat_stale_count,
-                                report.staleDownloads.size,
-                                formatMegabytes(report.reclaimableBytes),
-                            )
+                        subtitle = when {
+                            !report.scanHealth.staleEvidenceTrusted ->
+                                stringResource(R.string.hygiene_cat_stale_protected)
+                            report.staleDownloads.isEmpty() ->
+                                stringResource(R.string.hygiene_cat_clean)
+                            else ->
+                                stringResource(
+                                    R.string.hygiene_cat_stale_count,
+                                    report.staleDownloads.size,
+                                    formatMegabytes(report.reclaimableBytes),
+                                )
                         },
                         selectableRows = report.staleDownloads.map {
                             SelectableHygieneRow(it.trackId, "${it.title} · ${formatMegabytes(it.bytes)} (${it.ageDays}d)")
@@ -410,12 +502,14 @@ internal fun ImmersiveHygieneContent(
                         onToggleRow = { id ->
                             selectedStaleIds = if (id in selectedStaleIds) selectedStaleIds - id else selectedStaleIds + id
                         },
-                        actionLabel = if (report.staleDownloads.isNotEmpty()) {
+                        actionLabel = if (report.staleDownloads.isNotEmpty() && report.scanHealth.staleEvidenceTrusted) {
                             stringResource(R.string.hygiene_action_free_storage, chosen.size, formatMegabytes(chosenBytes))
                         } else null,
-                        actionEnabled = chosen.isNotEmpty(),
+                        actionEnabled = chosen.isNotEmpty() && report.scanHealth.staleEvidenceTrusted,
                         onAction = {
-                            if (chosen.isNotEmpty()) pendingCleanup = PendingHygieneCleanup.StaleDownloads(chosen)
+                            if (chosen.isNotEmpty() && report.scanHealth.staleEvidenceTrusted) {
+                                pendingCleanup = PendingHygieneCleanup.StaleDownloads(chosen)
+                            }
                         },
                     )
                 }
@@ -425,10 +519,15 @@ internal fun ImmersiveHygieneContent(
                 HygieneCategoryCard(
                     icon = Icons.Rounded.FolderCopy,
                     title = stringResource(R.string.hygiene_cat_local_dupes),
-                    subtitle = if (report.duplicateLocalFiles.isEmpty()) {
-                        stringResource(R.string.hygiene_cat_clean)
-                    } else {
-                        stringResource(R.string.hygiene_cat_local_dupes_count, report.duplicateLocalFiles.size)
+                    subtitle = when {
+                        report.scanHealth.localMedia == HygieneSourceHealth.PERMISSION_DENIED ->
+                            stringResource(R.string.hygiene_cat_media_permission_denied)
+                        report.scanHealth.localMedia != HygieneSourceHealth.OK ->
+                            stringResource(R.string.hygiene_cat_source_unavailable)
+                        report.duplicateLocalFiles.isEmpty() ->
+                            stringResource(R.string.hygiene_cat_clean)
+                        else ->
+                            stringResource(R.string.hygiene_cat_local_dupes_count, report.duplicateLocalFiles.size)
                     },
                     previewLines = report.duplicateLocalFiles.take(4).map {
                         "${it.title} — ${it.artist.ifBlank { "?" }} (${it.paths.size}x)"

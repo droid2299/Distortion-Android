@@ -36,4 +36,14 @@
     <string name="hygiene_local_readonly_note">Read-only guidance: Distortion never deletes files from your device storage automatically.</string>
     <string name="hygiene_on_device_footer">Runs 100% locally on your phone without touching remote cloud playlists.</string>
     <string name="hygiene_cleaned_toast">Cleaned %1$d items</string>
+    <string name="hygiene_hero_incomplete">Incomplete scan · partial results</string>
+    <string name="hygiene_hero_incomplete_summary">Some sources could not be verified — downloads stay protected</string>
+    <string name="hygiene_retry_scan_button">Retry scan</string>
+    <string name="hygiene_incomplete_title">Partial scan warning</string>
+    <string name="hygiene_incomplete_playlist_only">Media permission denied — playlist-only scan shown while offline downloads remain protected.</string>
+    <string name="hygiene_incomplete_history_unhealthy">Listening history could not be verified completely — stale download deletion is disabled to protect your downloads.</string>
+    <string name="hygiene_incomplete_generic">One or more local sources could not be read safely — retry after restoring access.</string>
+    <string name="hygiene_cat_stale_protected">Downloads protected — complete verified scan required</string>
+    <string name="hygiene_cat_media_permission_denied">Skipped — audio storage permission not granted</string>
+    <string name="hygiene_cat_source_unavailable">Skipped — source could not be read safely</string>
 </resources>

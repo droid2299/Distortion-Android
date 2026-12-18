@@ -36,4 +36,14 @@
     <string name="hygiene_local_readonly_note">Μόνο για ανάγνωση: Το Distortion δεν διαγράφει ποτέ αυτόματα αρχεία από τη συσκευή σας.</string>
     <string name="hygiene_on_device_footer">Εκτελείται 100% τοπικά στο τηλέφωνό σας χωρίς αλλαγές στις λίστες cloud.</string>
     <string name="hygiene_cleaned_toast">Καθαρίστηκαν %1$d στοιχεία</string>
+    <string name="hygiene_hero_incomplete">Ελλιπής σάρωση · μερικά αποτελέσματα</string>
+    <string name="hygiene_hero_incomplete_summary">Ορισμένες πηγές δεν επαληθεύτηκαν — οι λήψεις παραμένουν προστατευμένες</string>
+    <string name="hygiene_retry_scan_button">Επανάληψη σάρωσης</string>
+    <string name="hygiene_incomplete_title">Προειδοποίηση μερικής σάρωσης</string>
+    <string name="hygiene_incomplete_playlist_only">Η άδεια πολυμέσων απορρίφθηκε — εμφανίζεται σάρωση μόνο λιστών ενώ οι λήψεις παραμένουν προστατευμένες.</string>
+    <string name="hygiene_incomplete_history_unhealthy">Το ιστορικό ακρόασης δεν επαληθεύτηκε πλήρως — η διαγραφή παλιών λήψεων απενεργοποιήθηκε για προστασία.</string>
+    <string name="hygiene_incomplete_generic">Μία ή περισσότερες τοπικές πηγές δεν διαβάστηκαν με ασφάλεια — δοκιμάστε ξανά.</string>
+    <string name="hygiene_cat_stale_protected">Λήψεις προστατευμένες — απαιτείται πλήρης σάρωση</string>
+    <string name="hygiene_cat_media_permission_denied">Παραλείφθηκε — δεν δόθηκε άδεια ήχου</string>
+    <string name="hygiene_cat_source_unavailable">Παραλείφθηκε — η πηγή δεν διαβάστηκε με ασφάλεια</string>
 </resources>

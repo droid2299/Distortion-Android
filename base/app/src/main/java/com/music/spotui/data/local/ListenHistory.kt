@@ -19,6 +19,22 @@ import java.io.IOException
 object ListenHistory {
     enum class Source { SPOTIFY, DOWNLOAD, LOCAL }
 
+    enum class HistoryReadStatus {
+        OK,
+        READ_ERROR,
+        CORRUPTED_LINES,
+        TRUNCATED,
+        UNVERIFIED_OWNERSHIP,
+        RECOVERY_BLOCKED,
+    }
+
+    data class HistoryReadResult(
+        val listens: List<Listen>,
+        val status: HistoryReadStatus,
+        val malformedLineCount: Int = 0,
+        val truncated: Boolean = false,
+    )
+
     data class Listen(
         val atMs: Long,
         val key: String,
@@ -66,6 +82,7 @@ object ListenHistory {
     /** Test hooks for deterministic fault injection (always reset on [init]). */
     internal var allowFastRenameForTest: Boolean = true
     internal var deleteFileForTest: (File) -> Boolean = { it.delete() }
+    internal var readBytesForTest: ((File) -> ByteArray)? = null
 
     fun init(context: Context) = synchronized(lock) {
         val nextFile = File(context.filesDir, "listen_history.jsonl")
@@ -84,6 +101,7 @@ object ListenHistory {
         sessionUnverified = false
         allowFastRenameForTest = true
         deleteFileForTest = { it.delete() }
+        readBytesForTest = null
     }
 
     /**
@@ -304,6 +322,73 @@ object ListenHistory {
         val list = compacted ?: read(f)
         loadedGuest = list
         list
+    }
+
+    /**
+     * Reads listen history together with explicit read health so destructive consumers (such as
+     * Library Hygiene stale-download audits) never mistake an unreadable, truncated, malformed,
+     * recovery-blocked, or ownership-unverified history file for an empty listen history.
+     */
+    fun readWithHealth(guest: Boolean = false): HistoryReadResult = synchronized(lock) {
+        if (BackupWriteFence.isScopeBlocked(guest)) {
+            return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.RECOVERY_BLOCKED)
+        }
+        if (!guest && !isAccountAccessAllowedLocked()) {
+            return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.UNVERIFIED_OWNERSHIP)
+        }
+        val f = (if (guest) guestFile else file)
+            ?: return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.READ_ERROR)
+        if (!f.exists()) {
+            return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.OK)
+        }
+        if (!f.isFile || !f.canRead()) {
+            return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.READ_ERROR)
+        }
+        val rawBytes = runCatching {
+            val reader = readBytesForTest
+            if (reader != null) reader(f) else f.readBytes()
+        }.getOrElse {
+            return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.READ_ERROR)
+        }
+        if (rawBytes.isEmpty()) {
+            return@synchronized HistoryReadResult(emptyList(), HistoryReadStatus.OK)
+        }
+        val hasNul = rawBytes.any { it == 0.toByte() }
+        val missingTrailingNewline = rawBytes.last() != '\n'.code.toByte()
+        val text = String(rawBytes, Charsets.UTF_8)
+        val parsed = ArrayList<Listen>()
+        var malformedCount = 0
+        var lastNonBlankMalformed = false
+        for (line in text.lineSequence()) {
+            if (line.isBlank()) continue
+            val item = parseLine(line)
+            val valid = item != null &&
+                item.atMs >= 0L &&
+                item.playedMs >= MIN_PLAYED_MS &&
+                item.key.isNotBlank() &&
+                item.title.isNotBlank()
+            if (valid && item != null) {
+                parsed += item
+                lastNonBlankMalformed = false
+            } else {
+                malformedCount++
+                lastNonBlankMalformed = true
+            }
+        }
+        val truncatedByIncompleteWrite = hasNul || (missingTrailingNewline && lastNonBlankMalformed)
+        val truncatedByCap = parsed.size >= MAX_ENTRIES || rawBytes.size.toLong() >= MAX_BYTES
+        val truncated = truncatedByIncompleteWrite || truncatedByCap
+        val status = when {
+            truncated -> HistoryReadStatus.TRUNCATED
+            malformedCount > 0 -> HistoryReadStatus.CORRUPTED_LINES
+            else -> HistoryReadStatus.OK
+        }
+        HistoryReadResult(
+            listens = parsed,
+            status = status,
+            malformedLineCount = malformedCount,
+            truncated = truncated,
+        )
     }
 
     internal fun backingFile(guest: Boolean): File? = synchronized(lock) { if (guest) guestFile else file }
