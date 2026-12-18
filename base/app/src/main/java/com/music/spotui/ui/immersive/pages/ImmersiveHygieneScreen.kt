@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import app.myspoti.engine.R
+import com.music.spotui.data.local.DuplicateMatchKind
 import com.music.spotui.data.local.DuplicatePlaylistEntry
 import com.music.spotui.data.local.HygieneReport
 import com.music.spotui.data.local.LibraryHygieneEngine
@@ -67,6 +68,8 @@ import java.util.Locale
 private data class SelectableHygieneRow(
     val id: String,
     val label: String,
+    val detail: String? = null,
+    val sectionHeader: String? = null,
 )
 
 private sealed interface PendingHygieneCleanup {
@@ -138,9 +141,9 @@ internal fun ImmersiveHygieneContent(
     val heroShape = if (isClean) MaterialShapes.Sunny.toShape() else MaterialShapes.Cookie9Sided.toShape()
     val rescanInteraction = remember { MutableInteractionSource() }
 
-    var selectedDupIds by remember(report) {
-        mutableStateOf(report?.duplicatePlaylistTracks?.map { "${it.playlistId}:${it.itemKey}" }?.toSet().orEmpty())
-    }
+    // Default both ambiguous metadata suggestions and intentional repeated URIs unchecked so users
+    // explicitly review and pick which playlist occurrences to remove.
+    var selectedDupIds by remember(report) { mutableStateOf(emptySet<String>()) }
     var selectedMissingIds by remember(report) {
         mutableStateOf(report?.missingPlaylistEntries?.map { "${it.playlistId}:${it.itemKey}" }?.toSet().orEmpty())
     }
@@ -148,6 +151,10 @@ internal fun ImmersiveHygieneContent(
         mutableStateOf(report?.staleDownloads?.map { it.trackId }?.toSet().orEmpty())
     }
     var pendingCleanup by remember { mutableStateOf<PendingHygieneCleanup?>(null) }
+
+    val unknownDurationLabel = stringResource(R.string.hygiene_dup_duration_unknown)
+    val exactBadge = stringResource(R.string.hygiene_dup_badge_exact)
+    val possibleBadge = stringResource(R.string.hygiene_dup_badge_possible)
 
     pendingCleanup?.let { pending ->
         val bodyText = when (pending) {
@@ -162,10 +169,32 @@ internal fun ImmersiveHygieneContent(
                     formatMegabytes(pending.entries.sumOf { it.bytes.coerceAtLeast(0L) }),
                 )
         }
+        val confirmDetails = when (pending) {
+            is PendingHygieneCleanup.Duplicates -> pending.entries.take(5).map { entry ->
+                val badge = if (entry.matchKind == DuplicateMatchKind.EXACT_URI) exactBadge else possibleBadge
+                "${entry.title} · ${entry.playlistName}\n${formatDuplicateDetail(entry, badge, unknownDurationLabel)}"
+            }
+            else -> emptyList()
+        }
         AlertDialog(
             onDismissRequest = { pendingCleanup = null },
             title = { Text(stringResource(R.string.hygiene_confirm_title), fontWeight = FontWeight.Bold) },
-            text = { Text(bodyText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(bodyText)
+                    if (confirmDetails.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            confirmDetails.forEach { detail ->
+                                Text(
+                                    text = "• $detail",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
             dismissButton = {
                 TextButton(onClick = { pendingCleanup = null }) {
                     Text(stringResource(R.string.hygiene_cancel_action))
@@ -276,18 +305,47 @@ internal fun ImmersiveHygieneContent(
 
         if (report != null) {
             item(key = "hygiene:duplicates") {
+                val exactDups = report.exactDuplicatePlaylistTracks
+                val possibleDups = report.possibleDuplicatePlaylistTracks
+                val exactHeader = stringResource(R.string.hygiene_dup_section_exact)
+                val possibleHeader = stringResource(R.string.hygiene_dup_section_possible)
+                val rows = buildList {
+                    exactDups.forEachIndexed { idx, entry ->
+                        add(
+                            SelectableHygieneRow(
+                                id = "${entry.playlistId}:${entry.itemKey}",
+                                label = "${entry.title} · ${entry.playlistName}",
+                                detail = formatDuplicateDetail(entry, exactBadge, unknownDurationLabel),
+                                sectionHeader = if (idx == 0) exactHeader else null,
+                            ),
+                        )
+                    }
+                    possibleDups.forEachIndexed { idx, entry ->
+                        add(
+                            SelectableHygieneRow(
+                                id = "${entry.playlistId}:${entry.itemKey}",
+                                label = "${entry.title} · ${entry.playlistName}",
+                                detail = formatDuplicateDetail(entry, possibleBadge, unknownDurationLabel),
+                                sectionHeader = if (idx == 0) possibleHeader else null,
+                            ),
+                        )
+                    }
+                }
                 val chosen = report.duplicatePlaylistTracks.filter { "${it.playlistId}:${it.itemKey}" in selectedDupIds }
                 HygieneCategoryCard(
                     icon = Icons.Rounded.LibraryMusic,
                     title = stringResource(R.string.hygiene_cat_duplicates),
-                    subtitle = if (report.duplicatePlaylistTracks.isEmpty()) {
-                        stringResource(R.string.hygiene_cat_clean)
-                    } else {
-                        stringResource(R.string.hygiene_cat_duplicates_count, report.duplicatePlaylistTracks.size)
+                    subtitle = when {
+                        report.duplicatePlaylistTracks.isEmpty() -> stringResource(R.string.hygiene_cat_clean)
+                        exactDups.isNotEmpty() && possibleDups.isNotEmpty() -> stringResource(
+                            R.string.hygiene_cat_duplicates_split,
+                            exactDups.size,
+                            possibleDups.size,
+                        )
+                        exactDups.isNotEmpty() -> stringResource(R.string.hygiene_cat_duplicates_count, exactDups.size)
+                        else -> stringResource(R.string.hygiene_cat_possible_duplicates_count, possibleDups.size)
                     },
-                    selectableRows = report.duplicatePlaylistTracks.map {
-                        SelectableHygieneRow("${it.playlistId}:${it.itemKey}", "${it.title} · ${it.playlistName}")
-                    },
+                    selectableRows = rows,
                     selectedIds = selectedDupIds,
                     onToggleRow = { id ->
                         selectedDupIds = if (id in selectedDupIds) selectedDupIds - id else selectedDupIds + id
@@ -478,6 +536,15 @@ private fun HygieneCategoryCard(
             if (selectableRows.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     selectableRows.forEach { row ->
+                        if (row.sectionHeader != null) {
+                            Text(
+                                text = row.sectionHeader,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.primary,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                            )
+                        }
                         val checked = row.id in selectedIds
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -491,14 +558,24 @@ private fun HygieneCategoryCard(
                                 checked = checked,
                                 onCheckedChange = { onToggleRow(row.id) },
                             )
-                            Text(
-                                text = row.label,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurface.copy(alpha = if (checked) 0.92f else 0.55f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = row.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurface.copy(alpha = if (checked) 0.92f else 0.72f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (row.detail != null) {
+                                    Text(
+                                        text = row.detail,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -544,6 +621,29 @@ private fun HygieneCategoryCard(
             }
         }
     }
+}
+
+private fun formatDuplicateDetail(
+    entry: DuplicatePlaylistEntry,
+    badge: String,
+    unknownDurationLabel: String,
+): String {
+    val parts = buildList {
+        add(badge)
+        add("#${entry.occurrenceIndex}")
+        if (entry.album.isNotBlank()) add(entry.album)
+        if (entry.sourceLabel.isNotBlank()) add(entry.sourceLabel)
+        add(formatDuration(entry.durationMs, unknownDurationLabel))
+    }
+    return parts.joinToString(" · ")
+}
+
+private fun formatDuration(durationMs: Long, unknownLabel: String): String {
+    if (durationMs <= 0L) return unknownLabel
+    val totalSeconds = durationMs / 1000L
+    val mins = totalSeconds / 60L
+    val secs = totalSeconds % 60L
+    return String.format(Locale.US, "%d:%02d", mins, secs)
 }
 
 private fun formatMegabytes(bytes: Long): String {

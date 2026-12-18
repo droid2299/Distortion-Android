@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">Ripeti scansione</string>
     <string name="hygiene_cat_clean">Tutto pulito — nulla da rimuovere qui</string>
     <string name="hygiene_cat_duplicates">Brani duplicati nelle playlist</string>
-    <string name="hygiene_cat_duplicates_count">%1$d duplicati esatti nelle playlist locali</string>
+    <string name="hygiene_cat_duplicates_count">%1$d URI ripetuti nelle playlist locali</string>
+    <string name="hygiene_cat_possible_duplicates_count">%1$d possibili corrispondenze nei metadati da verificare</string>
+    <string name="hygiene_cat_duplicates_split">%1$d URI ripetuti · %2$d possibili corrispondenze</string>
+    <string name="hygiene_dup_section_exact">URI ripetuto (stesso file)</string>
+    <string name="hygiene_dup_section_possible">Possibili corrispondenze (file diversi — verifica prima di rimuovere)</string>
+    <string name="hygiene_dup_badge_exact">Stesso URI</string>
+    <string name="hygiene_dup_badge_possible">Possibile corrispondenza</string>
+    <string name="hygiene_dup_duration_unknown">Durata sconosciuta</string>
     <string name="hygiene_action_remove_duplicates">Rimuovi selezionati (%1$d)</string>
     <string name="hygiene_cat_missing">Elementi locali mancanti</string>
     <string name="hygiene_cat_missing_count">%1$d voci che puntano a file mancanti</string>

@@ -102,12 +102,70 @@ class LibraryHygieneEngineTest {
         )
 
         assertEquals(listOf("k2"), report.duplicatePlaylistTracks.map { it.itemKey })
+        // Different URIs with matching title/artist/duration must be POSSIBLE_METADATA, never EXACT_URI.
+        assertEquals(emptyList<String>(), report.exactDuplicatePlaylistTracks.map { it.itemKey })
+        assertEquals(listOf("k2"), report.possibleDuplicatePlaylistTracks.map { it.itemKey })
         assertEquals(listOf("k3"), report.missingPlaylistEntries.map { it.itemKey })
         assertEquals(listOf("t_stale"), report.staleDownloads.map { it.trackId })
         assertEquals(10L * 1024L * 1024L, report.reclaimableBytes)
         assertEquals(1, report.duplicateLocalFiles.size)
         assertEquals(2, report.duplicateLocalFiles.first().paths.size)
         assertTrue(report.healthScore in 1..99)
+    }
+
+    @Test
+    fun separatesRepeatedCanonicalUriFromDistinctAlbumMetadataSuggestionsAndKeepsFirstOccurrence() {
+        val now = 1_800_000_000_000L
+        val playlist = LocalPlaylist(
+            id = "p_sep",
+            name = "Classics",
+            createdAt = now,
+            items = listOf(
+                // Original first occurrence (#1)
+                LocalItem("k1", "file:///music/dreams.flac", "Dreams", "Fleetwood Mac", "Rumours", 257_000L, ""),
+                // Repeated identical canonical URI (#2) -> EXACT_URI (first occurrence k1 kept)
+                LocalItem("k2", "file:///music/dreams.flac", "Dreams", "Fleetwood Mac", "Rumours", 257_000L, ""),
+                // Different file, different album, 1s duration delta (#3) -> POSSIBLE_METADATA, never EXACT_URI
+                LocalItem("k3", "file:///music/dreams_gh.flac", "Dreams", "Fleetwood Mac", "Greatest Hits", 258_000L, ""),
+                // Clean & Explicit with missing duration (0ms) (#4, #5) -> never EXACT_URI
+                LocalItem("k4", "file:///music/song_clean.mp3", "Midnight", "Artist X", "Album Clean", 0L, ""),
+                LocalItem("k5", "file:///music/song_explicit.mp3", "Midnight", "Artist X", "Album Explicit", 0L, ""),
+                // Live and Radio Edit -> distinct titles, NOT flagged at all
+                LocalItem("k6", "file:///music/dreams_live.flac", "Dreams (Live)", "Fleetwood Mac", "Live 1977", 290_000L, ""),
+                LocalItem("k7", "file:///music/dreams_radio.flac", "Dreams - Radio Edit", "Fleetwood Mac", "Single", 210_000L, ""),
+            ),
+        )
+
+        val report = LibraryHygieneEngine.audit(
+            playlists = listOf(playlist),
+            offlineTracks = emptyList(),
+            localTracks = emptyList(),
+            listens = emptyList(),
+            isGuest = true,
+            nowMs = now,
+        )
+
+        assertEquals(listOf("k2"), report.exactDuplicatePlaylistTracks.map { it.itemKey })
+        val exact = report.exactDuplicatePlaylistTracks.single()
+        assertEquals(DuplicateMatchKind.EXACT_URI, exact.matchKind)
+        assertEquals(2, exact.occurrenceIndex)
+        assertEquals("Rumours", exact.album)
+        assertEquals("Local file", exact.sourceLabel)
+        assertEquals(257_000L, exact.durationMs)
+
+        // Different-album 1s-delta (k3) and missing-duration (k5) are POSSIBLE_METADATA only; Live/Radio Edit unflagged.
+        assertEquals(listOf("k3", "k5"), report.possibleDuplicatePlaylistTracks.map { it.itemKey })
+        val diffAlbum = report.possibleDuplicatePlaylistTracks.first { it.itemKey == "k3" }
+        assertEquals(DuplicateMatchKind.POSSIBLE_METADATA, diffAlbum.matchKind)
+        assertEquals("Greatest Hits", diffAlbum.album)
+        assertEquals(258_000L, diffAlbum.durationMs)
+        assertEquals(3, diffAlbum.occurrenceIndex)
+
+        val missingDur = report.possibleDuplicatePlaylistTracks.first { it.itemKey == "k5" }
+        assertEquals(DuplicateMatchKind.POSSIBLE_METADATA, missingDur.matchKind)
+        assertEquals("Album Explicit", missingDur.album)
+        assertEquals(0L, missingDur.durationMs)
+        assertEquals(5, missingDur.occurrenceIndex)
     }
 
     @Test

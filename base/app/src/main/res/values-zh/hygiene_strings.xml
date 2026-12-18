@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">重新扫描</string>
     <string name="hygiene_cat_clean">一切正常，无需清理</string>
     <string name="hygiene_cat_duplicates">歌单重复曲目</string>
-    <string name="hygiene_cat_duplicates_count">本地歌单中有 %1$d 项完全重复的曲目</string>
+    <string name="hygiene_cat_duplicates_count">本地歌单中有 %1$d 项重复的 URI</string>
+    <string name="hygiene_cat_possible_duplicates_count">有 %1$d 项可能的元数据匹配待确认</string>
+    <string name="hygiene_cat_duplicates_split">%1$d 项重复 URI · %2$d 项可能匹配</string>
+    <string name="hygiene_dup_section_exact">重复 URI（同一文件）</string>
+    <string name="hygiene_dup_section_possible">可能匹配（不同文件 — 移除前请核对）</string>
+    <string name="hygiene_dup_badge_exact">相同 URI</string>
+    <string name="hygiene_dup_badge_possible">可能匹配</string>
+    <string name="hygiene_dup_duration_unknown">未知时长</string>
     <string name="hygiene_action_remove_duplicates">移除所选 (%1$d)</string>
     <string name="hygiene_cat_missing">缺失的本地条目</string>
     <string name="hygiene_cat_missing_count">%1$d 条歌单记录指向缺失的本地文件</string>
