@@ -20,12 +20,65 @@ enum class UriPresence {
     UNKNOWN,
 }
 
+/**
+ * Per-source health reported by [LibraryHygieneEngine.scan] so unreadable, corrupted,
+ * truncated, unverified, or permission-denied inputs never masquerade as empty data or
+ * authorize destructive cleanup suggestions.
+ */
+enum class HygieneSourceHealth {
+    OK,
+    PERMISSION_DENIED,
+    READ_ERROR,
+    CORRUPTED_LINES,
+    TRUNCATED,
+    UNVERIFIED_OWNERSHIP,
+    UNAVAILABLE,
+    SKIPPED,
+}
+
+data class HygieneScanHealth(
+    val playlists: HygieneSourceHealth = HygieneSourceHealth.OK,
+    val localMedia: HygieneSourceHealth = HygieneSourceHealth.OK,
+    val offlineIndex: HygieneSourceHealth = HygieneSourceHealth.OK,
+    val listenHistory: HygieneSourceHealth = HygieneSourceHealth.OK,
+    val malformedHistoryLines: Int = 0,
+) {
+    val isPartial: Boolean
+        get() = playlists != HygieneSourceHealth.OK ||
+            localMedia != HygieneSourceHealth.OK ||
+            (offlineIndex != HygieneSourceHealth.OK && offlineIndex != HygieneSourceHealth.SKIPPED) ||
+            (listenHistory != HygieneSourceHealth.OK && listenHistory != HygieneSourceHealth.SKIPPED)
+
+    /**
+     * Stale download suggestions are permitted ONLY when the scan is complete and both
+     * offline index and listen history were read cleanly without malformed or truncated evidence.
+     */
+    val staleEvidenceTrusted: Boolean
+        get() = !isPartial &&
+            offlineIndex == HygieneSourceHealth.OK &&
+            listenHistory == HygieneSourceHealth.OK &&
+            malformedHistoryLines == 0
+}
+
+enum class DuplicateMatchKind {
+    /** Same canonical URI appears multiple times in the same playlist. */
+    EXACT_URI,
+    /** Different URIs share normalized title and artist; requires user verification. */
+    POSSIBLE_METADATA,
+}
+
 data class DuplicatePlaylistEntry(
     val playlistId: String,
     val playlistName: String,
     val itemKey: String,
     val title: String,
     val artist: String,
+    val album: String = "",
+    val uri: String = "",
+    val sourceLabel: String = "",
+    val durationMs: Long = 0L,
+    val occurrenceIndex: Int = 1,
+    val matchKind: DuplicateMatchKind = DuplicateMatchKind.EXACT_URI,
 )
 
 data class MissingPlaylistEntry(
@@ -59,7 +112,14 @@ data class HygieneReport(
     val scannedPlaylists: Int,
     val scannedDownloads: Int,
     val scannedLocalFiles: Int,
+    val scanHealth: HygieneScanHealth = HygieneScanHealth(),
 ) {
+    val exactDuplicatePlaylistTracks: List<DuplicatePlaylistEntry>
+        get() = duplicatePlaylistTracks.filter { it.matchKind == DuplicateMatchKind.EXACT_URI }
+
+    val possibleDuplicatePlaylistTracks: List<DuplicatePlaylistEntry>
+        get() = duplicatePlaylistTracks.filter { it.matchKind == DuplicateMatchKind.POSSIBLE_METADATA }
+
     val totalIssues: Int
         get() = duplicatePlaylistTracks.size +
             missingPlaylistEntries.size +
@@ -68,6 +128,15 @@ data class HygieneReport(
 
     val reclaimableBytes: Long
         get() = staleDownloads.sumOf { it.bytes.coerceAtLeast(0L) }
+
+    val isIncomplete: Boolean
+        get() = scanHealth.isPartial
+
+    val downloadsProtected: Boolean
+        get() = scannedDownloads > 0 && !scanHealth.staleEvidenceTrusted
+
+    val isSpotless: Boolean
+        get() = !isIncomplete && totalIssues == 0
 
     val healthScore: Int
         get() = (100 - (duplicatePlaylistTracks.size * 5) - (missingPlaylistEntries.size * 8) -
@@ -106,14 +175,94 @@ object LibraryHygieneEngine {
     internal fun fingerprint(title: String, artist: String): String =
         "${normalizeArtist(artist)}::${normalizeTitle(title)}"
 
+    /** Test hook for deterministic media permission simulation in unit tests. */
+    internal var hasMediaPermissionForTest: (() -> Boolean)? = null
+    internal var localTracksProviderForTest: ((Context) -> List<LocalTrack>)? = null
+
     suspend fun scan(context: Context, isGuest: Boolean): HygieneReport = withContext(Dispatchers.IO) {
-        LocalPlaylists.awaitLoaded()
-        val playlists = LocalPlaylists.list()
-        val offlineTracks = if (isGuest) emptyList() else OfflineStore.tracks.values.toList()
-        val localTracks = runCatching { LocalMusic.tracks(context) }.getOrDefault(emptyList())
-        val listens = runCatching {
-            if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
-        }.getOrDefault(emptyList())
+        val playlists: List<LocalPlaylist>
+        val playlistsHealth: HygieneSourceHealth
+        if (BackupWriteFence.isRecoveryRequired()) {
+            playlists = emptyList()
+            playlistsHealth = HygieneSourceHealth.UNAVAILABLE
+        } else {
+            LocalPlaylists.awaitLoaded()
+            if (LocalPlaylists.isReadFailed()) {
+                playlists = emptyList()
+                playlistsHealth = HygieneSourceHealth.READ_ERROR
+            } else {
+                playlists = LocalPlaylists.list()
+                playlistsHealth = HygieneSourceHealth.OK
+            }
+        }
+
+        val offlineTracks: List<OfflineTrack>
+        val offlineHealth: HygieneSourceHealth
+        if (isGuest) {
+            offlineTracks = emptyList()
+            offlineHealth = HygieneSourceHealth.SKIPPED
+        } else {
+            OfflineStore.awaitLoaded()
+            offlineTracks = OfflineStore.tracks.values.toList()
+            offlineHealth = if (OfflineStore.isIndexHealthy()) {
+                HygieneSourceHealth.OK
+            } else {
+                HygieneSourceHealth.READ_ERROR
+            }
+        }
+
+        val hasMediaPerm = hasMediaPermissionForTest?.invoke() ?: LocalMusic.hasPermission(context)
+        val localTracks: List<LocalTrack>
+        val localMediaHealth: HygieneSourceHealth
+        if (!hasMediaPerm) {
+            localTracks = emptyList()
+            localMediaHealth = HygieneSourceHealth.PERMISSION_DENIED
+        } else {
+            val mediaRes = runCatching {
+                localTracksProviderForTest?.invoke(context) ?: LocalMusic.tracks(context)
+            }
+            if (mediaRes.isSuccess) {
+                localTracks = mediaRes.getOrThrow()
+                localMediaHealth = HygieneSourceHealth.OK
+            } else {
+                localTracks = emptyList()
+                localMediaHealth = if (mediaRes.exceptionOrNull() is SecurityException) {
+                    HygieneSourceHealth.PERMISSION_DENIED
+                } else {
+                    HygieneSourceHealth.READ_ERROR
+                }
+            }
+        }
+
+        val listens: List<ListenHistory.Listen>
+        val historyHealth: HygieneSourceHealth
+        val malformedHistoryLines: Int
+        if (isGuest) {
+            listens = emptyList()
+            historyHealth = HygieneSourceHealth.SKIPPED
+            malformedHistoryLines = 0
+        } else {
+            ListenHistory.init(context)
+            val historyResult = ListenHistory.readWithHealth(guest = false)
+            listens = historyResult.listens
+            malformedHistoryLines = historyResult.malformedLineCount
+            historyHealth = when (historyResult.status) {
+                ListenHistory.HistoryReadStatus.OK -> HygieneSourceHealth.OK
+                ListenHistory.HistoryReadStatus.READ_ERROR -> HygieneSourceHealth.READ_ERROR
+                ListenHistory.HistoryReadStatus.CORRUPTED_LINES -> HygieneSourceHealth.CORRUPTED_LINES
+                ListenHistory.HistoryReadStatus.TRUNCATED -> HygieneSourceHealth.TRUNCATED
+                ListenHistory.HistoryReadStatus.UNVERIFIED_OWNERSHIP -> HygieneSourceHealth.UNVERIFIED_OWNERSHIP
+                ListenHistory.HistoryReadStatus.RECOVERY_BLOCKED -> HygieneSourceHealth.UNAVAILABLE
+            }
+        }
+
+        val scanHealth = HygieneScanHealth(
+            playlists = playlistsHealth,
+            localMedia = localMediaHealth,
+            offlineIndex = offlineHealth,
+            listenHistory = historyHealth,
+            malformedHistoryLines = malformedHistoryLines,
+        )
 
         audit(
             playlists = playlists,
@@ -123,6 +272,7 @@ object LibraryHygieneEngine {
             isGuest = isGuest,
             nowMs = System.currentTimeMillis(),
             uriPresence = { uriStr -> checkUriPresence(context, uriStr) },
+            scanHealth = scanHealth,
         )
     }
 
@@ -135,14 +285,24 @@ object LibraryHygieneEngine {
         isGuest: Boolean,
         nowMs: Long = System.currentTimeMillis(),
         uriPresence: (String) -> UriPresence = { UriPresence.EXISTS },
+        scanHealth: HygieneScanHealth = HygieneScanHealth(),
     ): HygieneReport {
+        val effectiveHealth = if (isGuest) {
+            scanHealth.copy(
+                offlineIndex = HygieneSourceHealth.SKIPPED,
+                listenHistory = HygieneSourceHealth.SKIPPED,
+            )
+        } else {
+            scanHealth
+        }
         val dupPlaylistEntries = mutableListOf<DuplicatePlaylistEntry>()
         val missingEntries = mutableListOf<MissingPlaylistEntry>()
+        val activePlaylists = if (effectiveHealth.playlists == HygieneSourceHealth.OK) playlists else emptyList()
 
-        for (playlist in playlists) {
+        for (playlist in activePlaylists) {
             val seenUris = HashSet<String>()
             val seenByFingerprint = HashMap<String, MutableList<Long>>()
-            for (item in playlist.items) {
+            playlist.items.forEachIndexed { idx, item ->
                 val uriStr = item.uri.trim()
                 if (uriStr.startsWith("file://") || uriStr.startsWith("content://")) {
                     if (uriPresence(uriStr) == UriPresence.MISSING) {
@@ -154,35 +314,56 @@ object LibraryHygieneEngine {
                             artist = item.artist,
                             uri = uriStr,
                         )
-                        continue
+                        return@forEachIndexed
                     }
                 }
+                val canonUri = canonicalUri(uriStr)
                 val fp = fingerprint(item.title, item.artist)
-                val isExactDup = uriStr.isNotEmpty() && !seenUris.add(uriStr)
-                val isExactMetadataDup = if (fp != "::") {
-                    val prevDurations = seenByFingerprint.getOrPut(fp) { mutableListOf() }
-                    val matchesDuration = prevDurations.any { prevMs ->
-                        item.durationMs <= 0L || prevMs <= 0L ||
-                            abs(item.durationMs - prevMs) <= DUPLICATE_DURATION_TOLERANCE_MS
-                    }
-                    if (!matchesDuration) prevDurations += item.durationMs
-                    matchesDuration
-                } else {
-                    false
-                }
-                if (isExactDup || isExactMetadataDup) {
+                val isExactUriDup = canonUri.isNotEmpty() && !seenUris.add(canonUri)
+                if (isExactUriDup) {
                     dupPlaylistEntries += DuplicatePlaylistEntry(
                         playlistId = playlist.id,
                         playlistName = playlist.name,
                         itemKey = item.key,
                         title = item.title,
                         artist = item.artist,
+                        album = item.album,
+                        uri = uriStr,
+                        sourceLabel = sourceLabelForUri(uriStr),
+                        durationMs = item.durationMs,
+                        occurrenceIndex = idx + 1,
+                        matchKind = DuplicateMatchKind.EXACT_URI,
                     )
+                    return@forEachIndexed
+                }
+                if (fp != "::") {
+                    val prevDurations = seenByFingerprint.getOrPut(fp) { mutableListOf() }
+                    val possibleMatch = prevDurations.any { prevMs ->
+                        item.durationMs <= 0L || prevMs <= 0L ||
+                            abs(item.durationMs - prevMs) <= DUPLICATE_DURATION_TOLERANCE_MS
+                    }
+                    if (possibleMatch) {
+                        dupPlaylistEntries += DuplicatePlaylistEntry(
+                            playlistId = playlist.id,
+                            playlistName = playlist.name,
+                            itemKey = item.key,
+                            title = item.title,
+                            artist = item.artist,
+                            album = item.album,
+                            uri = uriStr,
+                            sourceLabel = sourceLabelForUri(uriStr),
+                            durationMs = item.durationMs,
+                            occurrenceIndex = idx + 1,
+                            matchKind = DuplicateMatchKind.POSSIBLE_METADATA,
+                        )
+                    } else {
+                        prevDurations += item.durationMs
+                    }
                 }
             }
         }
 
-        val staleDownloads = if (isGuest) {
+        val staleDownloads = if (isGuest || !effectiveHealth.staleEvidenceTrusted) {
             emptyList()
         } else {
             val playedIds = HashSet<String>()
@@ -210,8 +391,9 @@ object LibraryHygieneEngine {
         }
 
         // Group local device files by normalized (artist, title) with ±3s duration match.
+        val activeLocalTracks = if (effectiveHealth.localMedia == HygieneSourceHealth.OK) localTracks else emptyList()
         val dupLocalGroups = mutableListOf<DuplicateLocalGroup>()
-        val byFingerprint = localTracks
+        val byFingerprint = activeLocalTracks
             .filter { !it.isRadio && it.title.isNotBlank() }
             .groupBy { fingerprint(it.title, it.artist) }
         for ((fp, tracks) in byFingerprint) {
@@ -241,9 +423,10 @@ object LibraryHygieneEngine {
             missingPlaylistEntries = missingEntries,
             staleDownloads = staleDownloads,
             duplicateLocalFiles = dupLocalGroups,
-            scannedPlaylists = playlists.size,
+            scannedPlaylists = activePlaylists.size,
             scannedDownloads = if (isGuest) 0 else offlineTracks.size,
-            scannedLocalFiles = localTracks.size,
+            scannedLocalFiles = activeLocalTracks.size,
+            scanHealth = effectiveHealth,
         )
     }
 
@@ -258,6 +441,29 @@ object LibraryHygieneEngine {
             artist = sample.artist,
             paths = paths,
         )
+    }
+
+    internal fun canonicalUri(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return trimmed
+        if (parsed.scheme == "file") {
+            val path = parsed.path?.takeIf { it.isNotBlank() } ?: return trimmed
+            val normalized = runCatching { File(path).canonicalPath }.getOrElse { File(path).path }
+            return "file://$normalized"
+        }
+        return parsed.toString()
+    }
+
+    internal fun sourceLabelForUri(raw: String): String {
+        val scheme = runCatching { Uri.parse(raw.trim()).scheme?.lowercase() }.getOrNull()
+        return when (scheme) {
+            "file" -> "Local file"
+            "content" -> "Device library"
+            "spotify" -> "Spotify"
+            "extension" -> "Extension"
+            else -> "Local"
+        }
     }
 
     internal fun checkUriPresence(context: Context, uriStr: String): UriPresence {
@@ -286,7 +492,8 @@ object LibraryHygieneEngine {
                 }
             }
             "content" -> {
-                if (uri.authority == "media" && !LocalMusic.hasPermission(context)) {
+                val hasMediaPerm = hasMediaPermissionForTest?.invoke() ?: LocalMusic.hasPermission(context)
+                if (uri.authority == "media" && !hasMediaPerm) {
                     return UriPresence.UNKNOWN
                 }
                 try {

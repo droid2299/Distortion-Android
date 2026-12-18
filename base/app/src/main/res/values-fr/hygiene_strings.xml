@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">Analyser à nouveau</string>
     <string name="hygiene_cat_clean">Tout est propre — rien à nettoyer ici</string>
     <string name="hygiene_cat_duplicates">Doublons dans les playlists</string>
-    <string name="hygiene_cat_duplicates_count">%1$d doublons exacts dans les playlists locales</string>
+    <string name="hygiene_cat_duplicates_count">%1$d URI répétés dans les playlists locales</string>
+    <string name="hygiene_cat_possible_duplicates_count">%1$d correspondances possibles à vérifier</string>
+    <string name="hygiene_cat_duplicates_split">%1$d URI répétés · %2$d correspondances possibles</string>
+    <string name="hygiene_dup_section_exact">URI répété (même fichier)</string>
+    <string name="hygiene_dup_section_possible">Correspondances possibles (fichiers différents — vérifier avant suppression)</string>
+    <string name="hygiene_dup_badge_exact">Même URI</string>
+    <string name="hygiene_dup_badge_possible">Correspondance possible</string>
+    <string name="hygiene_dup_duration_unknown">Durée inconnue</string>
     <string name="hygiene_action_remove_duplicates">Supprimer la sélection (%1$d)</string>
     <string name="hygiene_cat_missing">Entrées locales introuvables</string>
     <string name="hygiene_cat_missing_count">%1$d entrées pointant vers des fichiers absents</string>
@@ -29,4 +36,14 @@
     <string name="hygiene_local_readonly_note">Lecture seule : Distortion ne supprime jamais automatiquement vos fichiers locaux.</string>
     <string name="hygiene_on_device_footer">Fonctionne 100 % sur votre téléphone sans toucher aux playlists cloud.</string>
     <string name="hygiene_cleaned_toast">%1$d éléments nettoyés</string>
+    <string name="hygiene_hero_incomplete">Analyse incomplète · résultats partiels</string>
+    <string name="hygiene_hero_incomplete_summary">Certaines sources n\'ont pas pu être vérifiées — vos téléchargements restent protégés</string>
+    <string name="hygiene_retry_scan_button">Réessayer l\'analyse</string>
+    <string name="hygiene_incomplete_title">Avertissement d\'analyse partielle</string>
+    <string name="hygiene_incomplete_playlist_only">Permission média refusée — analyse limitée aux playlists pendant que les téléchargements restent protégés.</string>
+    <string name="hygiene_incomplete_history_unhealthy">L\'historique d\'écoute n\'a pas pu être vérifié entièrement — la suppression des téléchargements inactifs est désactivée.</string>
+    <string name="hygiene_incomplete_generic">Une ou plusieurs sources locales n\'ont pas pu être lues en toute sécurité — réessayez.</string>
+    <string name="hygiene_cat_stale_protected">Téléchargements protégés — analyse complète requise</string>
+    <string name="hygiene_cat_media_permission_denied">Ignoré — permission audio non accordée</string>
+    <string name="hygiene_cat_source_unavailable">Ignoré — source illisible en toute sécurité</string>
 </resources>

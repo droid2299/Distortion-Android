@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">Analisar novamente</string>
     <string name="hygiene_cat_clean">Tudo limpo — nada a remover aqui</string>
     <string name="hygiene_cat_duplicates">Faixas duplicadas em listas</string>
-    <string name="hygiene_cat_duplicates_count">%1$d duplicados exatos em listas locais</string>
+    <string name="hygiene_cat_duplicates_count">%1$d URIs repetidos em listas locais</string>
+    <string name="hygiene_cat_possible_duplicates_count">%1$d possíveis correspondências de metadados a rever</string>
+    <string name="hygiene_cat_duplicates_split">%1$d URIs repetidos · %2$d possíveis correspondências</string>
+    <string name="hygiene_dup_section_exact">URI repetido (mesmo ficheiro)</string>
+    <string name="hygiene_dup_section_possible">Possíveis correspondências (ficheiros diferentes — rever antes de remover)</string>
+    <string name="hygiene_dup_badge_exact">Mesmo URI</string>
+    <string name="hygiene_dup_badge_possible">Possível correspondência</string>
+    <string name="hygiene_dup_duration_unknown">Duração desconhecida</string>
     <string name="hygiene_action_remove_duplicates">Remover selecionados (%1$d)</string>
     <string name="hygiene_cat_missing">Entradas locais em falta</string>
     <string name="hygiene_cat_missing_count">%1$d entradas que apontam para ficheiros em falta</string>
@@ -29,4 +36,14 @@
     <string name="hygiene_local_readonly_note">Apenas informativo: o Distortion nunca elimina ficheiros do armazenamento automaticamente.</string>
     <string name="hygiene_on_device_footer">Executa 100% no telemóvel sem alterar listas na nuvem.</string>
     <string name="hygiene_cleaned_toast">%1$d itens limpos</string>
+    <string name="hygiene_hero_incomplete">Análise incompleta · resultados parciais</string>
+    <string name="hygiene_hero_incomplete_summary">Algumas fontes não puderam ser verificadas — transferências protegidas</string>
+    <string name="hygiene_retry_scan_button">Repetir análise</string>
+    <string name="hygiene_incomplete_title">Aviso de análise parcial</string>
+    <string name="hygiene_incomplete_playlist_only">Permissão multimédia recusada — a mostrar apenas listas enquanto as transferências offline ficam protegidas.</string>
+    <string name="hygiene_incomplete_history_unhealthy">O histórico de reprodução não pôde ser verificado na totalidade — a eliminação de transferências antigas está desativada.</string>
+    <string name="hygiene_incomplete_generic">Não foi possível ler uma ou mais fontes locais com segurança — tente novamente.</string>
+    <string name="hygiene_cat_stale_protected">Transferências protegidas — análise completa necessária</string>
+    <string name="hygiene_cat_media_permission_denied">Ignorado — permissão de áudio não concedida</string>
+    <string name="hygiene_cat_source_unavailable">Ignorado — não foi possível ler a fonte com segurança</string>
 </resources>

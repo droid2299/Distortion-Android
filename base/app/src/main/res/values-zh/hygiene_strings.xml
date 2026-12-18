@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">重新扫描</string>
     <string name="hygiene_cat_clean">一切正常，无需清理</string>
     <string name="hygiene_cat_duplicates">歌单重复曲目</string>
-    <string name="hygiene_cat_duplicates_count">本地歌单中有 %1$d 项完全重复的曲目</string>
+    <string name="hygiene_cat_duplicates_count">本地歌单中有 %1$d 项重复的 URI</string>
+    <string name="hygiene_cat_possible_duplicates_count">有 %1$d 项可能的元数据匹配待确认</string>
+    <string name="hygiene_cat_duplicates_split">%1$d 项重复 URI · %2$d 项可能匹配</string>
+    <string name="hygiene_dup_section_exact">重复 URI（同一文件）</string>
+    <string name="hygiene_dup_section_possible">可能匹配（不同文件 — 移除前请核对）</string>
+    <string name="hygiene_dup_badge_exact">相同 URI</string>
+    <string name="hygiene_dup_badge_possible">可能匹配</string>
+    <string name="hygiene_dup_duration_unknown">未知时长</string>
     <string name="hygiene_action_remove_duplicates">移除所选 (%1$d)</string>
     <string name="hygiene_cat_missing">缺失的本地条目</string>
     <string name="hygiene_cat_missing_count">%1$d 条歌单记录指向缺失的本地文件</string>
@@ -29,4 +36,14 @@
     <string name="hygiene_local_readonly_note">仅作提示：Distortion 绝不会自动删除你设备存储中的音频文件。</string>
     <string name="hygiene_on_device_footer">100% 在手机本地运行，不会修改云端歌单。</string>
     <string name="hygiene_cleaned_toast">已清理 %1$d 项</string>
+    <string name="hygiene_hero_incomplete">扫描不完整 · 部分结果</string>
+    <string name="hygiene_hero_incomplete_summary">部分来源无法验证 — 已下载内容受到保护</string>
+    <string name="hygiene_retry_scan_button">重试扫描</string>
+    <string name="hygiene_incomplete_title">部分扫描警告</string>
+    <string name="hygiene_incomplete_playlist_only">媒体权限被拒绝 — 仅显示歌单扫描结果，离线下载内容保持受保护状态。</string>
+    <string name="hygiene_incomplete_history_unhealthy">收听历史无法完整验证 — 已禁用陈旧下载清理以保护您的下载内容。</string>
+    <string name="hygiene_incomplete_generic">一个或多个本地来源无法安全读取 — 请恢复访问后重试。</string>
+    <string name="hygiene_cat_stale_protected">下载受保护 — 需要完整验证扫描</string>
+    <string name="hygiene_cat_media_permission_denied">已跳过 — 未授予音频存储权限</string>
+    <string name="hygiene_cat_source_unavailable">已跳过 — 无法安全读取来源</string>
 </resources>

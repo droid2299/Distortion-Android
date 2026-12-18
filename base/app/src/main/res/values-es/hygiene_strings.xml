@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">Escanear de nuevo</string>
     <string name="hygiene_cat_clean">Todo limpio — nada que eliminar aquí</string>
     <string name="hygiene_cat_duplicates">Canciones duplicadas en listas</string>
-    <string name="hygiene_cat_duplicates_count">%1$d duplicados exactos en listas locales</string>
+    <string name="hygiene_cat_duplicates_count">%1$d URI repetidos en listas locales</string>
+    <string name="hygiene_cat_possible_duplicates_count">%1$d posibles coincidencias de metadatos para revisar</string>
+    <string name="hygiene_cat_duplicates_split">%1$d URI repetidos · %2$d posibles coincidencias</string>
+    <string name="hygiene_dup_section_exact">URI repetido (mismo archivo)</string>
+    <string name="hygiene_dup_section_possible">Posibles coincidencias (archivos distintos — revisar antes de quitar)</string>
+    <string name="hygiene_dup_badge_exact">Mismo URI</string>
+    <string name="hygiene_dup_badge_possible">Posible coincidencia</string>
+    <string name="hygiene_dup_duration_unknown">Duración desconocida</string>
     <string name="hygiene_action_remove_duplicates">Eliminar seleccionados (%1$d)</string>
     <string name="hygiene_cat_missing">Entradas locales perdidas</string>
     <string name="hygiene_cat_missing_count">%1$d entradas apuntando a archivos que no existen</string>
@@ -29,4 +36,14 @@
     <string name="hygiene_local_readonly_note">Solo lectura: Distortion nunca borra archivos de tu almacenamiento automáticamente.</string>
     <string name="hygiene_on_device_footer">Se ejecuta 100% en tu teléfono sin modificar listas en la nube.</string>
     <string name="hygiene_cleaned_toast">%1$d elementos limpiados</string>
+    <string name="hygiene_hero_incomplete">Escaneo incompleto · resultados parciales</string>
+    <string name="hygiene_hero_incomplete_summary">No se pudieron verificar algunas fuentes — tus descargas siguen protegidas</string>
+    <string name="hygiene_retry_scan_button">Reintentar escaneo</string>
+    <string name="hygiene_incomplete_title">Aviso de escaneo parcial</string>
+    <string name="hygiene_incomplete_playlist_only">Permiso de medios denegado — se muestra un escaneo solo de playlists mientras las descargas siguen protegidas.</string>
+    <string name="hygiene_incomplete_history_unhealthy">El historial de reproducción no se pudo verificar por completo — la eliminación de descargas inactivas está desactivada.</string>
+    <string name="hygiene_incomplete_generic">No se pudieron leer de forma segura una o más fuentes locales — inténtalo de nuevo.</string>
+    <string name="hygiene_cat_stale_protected">Descargas protegidas — se requiere un escaneo completo</string>
+    <string name="hygiene_cat_media_permission_denied">Omitido — permiso de audio no concedido</string>
+    <string name="hygiene_cat_source_unavailable">Omitido — no se pudo leer la fuente de forma segura</string>
 </resources>

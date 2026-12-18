@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">Erneut prüfen</string>
     <string name="hygiene_cat_clean">Alles sauber — hier gibt es nichts zu tun</string>
     <string name="hygiene_cat_duplicates">Doppelte Playlist-Titel</string>
-    <string name="hygiene_cat_duplicates_count">%1$d exakte Duplikate in lokalen Playlists</string>
+    <string name="hygiene_cat_duplicates_count">%1$d wiederholte URIs in lokalen Playlists</string>
+    <string name="hygiene_cat_possible_duplicates_count">%1$d mögliche Metadaten-Treffer zur Prüfung</string>
+    <string name="hygiene_cat_duplicates_split">%1$d wiederholte URIs · %2$d mögliche Treffer</string>
+    <string name="hygiene_dup_section_exact">Wiederholte URI (gleiche Datei)</string>
+    <string name="hygiene_dup_section_possible">Mögliche Treffer (verschiedene Dateien — vor dem Entfernen prüfen)</string>
+    <string name="hygiene_dup_badge_exact">Gleiche URI</string>
+    <string name="hygiene_dup_badge_possible">Möglicher Treffer</string>
+    <string name="hygiene_dup_duration_unknown">Unbekannte Dauer</string>
     <string name="hygiene_action_remove_duplicates">Auswahl entfernen (%1$d)</string>
     <string name="hygiene_cat_missing">Fehlende lokale Einträge</string>
     <string name="hygiene_cat_missing_count">%1$d Einträge verweisen auf fehlende Dateien</string>
@@ -29,4 +36,14 @@
     <string name="hygiene_local_readonly_note">Nur Hinweis: Distortion löscht niemals automatisch Dateien aus deinem Gerätespeicher.</string>
     <string name="hygiene_on_device_footer">Läuft 100 % lokal auf deinem Gerät ohne Cloud-Playlists zu verändern.</string>
     <string name="hygiene_cleaned_toast">%1$d Einträge bereinigt</string>
+    <string name="hygiene_hero_incomplete">Unvollständiger Scan · Teilergebnisse</string>
+    <string name="hygiene_hero_incomplete_summary">Einige Quellen konnten nicht geprüft werden — Downloads bleiben geschützt</string>
+    <string name="hygiene_retry_scan_button">Erneut scannen</string>
+    <string name="hygiene_incomplete_title">Hinweis zu unvollständigem Scan</string>
+    <string name="hygiene_incomplete_playlist_only">Medienberechtigung verweigert — nur Playlists wurden geprüft, Offline-Downloads bleiben geschützt.</string>
+    <string name="hygiene_incomplete_history_unhealthy">Der Hörverlauf konnte nicht vollständig geprüft werden — das Löschen inaktiver Downloads ist zum Schutz deaktiviert.</string>
+    <string name="hygiene_incomplete_generic">Eine oder mehrere lokale Quellen konnten nicht sicher gelesen werden — bitte erneut versuchen.</string>
+    <string name="hygiene_cat_stale_protected">Downloads geschützt — vollständiger Scan erforderlich</string>
+    <string name="hygiene_cat_media_permission_denied">Übersprungen — Audioberechtigung nicht erteilt</string>
+    <string name="hygiene_cat_source_unavailable">Übersprungen — Quelle konnte nicht sicher gelesen werden</string>
 </resources>

@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">Проверить снова</string>
     <string name="hygiene_cat_clean">Всё чисто — здесь нечего удалять</string>
     <string name="hygiene_cat_duplicates">Дубликаты в плейлистах</string>
-    <string name="hygiene_cat_duplicates_count">%1$d точных дубликатов в локальных плейлистах</string>
+    <string name="hygiene_cat_duplicates_count">%1$d повторяющихся URI в локальных плейлистах</string>
+    <string name="hygiene_cat_possible_duplicates_count">%1$d возможных совпадений по метаданным для проверки</string>
+    <string name="hygiene_cat_duplicates_split">%1$d повторяющихся URI · %2$d возможных совпадений</string>
+    <string name="hygiene_dup_section_exact">Повторяющийся URI (тот же файл)</string>
+    <string name="hygiene_dup_section_possible">Возможные совпадения (разные файлы — проверьте перед удалением)</string>
+    <string name="hygiene_dup_badge_exact">Тот же URI</string>
+    <string name="hygiene_dup_badge_possible">Возможное совпадение</string>
+    <string name="hygiene_dup_duration_unknown">Длительность неизвестна</string>
     <string name="hygiene_action_remove_duplicates">Удалить выбранные (%1$d)</string>
     <string name="hygiene_cat_missing">Недоступные локальные записи</string>
     <string name="hygiene_cat_missing_count">%1$d записей указывают на отсутствующие файлы</string>
@@ -29,4 +36,14 @@
     <string name="hygiene_local_readonly_note">Только для просмотра: Distortion никогда не удаляет файлы из памяти устройства автоматически.</string>
     <string name="hygiene_on_device_footer">Работает на 100% локально на телефоне, не изменяя облачные плейлисты.</string>
     <string name="hygiene_cleaned_toast">Очищено элементов: %1$d</string>
+    <string name="hygiene_hero_incomplete">Неполное сканирование · частичные результаты</string>
+    <string name="hygiene_hero_incomplete_summary">Некоторые источники не удалось проверить — загрузки защищены</string>
+    <string name="hygiene_retry_scan_button">Повторить сканирование</string>
+    <string name="hygiene_incomplete_title">Предупреждение о неполном сканировании</string>
+    <string name="hygiene_incomplete_playlist_only">Доступ к медиафайлам отклонён — проверены только плейлисты, офлайн-загрузки защищены.</string>
+    <string name="hygiene_incomplete_history_unhealthy">Историю прослушиваний не удалось проверить полностью — удаление старых загрузок отключено.</string>
+    <string name="hygiene_incomplete_generic">Не удалось безопасно прочитать один или несколько локальных источников — повторите попытку.</string>
+    <string name="hygiene_cat_stale_protected">Загрузки защищены — требуется полная проверка</string>
+    <string name="hygiene_cat_media_permission_denied">Пропущено — нет разрешения на доступ к аудио</string>
+    <string name="hygiene_cat_source_unavailable">Пропущено — не удалось безопасно прочитать источник</string>
 </resources>

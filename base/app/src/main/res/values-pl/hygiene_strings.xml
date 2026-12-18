@@ -10,7 +10,14 @@
     <string name="hygiene_rescan_button">Skanuj ponownie</string>
     <string name="hygiene_cat_clean">Wszystko w porządku — brak pozycji do usunięcia</string>
     <string name="hygiene_cat_duplicates">Duplikaty na playlistach</string>
-    <string name="hygiene_cat_duplicates_count">%1$d dokładnych duplikatów na lokalnych playlistach</string>
+    <string name="hygiene_cat_duplicates_count">%1$d powtórzonych URI na lokalnych playlistach</string>
+    <string name="hygiene_cat_possible_duplicates_count">%1$d możliwych dopasowań metadanych do sprawdzenia</string>
+    <string name="hygiene_cat_duplicates_split">%1$d powtórzonych URI · %2$d możliwych dopasowań</string>
+    <string name="hygiene_dup_section_exact">Powtórzony URI (ten sam plik)</string>
+    <string name="hygiene_dup_section_possible">Możliwe dopasowania (różne pliki — sprawdź przed usunięciem)</string>
+    <string name="hygiene_dup_badge_exact">Ten sam URI</string>
+    <string name="hygiene_dup_badge_possible">Możliwe dopasowanie</string>
+    <string name="hygiene_dup_duration_unknown">Nieznany czas trwania</string>
     <string name="hygiene_action_remove_duplicates">Usuń zaznaczone (%1$d)</string>
     <string name="hygiene_cat_missing">Brakujące wpisy lokalne</string>
     <string name="hygiene_cat_missing_count">%1$d wpisów wskazujących na brakujące pliki</string>
@@ -29,4 +36,14 @@
     <string name="hygiene_local_readonly_note">Tylko podgląd: Distortion nigdy nie usuwa automatycznie plików z pamięci urządzenia.</string>
     <string name="hygiene_on_device_footer">Działa w 100% lokalnie na telefonie bez ingerencji w playlisty w chmurze.</string>
     <string name="hygiene_cleaned_toast">Wyczyszczono %1$d elementów</string>
+    <string name="hygiene_hero_incomplete">Niepełne skanowanie · wyniki częściowe</string>
+    <string name="hygiene_hero_incomplete_summary">Niektórych źródeł nie udało się zweryfikować — pobrane pliki są chronione</string>
+    <string name="hygiene_retry_scan_button">Ponów skanowanie</string>
+    <string name="hygiene_incomplete_title">Ostrzeżenie o niepełnym skanowaniu</string>
+    <string name="hygiene_incomplete_playlist_only">Odmówiono dostępu do multimediów — skanowanie dotyczy tylko playlist, a pobrane utwory są chronione.</string>
+    <string name="hygiene_incomplete_history_unhealthy">Nie udało się w pełni zweryfikować historii odsłuchów — usuwanie nieużywanych pobrań jest wyłączone.</string>
+    <string name="hygiene_incomplete_generic">Nie można bezpiecznie odczytać co najmniej jednego źródła — spróbuj ponownie.</string>
+    <string name="hygiene_cat_stale_protected">Pobrane chronione — wymagane pełne skanowanie</string>
+    <string name="hygiene_cat_media_permission_denied">Pominięto — brak uprawnień do plików audio</string>
+    <string name="hygiene_cat_source_unavailable">Pominięto — nie można bezpiecznie odczytać źródła</string>
 </resources>
