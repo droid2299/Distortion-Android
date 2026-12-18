@@ -23,6 +23,7 @@ object CastProtocol {
 
     fun type(t: String) = JSONObject().put("type", t)
     fun connect() = type("CONNECT").put("userAgent", "Myspoti").put("origin", JSONObject())
+    fun getStatus(requestId: Int) = type("GET_STATUS").put("requestId", requestId)
     fun launch(requestId: Int, appId: String = DEFAULT_MEDIA_RECEIVER) = type("LAUNCH").put("appId", appId).put("requestId", requestId)
     fun stopApp(requestId: Int, sessionId: String) = type("STOP").put("sessionId", sessionId).put("requestId", requestId)
     fun setVolume(requestId: Int, level: Double) =
