@@ -252,8 +252,47 @@ object LocalPlaylists {
         }
     }
 
+    enum class RemovalStatus {
+        REMOVED,
+        SKIPPED,
+        FAILED,
+    }
+
     fun remove(id: String, key: String) =
         update { pl, _ -> pl[id]?.let { pl[id] = it.copy(items = it.items.filterNot { i -> i.key == key }) } }
+
+    /**
+     * Durable, verified occurrence removal for Library Hygiene:
+     * - Returns [RemovalStatus.SKIPPED] without rewriting disk when the playlist or occurrence [key]
+     *   is already gone or its URI identity changed since scan.
+     * - Returns [RemovalStatus.FAILED] when the store is unreadable, blocked by a backup fence, or
+     *   disk persistence fails.
+     * - Returns [RemovalStatus.REMOVED] only after durable disk write and publication succeed.
+     */
+    internal fun removeVerified(id: String, key: String, expectedUri: String? = null): RemovalStatus {
+        val precheck = synchronized(lock) {
+            ensureLoaded()
+            if (readFailed) return@synchronized RemovalStatus.FAILED
+            val item = playlists[id]?.items?.firstOrNull { it.key == key }
+                ?: return@synchronized RemovalStatus.SKIPPED
+            if (!expectedUri.isNullOrBlank() && item.uri.trim() != expectedUri.trim()) {
+                return@synchronized RemovalStatus.SKIPPED
+            }
+            null
+        }
+        if (precheck != null) return precheck
+        return runCatching {
+            commitDurable(allowOverwriteAfterReadError = false, bypassFence = false) { pl, _ ->
+                val playlist = pl[id] ?: return@commitDurable RemovalStatus.SKIPPED
+                val item = playlist.items.firstOrNull { it.key == key } ?: return@commitDurable RemovalStatus.SKIPPED
+                if (!expectedUri.isNullOrBlank() && item.uri.trim() != expectedUri.trim()) {
+                    return@commitDurable RemovalStatus.SKIPPED
+                }
+                pl[id] = playlist.copy(items = playlist.items.filterNot { it.key == key })
+                RemovalStatus.REMOVED
+            }
+        }.getOrElse { RemovalStatus.FAILED }
+    }
 
     /** Moves one occurrence without affecting identical tracks elsewhere in the list. */
     fun move(id: String, key: String, delta: Int) = update { pl, _ ->

@@ -46,4 +46,5 @@
     <string name="hygiene_cat_stale_protected">Λήψεις προστατευμένες — απαιτείται πλήρης σάρωση</string>
     <string name="hygiene_cat_media_permission_denied">Παραλείφθηκε — δεν δόθηκε άδεια ήχου</string>
     <string name="hygiene_cat_source_unavailable">Παραλείφθηκε — η πηγή δεν διαβάστηκε με ασφάλεια</string>
+    <string name="hygiene_cleaned_summary_toast">%1$d αφαιρέθηκαν · %2$d παραλείφθηκαν · %3$d απέτυχαν</string>
 </resources>

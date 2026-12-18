@@ -46,4 +46,5 @@
     <string name="hygiene_cat_stale_protected">Загрузки защищены — требуется полная проверка</string>
     <string name="hygiene_cat_media_permission_denied">Пропущено — нет разрешения на доступ к аудио</string>
     <string name="hygiene_cat_source_unavailable">Пропущено — не удалось безопасно прочитать источник</string>
+    <string name="hygiene_cleaned_summary_toast">%1$d удалено · %2$d пропущено · %3$d с ошибкой</string>
 </resources>

@@ -536,7 +536,9 @@ class LibraryHygieneEngineTest {
             }
 
             assertEquals(3, requeryCount.get())
-            assertEquals("Only confirmed-missing entry should be pruned", 1, removed)
+            assertEquals("Only confirmed-missing entry should be pruned", 1, removed.committed)
+            assertEquals("Recovered and uncertain entries should be skipped", 2, removed.skipped)
+            assertEquals(0, removed.failed)
             val remaining = LocalPlaylists.playlists[pl.id]!!.items.map { it.title }
             assertEquals(listOf("Recovered", "Uncertain"), remaining)
         } finally {
@@ -590,7 +592,9 @@ class LibraryHygieneEngineTest {
             assertEquals(UriPresence.MISSING, beforeReport.missingPlaylistEntries.single().presence)
 
             val removed = LibraryHygieneEngine.cleanMissingPlaylistEntries(ctx, beforeReport.missingPlaylistEntries)
-            assertEquals(1, removed)
+            assertEquals(1, removed.committed)
+            assertEquals(0, removed.skipped)
+            assertEquals(0, removed.failed)
 
             // Consumer sees committed result: confirmed deleted entry gone, uncertain parent entry preserved.
             val afterReport = LibraryHygieneEngine.scan(ctx, isGuest = true)
@@ -769,6 +773,171 @@ class LibraryHygieneEngineTest {
             LibraryHygieneEngine.hasMediaPermissionForTest = null
             LibraryHygieneEngine.localTracksProviderForTest = null
             LibraryHygieneEngine.clockForTest = null
+            ListenHistory.clear()
+            OfflineStore.tracks.clear()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bug024A_reportsExactCommittedSkippedFailedAndActualBytesForPlaylistsAndDownloads() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(ctx.cacheDir, "bug024a_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        val offlineDir = File(dir, "offline").apply { mkdirs() }
+        val now = 1_800_000_000_000L
+        val oldMs = now - 90L * 86_400_000L
+
+        try {
+            // 1. Playlist fixture: 3 selected rows -> 1 succeeds, 1 already removed elsewhere (skipped), 1 disk write fails (failed).
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            val baseTrack = LocalTrack(1L, Uri.parse("file:///music/a.flac"), "Track A", "Artist", "", 200_000L, Uri.EMPTY)
+            val pl = LocalPlaylists.createWithItems("Dupe Mix", listOf(baseTrack, baseTrack, baseTrack, baseTrack)).getOrThrow()
+            val selectedDups = pl.items.drop(1).mapIndexed { i, item ->
+                DuplicatePlaylistEntry(pl.id, pl.name, item.key, item.title, item.artist, uri = item.uri, occurrenceIndex = i + 2)
+            }
+            assertEquals(3, selectedDups.size)
+
+            // Remove row #2 elsewhere before commit.
+            LocalPlaylists.removeVerified(pl.id, selectedDups[1].itemKey)
+
+            // Make the 2nd playlist write (for row #3) fail with IOException.
+            val plWriteCalls = AtomicInteger(0)
+            LocalPlaylists.diskWriterForTest = { file, payload ->
+                if (plWriteCalls.incrementAndGet() >= 2) {
+                    throw IOException("ENOSPC simulated playlist write failure")
+                }
+                com.music.spotui.data.writeTextSafely(file, payload)
+            }
+
+            val plOutcome = LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selectedDups)
+            LocalPlaylists.diskWriterForTest = null
+            assertEquals(CleanupOutcome(committed = 1, skipped = 1, failed = 1, actualReclaimedBytes = 0L), plOutcome)
+            // Original occurrence + failed row #3 must still be present.
+            assertEquals(listOf(pl.items[0].key, selectedDups[2].itemKey), LocalPlaylists.playlists[pl.id]!!.items.map { it.key })
+
+            // 2. Download fixture: 3 selected stale rows -> 1 succeeds (1024B actual), 1 removed elsewhere (skipped), 1 index write fails (failed).
+            File(offlineDir, "audio").apply { mkdirs() }
+            val fOk = File(offlineDir, "audio/ok.ogg").apply { writeBytes(ByteArray(1024) { 1 }) }
+            val fGone = File(offlineDir, "audio/gone.ogg").apply { writeBytes(ByteArray(512) { 2 }) }
+            val fFail = File(offlineDir, "audio/fail.ogg").apply { writeBytes(ByteArray(2048) { 3 }) }
+            val tOk = OfflineTrack("t_ok", "Ok", "A", "", "", 180_000L, "", "ok.ogg", "", "ext", true, 9_999L, oldMs)
+            val tGone = OfflineTrack("t_gone", "Gone", "A", "", "", 180_000L, "", "gone.ogg", "", "ext", true, 512L, oldMs)
+            val tFail = OfflineTrack("t_fail", "Fail", "A", "", "", 180_000L, "", "fail.ogg", "", "ext", true, 2048L, oldMs)
+            File(offlineDir, "index.json").writeText(
+                org.json.JSONArray().put(tOk.toJson()).put(tGone.toJson()).put(tFail.toJson()).toString(),
+            )
+            OfflineStore.load(offlineDir)
+
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            assertTrue(ListenHistory.claim("acct_bug024a"))
+            LibraryHygieneEngine.hasMediaPermissionForTest = { true }
+            LibraryHygieneEngine.localTracksProviderForTest = { emptyList() }
+            LibraryHygieneEngine.clockForTest = { now }
+            LibraryHygieneEngine.activePlaybackIdsForTest = { emptySet() }
+
+            val scanReport = LibraryHygieneEngine.scan(ctx, isGuest = false)
+            assertEquals(setOf("t_ok", "t_gone", "t_fail"), scanReport.staleDownloads.map { it.trackId }.toSet())
+
+            // Remove t_gone elsewhere before cleanup commits.
+            OfflineStore.removeVerified("t_gone")
+            assertFalse(fGone.exists())
+
+            // Fail the 2nd index write (t_fail) while allowing the 1st (t_ok) to succeed.
+            val idxWrites = AtomicInteger(0)
+            OfflineStore.indexWriterForTest = { idx, json ->
+                if (idxWrites.incrementAndGet() >= 2) {
+                    throw IOException("ENOSPC simulated index write failure")
+                }
+                com.music.spotui.data.writeTextSafely(idx, json)
+            }
+
+            val orderedEntries = listOf("t_ok", "t_gone", "t_fail").map { id ->
+                scanReport.staleDownloads.first { it.trackId == id }
+            }
+            val dlOutcome = LibraryHygieneEngine.cleanStaleDownloads(ctx, orderedEntries)
+            OfflineStore.indexWriterForTest = null
+
+            assertEquals(
+                CleanupOutcome(committed = 1, skipped = 1, failed = 1, actualReclaimedBytes = 1024L),
+                dlOutcome,
+            )
+            assertFalse("Committed download must be removed from store", OfflineStore.tracks.containsKey("t_ok"))
+            assertFalse("Committed audio file must be deleted", fOk.exists())
+            assertTrue("Failed download must remain in store", OfflineStore.tracks.containsKey("t_fail"))
+            assertTrue("Failed download audio file must remain intact on disk", fFail.exists())
+        } finally {
+            LocalPlaylists.diskWriterForTest = null
+            OfflineStore.indexWriterForTest = null
+            OfflineStore.deleteFileForTest = null
+            LibraryHygieneEngine.hasMediaPermissionForTest = null
+            LibraryHygieneEngine.localTracksProviderForTest = null
+            LibraryHygieneEngine.clockForTest = null
+            LibraryHygieneEngine.activePlaybackIdsForTest = null
+            ListenHistory.clear()
+            OfflineStore.tracks.clear()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bug024B_redownloadedReplacementAndPlayingDownloadRemainUntouched() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(ctx.cacheDir, "bug024b_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        val offlineDir = File(dir, "offline").apply { mkdirs() }
+        val now = 1_800_000_000_000L
+        val oldMs = now - 90L * 86_400_000L
+
+        try {
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            File(offlineDir, "audio").apply { mkdirs() }
+            val fReplace = File(offlineDir, "audio/replace.ogg").apply { writeBytes(ByteArray(700) { 1 }) }
+            val fPlaying = File(offlineDir, "audio/playing.ogg").apply { writeBytes(ByteArray(800) { 2 }) }
+            val fStale = File(offlineDir, "audio/stale.ogg").apply { writeBytes(ByteArray(512) { 3 }) }
+            val tReplace = OfflineTrack("t_replace", "Replace", "A", "", "", 180_000L, "", "replace.ogg", "", "ext", true, 700L, oldMs)
+            val tPlaying = OfflineTrack("t_playing", "Playing", "A", "", "", 180_000L, "", "playing.ogg", "", "ext", true, 800L, oldMs)
+            val tStale = OfflineTrack("t_stale", "Stale", "A", "", "", 180_000L, "", "stale.ogg", "", "ext", true, 512L, oldMs)
+            File(offlineDir, "index.json").writeText(
+                org.json.JSONArray().put(tReplace.toJson()).put(tPlaying.toJson()).put(tStale.toJson()).toString(),
+            )
+            OfflineStore.load(offlineDir)
+
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            assertTrue(ListenHistory.claim("acct_bug024b"))
+            LibraryHygieneEngine.hasMediaPermissionForTest = { true }
+            LibraryHygieneEngine.localTracksProviderForTest = { emptyList() }
+            LibraryHygieneEngine.clockForTest = { now }
+            LibraryHygieneEngine.activePlaybackIdsForTest = { emptySet() }
+
+            val report = LibraryHygieneEngine.scan(ctx, isGuest = false)
+            assertEquals(3, report.staleDownloads.size)
+
+            // After scan: redownload t_replace with same trackId & newer addedAt, and start playing t_playing.
+            val replacement = tReplace.copy(addedAt = now - 1_000L)
+            OfflineStore.tracks["t_replace"] = replacement
+            LibraryHygieneEngine.activePlaybackIdsForTest = { setOf("t_playing") }
+
+            val outcome = LibraryHygieneEngine.cleanStaleDownloads(ctx, report.staleDownloads)
+            assertEquals(
+                CleanupOutcome(committed = 1, skipped = 2, failed = 0, actualReclaimedBytes = 512L),
+                outcome,
+            )
+            assertEquals(replacement.addedAt, OfflineStore.tracks["t_replace"]?.addedAt)
+            assertTrue("Redownloaded replacement audio must remain untouched", fReplace.exists())
+            assertTrue("Currently playing download must remain in store", OfflineStore.tracks.containsKey("t_playing"))
+            assertTrue("Currently playing download audio must remain untouched", fPlaying.exists())
+            assertFalse("Genuinely stale download must be removed", OfflineStore.tracks.containsKey("t_stale"))
+            assertFalse("Genuinely stale audio must be deleted", fStale.exists())
+        } finally {
+            LibraryHygieneEngine.hasMediaPermissionForTest = null
+            LibraryHygieneEngine.localTracksProviderForTest = null
+            LibraryHygieneEngine.clockForTest = null
+            LibraryHygieneEngine.activePlaybackIdsForTest = null
             ListenHistory.clear()
             OfflineStore.tracks.clear()
             dir.deleteRecursively()

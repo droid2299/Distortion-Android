@@ -46,4 +46,5 @@
     <string name="hygiene_cat_stale_protected">Descargas protegidas — se requiere un escaneo completo</string>
     <string name="hygiene_cat_media_permission_denied">Omitido — permiso de audio no concedido</string>
     <string name="hygiene_cat_source_unavailable">Omitido — no se pudo leer la fuente de forma segura</string>
+    <string name="hygiene_cleaned_summary_toast">%1$d eliminados · %2$d omitidos · %3$d fallidos</string>
 </resources>

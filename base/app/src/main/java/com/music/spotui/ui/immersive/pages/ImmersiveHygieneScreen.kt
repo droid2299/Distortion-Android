@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import app.myspoti.engine.R
+import com.music.spotui.data.local.CleanupOutcome
 import com.music.spotui.data.local.DuplicateMatchKind
 import com.music.spotui.data.local.DuplicatePlaylistEntry
 import com.music.spotui.data.local.HygieneReport
@@ -76,9 +77,10 @@ private data class SelectableHygieneRow(
 )
 
 private sealed interface PendingHygieneCleanup {
-    data class Duplicates(val entries: List<DuplicatePlaylistEntry>) : PendingHygieneCleanup
-    data class Missing(val entries: List<MissingPlaylistEntry>) : PendingHygieneCleanup
-    data class StaleDownloads(val entries: List<StaleDownloadEntry>) : PendingHygieneCleanup
+    val scanGeneration: Long
+    data class Duplicates(val entries: List<DuplicatePlaylistEntry>, override val scanGeneration: Long) : PendingHygieneCleanup
+    data class Missing(val entries: List<MissingPlaylistEntry>, override val scanGeneration: Long) : PendingHygieneCleanup
+    data class StaleDownloads(val entries: List<StaleDownloadEntry>, override val scanGeneration: Long) : PendingHygieneCleanup
 }
 
 @Composable
@@ -90,12 +92,41 @@ fun ImmersiveHygieneScreen(
     val scope = rememberCoroutineScope()
     var report by remember { mutableStateOf<HygieneReport?>(null) }
     var scanning by remember { mutableStateOf(true) }
+    var cleaning by remember { mutableStateOf(false) }
 
     fun triggerScan() {
         scope.launch {
             scanning = true
             report = LibraryHygieneEngine.scan(ctx, isGuest = isGuest)
             scanning = false
+        }
+    }
+
+    fun showOutcomeToast(outcome: CleanupOutcome) {
+        val message = if (outcome.skipped == 0 && outcome.failed == 0) {
+            ctx.getString(R.string.hygiene_cleaned_toast, outcome.committed)
+        } else {
+            ctx.getString(
+                R.string.hygiene_cleaned_summary_toast,
+                outcome.committed,
+                outcome.skipped,
+                outcome.failed,
+            )
+        }
+        Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+    }
+
+    fun runCleanup(block: suspend () -> CleanupOutcome) {
+        if (cleaning) return
+        cleaning = true
+        scope.launch {
+            try {
+                val outcome = block()
+                showOutcomeToast(outcome)
+            } finally {
+                cleaning = false
+            }
+            triggerScan()
         }
     }
 
@@ -106,25 +137,18 @@ fun ImmersiveHygieneScreen(
     ImmersiveHygieneContent(
         report = report,
         scanning = scanning,
+        cleaning = cleaning,
         isGuest = isGuest,
         onBack = { navController.popBackStack() },
-        onRescan = { triggerScan() },
+        onRescan = { if (!cleaning) triggerScan() },
         onCleanDuplicates = { selected ->
-            val removed = LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selected)
-            Toast.makeText(ctx, ctx.getString(R.string.hygiene_cleaned_toast, removed), Toast.LENGTH_SHORT).show()
-            triggerScan()
+            runCleanup { LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selected) }
         },
         onPruneMissing = { selected ->
-            scope.launch {
-                val removed = LibraryHygieneEngine.cleanMissingPlaylistEntries(ctx, selected)
-                Toast.makeText(ctx, ctx.getString(R.string.hygiene_cleaned_toast, removed), Toast.LENGTH_SHORT).show()
-                triggerScan()
-            }
+            runCleanup { LibraryHygieneEngine.cleanMissingPlaylistEntries(ctx, selected) }
         },
         onCleanStaleDownloads = { selected ->
-            val removed = LibraryHygieneEngine.cleanStaleDownloads(selected)
-            Toast.makeText(ctx, ctx.getString(R.string.hygiene_cleaned_toast, removed), Toast.LENGTH_SHORT).show()
-            triggerScan()
+            runCleanup { LibraryHygieneEngine.cleanStaleDownloads(ctx, selected) }
         },
     )
 }
@@ -134,6 +158,7 @@ fun ImmersiveHygieneScreen(
 internal fun ImmersiveHygieneContent(
     report: HygieneReport?,
     scanning: Boolean,
+    cleaning: Boolean = false,
     isGuest: Boolean,
     onBack: () -> Unit,
     onRescan: () -> Unit,
@@ -164,7 +189,8 @@ internal fun ImmersiveHygieneContent(
             },
         )
     }
-    var pendingCleanup by remember { mutableStateOf<PendingHygieneCleanup?>(null) }
+    var pendingCleanup by remember(report) { mutableStateOf<PendingHygieneCleanup?>(null) }
+    var submittedForReport by remember(report) { mutableStateOf(false) }
 
     val unknownDurationLabel = stringResource(R.string.hygiene_dup_duration_unknown)
     val exactBadge = stringResource(R.string.hygiene_dup_badge_exact)
@@ -216,7 +242,13 @@ internal fun ImmersiveHygieneContent(
             },
             confirmButton = {
                 Button(
+                    enabled = !cleaning && !submittedForReport && pending.scanGeneration == report?.scanGeneration,
                     onClick = {
+                        if (cleaning || submittedForReport || pending.scanGeneration != report?.scanGeneration) {
+                            pendingCleanup = null
+                            return@Button
+                        }
+                        submittedForReport = true
                         pendingCleanup = null
                         when (pending) {
                             is PendingHygieneCleanup.Duplicates -> onCleanDuplicates(pending.entries)
@@ -440,9 +472,11 @@ internal fun ImmersiveHygieneContent(
                     actionLabel = if (report.duplicatePlaylistTracks.isNotEmpty()) {
                         stringResource(R.string.hygiene_action_remove_duplicates, chosen.size)
                     } else null,
-                    actionEnabled = chosen.isNotEmpty(),
+                    actionEnabled = chosen.isNotEmpty() && !cleaning && !submittedForReport,
                     onAction = {
-                        if (chosen.isNotEmpty()) pendingCleanup = PendingHygieneCleanup.Duplicates(chosen)
+                        if (chosen.isNotEmpty() && !cleaning && !submittedForReport) {
+                            pendingCleanup = PendingHygieneCleanup.Duplicates(chosen, report.scanGeneration)
+                        }
                     },
                 )
             }
@@ -471,9 +505,11 @@ internal fun ImmersiveHygieneContent(
                     actionLabel = if (verifiedMissing.isNotEmpty()) {
                         stringResource(R.string.hygiene_action_prune_missing, chosen.size)
                     } else null,
-                    actionEnabled = chosen.isNotEmpty(),
+                    actionEnabled = chosen.isNotEmpty() && !cleaning && !submittedForReport,
                     onAction = {
-                        if (chosen.isNotEmpty()) pendingCleanup = PendingHygieneCleanup.Missing(chosen)
+                        if (chosen.isNotEmpty() && !cleaning && !submittedForReport) {
+                            pendingCleanup = PendingHygieneCleanup.Missing(chosen, report.scanGeneration)
+                        }
                     },
                 )
             }
@@ -507,10 +543,10 @@ internal fun ImmersiveHygieneContent(
                         actionLabel = if (report.staleDownloads.isNotEmpty() && report.scanHealth.staleEvidenceTrusted) {
                             stringResource(R.string.hygiene_action_free_storage, chosen.size, formatMegabytes(chosenBytes))
                         } else null,
-                        actionEnabled = chosen.isNotEmpty() && report.scanHealth.staleEvidenceTrusted,
+                        actionEnabled = chosen.isNotEmpty() && report.scanHealth.staleEvidenceTrusted && !cleaning && !submittedForReport,
                         onAction = {
-                            if (chosen.isNotEmpty() && report.scanHealth.staleEvidenceTrusted) {
-                                pendingCleanup = PendingHygieneCleanup.StaleDownloads(chosen)
+                            if (chosen.isNotEmpty() && report.scanHealth.staleEvidenceTrusted && !cleaning && !submittedForReport) {
+                                pendingCleanup = PendingHygieneCleanup.StaleDownloads(chosen, report.scanGeneration)
                             }
                         },
                     )

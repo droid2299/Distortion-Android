@@ -46,4 +46,5 @@
     <string name="hygiene_cat_stale_protected">Download protetti — richiesta scansione completa</string>
     <string name="hygiene_cat_media_permission_denied">Saltato — permesso audio non concesso</string>
     <string name="hygiene_cat_source_unavailable">Saltato — impossibile leggere la fonte in sicurezza</string>
+    <string name="hygiene_cleaned_summary_toast">%1$d rimossi · %2$d saltati · %3$d non riusciti</string>
 </resources>
