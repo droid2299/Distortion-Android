@@ -46,6 +46,11 @@ object LocalMusic {
 
     @Volatile private var cache: List<LocalTrack>? = null
 
+    /** Clears the in-memory MediaStore cache so the next read re-queries the provider. */
+    fun invalidateCache() {
+        cache = null
+    }
+
     /** The tracks shown in Local Files: all of them but those of the folders left out ([LocalFolders]). */
     suspend fun tracks(context: Context, refresh: Boolean = false): List<LocalTrack> {
         val all = allTracks(context, refresh)
@@ -58,7 +63,10 @@ object LocalMusic {
         allTracks(context).groupingBy { it.folder }.eachCount().toList().sortedBy { it.first.lowercase() }
 
     private suspend fun allTracks(context: Context, refresh: Boolean = false): List<LocalTrack> = withContext(Dispatchers.IO) {
-        if (!hasPermission(context)) return@withContext emptyList()
+        if (!hasPermission(context)) {
+            cache = null
+            return@withContext emptyList()
+        }
         cache?.takeIf { !refresh }?.let { return@withContext it }
         val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         val projection = arrayOf(

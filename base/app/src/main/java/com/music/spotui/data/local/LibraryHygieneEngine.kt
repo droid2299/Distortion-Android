@@ -180,9 +180,17 @@ object LibraryHygieneEngine {
     /** Test hooks for deterministic media permission, track, and clock simulation in unit tests. */
     internal var hasMediaPermissionForTest: (() -> Boolean)? = null
     internal var localTracksProviderForTest: ((Context) -> List<LocalTrack>)? = null
+    internal var localTracksRefreshProviderForTest: (suspend (Context, Boolean) -> List<LocalTrack>)? = null
     internal var clockForTest: (() -> Long)? = null
 
-    suspend fun scan(context: Context, isGuest: Boolean): HygieneReport = withContext(Dispatchers.IO) {
+    internal fun checkMediaPermission(context: Context): Boolean =
+        hasMediaPermissionForTest?.invoke() ?: LocalMusic.hasPermission(context)
+
+    suspend fun scan(
+        context: Context,
+        isGuest: Boolean,
+        refresh: Boolean = false,
+    ): HygieneReport = withContext(Dispatchers.IO) {
         // Snapshot the wall clock once per scan so all recency decisions share a single timebase.
         val nowMs = clockForTest?.invoke() ?: System.currentTimeMillis()
         val playlists: List<LocalPlaylist>
@@ -216,22 +224,38 @@ object LibraryHygieneEngine {
             }
         }
 
-        val hasMediaPerm = hasMediaPermissionForTest?.invoke() ?: LocalMusic.hasPermission(context)
+        val hasMediaPerm = checkMediaPermission(context)
         val localTracks: List<LocalTrack>
         val localMediaHealth: HygieneSourceHealth
         if (!hasMediaPerm) {
+            LocalMusic.invalidateCache()
             localTracks = emptyList()
             localMediaHealth = HygieneSourceHealth.PERMISSION_DENIED
         } else {
-            val mediaRes = runCatching {
-                localTracksProviderForTest?.invoke(context) ?: LocalMusic.tracks(context)
+            val mediaRes = try {
+                val tracks = when {
+                    localTracksRefreshProviderForTest != null -> localTracksRefreshProviderForTest!!.invoke(context, refresh)
+                    localTracksProviderForTest != null -> localTracksProviderForTest!!.invoke(context)
+                    else -> LocalMusic.tracks(context, refresh = refresh)
+                }
+                Result.success(tracks)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
-            if (mediaRes.isSuccess) {
+            val permAfterRead = checkMediaPermission(context)
+            if (!permAfterRead) {
+                LocalMusic.invalidateCache()
+                localTracks = emptyList()
+                localMediaHealth = HygieneSourceHealth.PERMISSION_DENIED
+            } else if (mediaRes.isSuccess) {
                 localTracks = mediaRes.getOrThrow()
                 localMediaHealth = HygieneSourceHealth.OK
             } else {
                 localTracks = emptyList()
                 localMediaHealth = if (mediaRes.exceptionOrNull() is SecurityException) {
+                    LocalMusic.invalidateCache()
                     HygieneSourceHealth.PERMISSION_DENIED
                 } else {
                     HygieneSourceHealth.READ_ERROR
