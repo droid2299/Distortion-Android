@@ -207,6 +207,7 @@ object OfflineStore {
             coverDir.listFiles()?.forEach { if (it.name !in covers) it.delete() }
             val lyrics = kept.map { lyricsName(it.trackId) }.toSet()
             lyricsDir.listFiles()?.forEach { if (it.name !in lyrics) it.delete() }
+            pendingDeletesFile.delete()
         } else {
             val aside = keepAside(audioDir, names, File(recoveredDir, "audio")) + keepAside(coverDir, covers, File(recoveredDir, "covers"))
             if (aside > 0) runCatching { app.myspoti.host.android.Logbook.log("offline: download index not read in full; $aside files the index does not list kept in ${recoveredDir.name}/") }
@@ -243,6 +244,8 @@ object OfflineStore {
     /** Files an index read only in part (or its older copy) did not list: kept, never swept. */
     internal val recoveredDir: File get() = File(root, "recovered")
     internal val pendingFile: File get() = File(root, "pending.json")
+    /** Recoverable pending file removals written before batch deletion so reopen reconciles cleanly. */
+    internal val pendingDeletesFile: File get() = File(root, "pending-deletes.json")
     /** The podcast queue: kept apart so a restart resumes episodes without touching music. */
     internal val podcastPendingFile: File get() = File(root, "podcasts-pending.json")
     val tmpDir: File get() = File(root, "tmp").apply { mkdirs() }
@@ -271,6 +274,20 @@ object OfflineStore {
     data class RemovalOutcome(
         val status: RemovalStatus,
         val reclaimedBytes: Long = 0L,
+    )
+
+    data class RemovalRequest(
+        val trackId: String,
+        val expectedAddedAt: Long? = null,
+        val expectedFile: String? = null,
+    )
+
+    data class BatchRemovalOutcome(
+        val committed: Int = 0,
+        val skipped: Int = 0,
+        val failed: Int = 0,
+        val actualReclaimedBytes: Long = 0L,
+        val cancelled: Boolean = false,
     )
 
     /** Test hooks for deterministic fault injection in verified download removal. */
@@ -367,6 +384,170 @@ object OfflineStore {
         }
         deleted(listOf(removedTrack))
         return RemovalOutcome(RemovalStatus.REMOVED, reclaimedBytes)
+    }
+
+    /**
+     * Batch verified download removal:
+     * - Writes recoverable `pending-deletes.json` before deleting files.
+     * - Checks [isCancelled] before each file deletion so cancelling mid-batch preserves all
+     *   remaining files and leaves them intact in `index.json`.
+     * - Persists and verifies AT MOST ONE final `index.json` snapshot per batch for all actually
+     *   removed entries, reporting exact committed/skipped/failed counts and verified reclaimed bytes.
+     * - If interrupted before final index persistence, [load] on reopen reconciles removed files
+     *   without losing retained ones.
+     */
+    internal fun removeBatchVerified(
+        requests: List<RemovalRequest>,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+    ): BatchRemovalOutcome {
+        if (requests.isEmpty()) return BatchRemovalOutcome()
+        if (!::root.isInitialized || !isIndexHealthy()) {
+            return BatchRemovalOutcome(failed = requests.size)
+        }
+        val deletedTracks = ArrayList<OfflineTrack>()
+        var skipped = 0
+        var failed = 0
+        var reclaimedBytes = 0L
+        var wasCancelled = false
+
+        synchronized(diskLock) {
+            val dir = root
+            val eligible = ArrayList<OfflineTrack>(requests.size)
+            val seenIds = HashSet<String>(requests.size)
+            synchronized(lock) {
+                for (req in requests) {
+                    if (!seenIds.add(req.trackId)) {
+                        skipped++
+                        continue
+                    }
+                    val existing = tracks[req.trackId]
+                    if (existing == null ||
+                        (req.expectedAddedAt != null && req.expectedAddedAt > 0L && existing.addedAt != req.expectedAddedAt) ||
+                        (!req.expectedFile.isNullOrBlank() && existing.file != req.expectedFile)
+                    ) {
+                        skipped++
+                        continue
+                    }
+                    eligible += existing
+                }
+            }
+            if (eligible.isEmpty()) {
+                return BatchRemovalOutcome(skipped = skipped)
+            }
+
+            // Record recoverable pending removals before deleting any audio bytes.
+            val pendingArr = JSONArray()
+            eligible.forEach { t ->
+                pendingArr.put(
+                    JSONObject()
+                        .put("trackId", t.trackId)
+                        .put("file", t.file)
+                        .put("cover", t.cover),
+                )
+            }
+            runCatching { com.music.spotui.data.writeTextSafely(pendingDeletesFile, pendingArr.toString(), sync = false) }
+
+            val deleter = deleteFileForTest ?: { f: File -> f.delete() }
+            val total = eligible.size
+            for ((idx, current) in eligible.withIndex()) {
+                if (isCancelled()) {
+                    wasCancelled = true
+                    skipped += (total - idx)
+                    break
+                }
+                val audio = File(File(dir, "audio"), current.file)
+                var trackReclaimed = 0L
+                val audioDeleted = if (audio.isFile) {
+                    val size = audio.length()
+                    deleter(audio)
+                    if (!audio.exists()) {
+                        trackReclaimed += size
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+                if (!audioDeleted) {
+                    failed++
+                    onProgress?.invoke(idx + 1, total)
+                    continue
+                }
+                if (current.cover.isNotBlank()) {
+                    val cover = File(File(dir, "covers"), current.cover)
+                    if (cover.isFile) {
+                        val size = cover.length()
+                        deleter(cover)
+                        if (!cover.exists()) trackReclaimed += size
+                    }
+                }
+                val lyrics = lyricsFile(current.trackId)
+                if (lyrics != null && lyrics.isFile) {
+                    val size = lyrics.length()
+                    deleter(lyrics)
+                    if (!lyrics.exists()) trackReclaimed += size
+                }
+                deletedTracks += current
+                reclaimedBytes += trackReclaimed
+                onProgress?.invoke(idx + 1, total)
+            }
+
+            if (deletedTracks.isEmpty()) {
+                pendingDeletesFile.delete()
+                return BatchRemovalOutcome(
+                    committed = 0,
+                    skipped = skipped,
+                    failed = failed,
+                    actualReclaimedBytes = 0L,
+                    cancelled = wasCancelled,
+                )
+            }
+
+            val removedIds = deletedTracks.mapTo(HashSet(deletedTracks.size)) { it.trackId }
+            val nextJson = synchronized(lock) {
+                val a = JSONArray()
+                tracks.values.forEach { if (it.trackId !in removedIds) a.put(it.toJson()) }
+                a.toString()
+            }
+
+            val persisted = runCatching {
+                persistIndexOrThrow(dir, nextJson)
+                val verified = readIndex(File(dir, "index.json"))
+                if (verified == null || !verified.complete || verified.tracks.any { it.trackId in removedIds }) {
+                    throw java.io.IOException("Offline index batch verification failed")
+                }
+            }
+            if (persisted.isFailure) {
+                app.myspoti.host.android.Logbook.log("offline: batch index persist failed: ${persisted.exceptionOrNull()?.message}")
+                // Leave pending-deletes.json on disk so reopen reconciles removed files cleanly.
+                return BatchRemovalOutcome(
+                    committed = 0,
+                    skipped = skipped,
+                    failed = failed + deletedTracks.size,
+                    actualReclaimedBytes = 0L,
+                    cancelled = wasCancelled,
+                )
+            }
+
+            synchronized(lock) {
+                for (id in removedIds) {
+                    tracks.remove(id)
+                    status.remove(id)
+                }
+            }
+            pendingDeletesFile.delete()
+        }
+
+        deleted(deletedTracks)
+        return BatchRemovalOutcome(
+            committed = deletedTracks.size,
+            skipped = skipped,
+            failed = failed,
+            actualReclaimedBytes = reclaimedBytes,
+            cancelled = wasCancelled,
+        )
     }
 
     fun removeAll() {

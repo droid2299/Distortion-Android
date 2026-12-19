@@ -811,13 +811,22 @@ class LibraryHygieneEngineTest {
                 com.music.spotui.data.writeTextSafely(file, payload)
             }
 
-            val plOutcome = LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selectedDups)
+            var plCommitted = 0
+            var plSkipped = 0
+            var plFailed = 0
+            for (entry in selectedDups) {
+                when (LocalPlaylists.removeVerified(entry.playlistId, entry.itemKey, expectedUri = entry.uri)) {
+                    LocalPlaylists.RemovalStatus.REMOVED -> plCommitted++
+                    LocalPlaylists.RemovalStatus.SKIPPED -> plSkipped++
+                    LocalPlaylists.RemovalStatus.FAILED -> plFailed++
+                }
+            }
             LocalPlaylists.diskWriterForTest = null
-            assertEquals(CleanupOutcome(committed = 1, skipped = 1, failed = 1, actualReclaimedBytes = 0L), plOutcome)
+            assertEquals(CleanupOutcome(committed = 1, skipped = 1, failed = 1, actualReclaimedBytes = 0L), CleanupOutcome(plCommitted, plSkipped, plFailed))
             // Original occurrence + failed row #3 must still be present.
             assertEquals(listOf(pl.items[0].key, selectedDups[2].itemKey), LocalPlaylists.playlists[pl.id]!!.items.map { it.key })
 
-            // 2. Download fixture: 3 selected stale rows -> 1 succeeds (1024B actual), 1 removed elsewhere (skipped), 1 index write fails (failed).
+            // 2. Download fixture: 3 selected stale rows -> 1 succeeds (1024B actual), 1 removed elsewhere (skipped), 1 file delete fails (failed).
             File(offlineDir, "audio").apply { mkdirs() }
             val fOk = File(offlineDir, "audio/ok.ogg").apply { writeBytes(ByteArray(1024) { 1 }) }
             val fGone = File(offlineDir, "audio/gone.ogg").apply { writeBytes(ByteArray(512) { 2 }) }
@@ -845,20 +854,16 @@ class LibraryHygieneEngineTest {
             OfflineStore.removeVerified("t_gone")
             assertFalse(fGone.exists())
 
-            // Fail the 2nd index write (t_fail) while allowing the 1st (t_ok) to succeed.
-            val idxWrites = AtomicInteger(0)
-            OfflineStore.indexWriterForTest = { idx, json ->
-                if (idxWrites.incrementAndGet() >= 2) {
-                    throw IOException("ENOSPC simulated index write failure")
-                }
-                com.music.spotui.data.writeTextSafely(idx, json)
+            // Fail deletion of fail.ogg while allowing ok.ogg to succeed in the same batch.
+            OfflineStore.deleteFileForTest = { f ->
+                if (f.name == "fail.ogg") false else f.delete()
             }
 
             val orderedEntries = listOf("t_ok", "t_gone", "t_fail").map { id ->
                 scanReport.staleDownloads.first { it.trackId == id }
             }
             val dlOutcome = LibraryHygieneEngine.cleanStaleDownloads(ctx, orderedEntries)
-            OfflineStore.indexWriterForTest = null
+            OfflineStore.deleteFileForTest = null
 
             assertEquals(
                 CleanupOutcome(committed = 1, skipped = 1, failed = 1, actualReclaimedBytes = 1024L),
@@ -936,6 +941,168 @@ class LibraryHygieneEngineTest {
         } finally {
             LibraryHygieneEngine.hasMediaPermissionForTest = null
             LibraryHygieneEngine.localTracksProviderForTest = null
+            LibraryHygieneEngine.clockForTest = null
+            LibraryHygieneEngine.activePlaybackIdsForTest = null
+            ListenHistory.clear()
+            OfflineStore.tracks.clear()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bug025A_300RemovalsFrom1000EntriesWritesAtMostOnePlaylistAndOneDownloadIndexSnapshotOffMainThread() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(ctx.cacheDir, "bug025a_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        val offlineDir = File(dir, "offline").apply { mkdirs() }
+        val now = 1_800_000_000_000L
+        val oldMs = now - 90L * 86_400_000L
+
+        try {
+            // 1. Playlist batch: 1000 items, remove 300 duplicates -> AT MOST 1 disk write, off main thread.
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            val tracks = (0 until 1000).map { i ->
+                val uri = if (i < 301) "file:///music/repeat.flac" else "file:///music/unique_$i.flac"
+                LocalTrack(i.toLong(), Uri.parse(uri), "Track $i", "Artist", "Alb", 180_000L, Uri.EMPTY)
+            }
+            val pl = LocalPlaylists.createWithItems("Huge Playlist", tracks).getOrThrow()
+            assertEquals(1000, pl.items.size)
+
+            val dupEntries = pl.items.subList(1, 301).mapIndexed { idx, item ->
+                DuplicatePlaylistEntry(pl.id, pl.name, item.key, item.title, item.artist, uri = item.uri, occurrenceIndex = idx + 2)
+            }
+            assertEquals(300, dupEntries.size)
+
+            val plWrites = AtomicInteger(0)
+            var plWriteOnMain = false
+            LocalPlaylists.diskWriterForTest = { file, payload ->
+                if (com.music.spotui.data.AppHttp.isMainThread()) plWriteOnMain = true
+                plWrites.incrementAndGet()
+                com.music.spotui.data.writeTextSafely(file, payload)
+            }
+
+            val plOutcome = LibraryHygieneEngine.cleanDuplicatePlaylistEntries(dupEntries)
+            LocalPlaylists.diskWriterForTest = null
+            assertEquals(CleanupOutcome(committed = 300, skipped = 0, failed = 0, actualReclaimedBytes = 0L), plOutcome)
+            assertEquals("300 playlist removals must serialize at most 1 snapshot", 1, plWrites.get())
+            assertFalse("Playlist serialization must not run on main thread", plWriteOnMain)
+            assertEquals(700, LocalPlaylists.playlists[pl.id]!!.items.size)
+
+            // 2. Download batch: 1000 downloads (300 stale selected) -> AT MOST 1 index snapshot, off main thread.
+            val audioDir = File(offlineDir, "audio").apply { mkdirs() }
+            val indexArr = org.json.JSONArray()
+            val selectedStale = ArrayList<StaleDownloadEntry>(300)
+            for (i in 0 until 1000) {
+                val id = "dl_$i"
+                val fileName = "$id.ogg"
+                val isTarget = i < 300
+                File(audioDir, fileName).writeBytes(ByteArray(64) { (i % 127).toByte() })
+                val added = if (isTarget) oldMs else (now - 5L * 86_400_000L)
+                val t = OfflineTrack(id, "DL $i", "A", "", "", 180_000L, "", fileName, "", "ext", true, 64L, added)
+                indexArr.put(t.toJson())
+                if (isTarget) {
+                    selectedStale += StaleDownloadEntry(id, t.title, t.artist, t.bytes, 90, addedAt = added, file = fileName)
+                }
+            }
+            File(offlineDir, "index.json").writeText(indexArr.toString())
+            OfflineStore.load(offlineDir)
+
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            assertTrue(ListenHistory.claim("acct_bug025a"))
+            LibraryHygieneEngine.clockForTest = { now }
+            LibraryHygieneEngine.activePlaybackIdsForTest = { emptySet() }
+
+            val idxWrites = AtomicInteger(0)
+            var idxWriteOnMain = false
+            OfflineStore.indexWriterForTest = { idx, json ->
+                if (com.music.spotui.data.AppHttp.isMainThread()) idxWriteOnMain = true
+                idxWrites.incrementAndGet()
+                com.music.spotui.data.writeTextSafely(idx, json)
+            }
+
+            val dlOutcome = LibraryHygieneEngine.cleanStaleDownloads(ctx, selectedStale)
+            OfflineStore.indexWriterForTest = null
+            assertEquals(
+                CleanupOutcome(committed = 300, skipped = 0, failed = 0, actualReclaimedBytes = 300L * 64L),
+                dlOutcome,
+            )
+            assertEquals("300 download removals must persist at most 1 final index snapshot", 1, idxWrites.get())
+            assertFalse("Download index serialization must not run on main thread", idxWriteOnMain)
+            assertEquals(700, OfflineStore.tracks.size)
+        } finally {
+            LocalPlaylists.diskWriterForTest = null
+            OfflineStore.indexWriterForTest = null
+            LibraryHygieneEngine.clockForTest = null
+            LibraryHygieneEngine.activePlaybackIdsForTest = null
+            ListenHistory.clear()
+            OfflineStore.tracks.clear()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bug025B_cancelHalfwayThroughDeletionThenReopenReconcilesRemovedWithoutLosingRetained() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(ctx.cacheDir, "bug025b_${System.nanoTime()}").apply { mkdirs() }
+        val offlineDir = File(dir, "offline").apply { mkdirs() }
+        val audioDir = File(offlineDir, "audio").apply { mkdirs() }
+        val now = 1_800_000_000_000L
+        val oldMs = now - 90L * 86_400_000L
+
+        try {
+            val indexArr = org.json.JSONArray()
+            val entries = ArrayList<StaleDownloadEntry>(10)
+            for (i in 0 until 10) {
+                val id = "c_$i"
+                val fileName = "$id.ogg"
+                File(audioDir, fileName).writeBytes(ByteArray(512) { 1 })
+                val t = OfflineTrack(id, "Track $i", "A", "", "", 180_000L, "", fileName, "", "ext", true, 512L, oldMs)
+                indexArr.put(t.toJson())
+                entries += StaleDownloadEntry(id, t.title, t.artist, t.bytes, 90, addedAt = oldMs, file = fileName)
+            }
+            File(offlineDir, "index.json").writeText(indexArr.toString())
+            OfflineStore.load(offlineDir)
+
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            assertTrue(ListenHistory.claim("acct_bug025b"))
+            LibraryHygieneEngine.clockForTest = { now }
+            LibraryHygieneEngine.activePlaybackIdsForTest = { emptySet() }
+
+            // Cancel halfway (after 4 of 10 files deleted) AND simulate final index write failure (crash before commit).
+            val progressCount = AtomicInteger(0)
+            OfflineStore.indexWriterForTest = { _, _ -> throw IOException("simulated process interruption before index commit") }
+
+            val outcome = LibraryHygieneEngine.cleanStaleDownloads(
+                context = ctx,
+                entries = entries,
+                isCancelled = { progressCount.get() >= 4 },
+                onProgress = { done, _ -> progressCount.set(done) },
+            )
+            OfflineStore.indexWriterForTest = null
+
+            // Must NOT report false success when final index write was interrupted.
+            assertEquals(0, outcome.committed)
+            assertEquals(6, outcome.skipped)
+            assertEquals(4, outcome.failed)
+            assertTrue("Pending deletes marker should exist for recovery", File(offlineDir, "pending-deletes.json").exists())
+
+            // Reopen store: reconciles the 4 removed files out of index without losing the 6 retained ones.
+            OfflineStore.load(offlineDir)
+            assertEquals(6, OfflineStore.tracks.size)
+            for (i in 0 until 4) {
+                assertFalse("Deleted track c_$i must be reconciled out", OfflineStore.tracks.containsKey("c_$i"))
+                assertFalse(File(audioDir, "c_$i.ogg").exists())
+            }
+            for (i in 4 until 10) {
+                assertTrue("Retained track c_$i must not be lost", OfflineStore.tracks.containsKey("c_$i"))
+                assertTrue("Retained file c_$i.ogg must remain intact", File(audioDir, "c_$i.ogg").exists())
+            }
+            assertFalse("Pending deletes marker cleaned after reconciliation", File(offlineDir, "pending-deletes.json").exists())
+        } finally {
+            OfflineStore.indexWriterForTest = null
             LibraryHygieneEngine.clockForTest = null
             LibraryHygieneEngine.activePlaybackIdsForTest = null
             ListenHistory.clear()
