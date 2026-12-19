@@ -38,12 +38,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import java.util.concurrent.atomic.AtomicLong
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,6 +86,73 @@ private sealed interface PendingHygieneCleanup {
     data class StaleDownloads(val entries: List<StaleDownloadEntry>) : PendingHygieneCleanup
 }
 
+/**
+ * Coordinates Library Hygiene scans so explicit scans always refresh MediaStore, superseded scans
+ * are cancelled, `scanning` is always cleared in `finally` for the latest token, and only results
+ * matching the latest `(isGuest, permissionGeneration)` are published.
+ */
+internal class HygieneScanCoordinator(
+    private val scope: CoroutineScope,
+    private val currentIsGuest: () -> Boolean,
+    private val checkMediaPermission: () -> Boolean,
+    private val runScan: suspend (isGuest: Boolean, refresh: Boolean) -> HygieneReport,
+    private val onScanningChanged: (Boolean) -> Unit,
+    private val onReportPublished: (HygieneReport) -> Unit,
+) {
+    private val tokenCounter = AtomicLong(0L)
+    private var activeJob: Job? = null
+
+    fun trigger(refresh: Boolean = true): Job {
+        activeJob?.cancel()
+        val token = tokenCounter.incrementAndGet()
+        val modeAtStart = currentIsGuest()
+        val permAtStart = checkMediaPermission()
+        onScanningChanged(true)
+        val job = scope.launch {
+            try {
+                val result = runScan(modeAtStart, refresh)
+                if (token == tokenCounter.get() && modeAtStart == currentIsGuest()) {
+                    val permNow = checkMediaPermission()
+                    if (permNow != permAtStart) {
+                        if (!permNow) {
+                            onReportPublished(
+                                result.copy(
+                                    staleDownloads = emptyList(),
+                                    duplicateLocalFiles = emptyList(),
+                                    scannedLocalFiles = 0,
+                                    scanHealth = result.scanHealth.copy(
+                                        localMedia = HygieneSourceHealth.PERMISSION_DENIED,
+                                    ),
+                                ),
+                            )
+                        } else {
+                            // Permission was granted mid-scan: start a fresh scan with current permission.
+                            trigger(refresh = true)
+                        }
+                    } else {
+                        onReportPublished(result)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                if (token == tokenCounter.get()) {
+                    onScanningChanged(false)
+                }
+            }
+        }
+        activeJob = job
+        return job
+    }
+
+    fun cancel() {
+        tokenCounter.incrementAndGet()
+        activeJob?.cancel()
+        activeJob = null
+        onScanningChanged(false)
+    }
+}
+
 @Composable
 fun ImmersiveHygieneScreen(
     navController: NavController,
@@ -90,17 +162,32 @@ fun ImmersiveHygieneScreen(
     val scope = rememberCoroutineScope()
     var report by remember { mutableStateOf<HygieneReport?>(null) }
     var scanning by remember { mutableStateOf(true) }
+    var latestIsGuest by remember { mutableStateOf(isGuest) }
+    latestIsGuest = isGuest
 
-    fun triggerScan() {
-        scope.launch {
-            scanning = true
-            report = LibraryHygieneEngine.scan(ctx, isGuest = isGuest)
-            scanning = false
-        }
+    val coordinator = remember(ctx, scope) {
+        HygieneScanCoordinator(
+            scope = scope,
+            currentIsGuest = { latestIsGuest },
+            checkMediaPermission = { LibraryHygieneEngine.checkMediaPermission(ctx) },
+            runScan = { guestMode, refresh ->
+                LibraryHygieneEngine.scan(ctx, isGuest = guestMode, refresh = refresh)
+            },
+            onScanningChanged = { scanning = it },
+            onReportPublished = { report = it },
+        )
+    }
+
+    fun triggerScan(refresh: Boolean = true) {
+        coordinator.trigger(refresh = refresh)
+    }
+
+    DisposableEffect(coordinator) {
+        onDispose { coordinator.cancel() }
     }
 
     LaunchedEffect(isGuest) {
-        triggerScan()
+        triggerScan(refresh = true)
     }
 
     ImmersiveHygieneContent(
@@ -108,23 +195,23 @@ fun ImmersiveHygieneScreen(
         scanning = scanning,
         isGuest = isGuest,
         onBack = { navController.popBackStack() },
-        onRescan = { triggerScan() },
+        onRescan = { triggerScan(refresh = true) },
         onCleanDuplicates = { selected ->
             val removed = LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selected)
             Toast.makeText(ctx, ctx.getString(R.string.hygiene_cleaned_toast, removed), Toast.LENGTH_SHORT).show()
-            triggerScan()
+            triggerScan(refresh = true)
         },
         onPruneMissing = { selected ->
             scope.launch {
                 val removed = LibraryHygieneEngine.cleanMissingPlaylistEntries(ctx, selected)
                 Toast.makeText(ctx, ctx.getString(R.string.hygiene_cleaned_toast, removed), Toast.LENGTH_SHORT).show()
-                triggerScan()
+                triggerScan(refresh = true)
             }
         },
         onCleanStaleDownloads = { selected ->
             val removed = LibraryHygieneEngine.cleanStaleDownloads(selected)
             Toast.makeText(ctx, ctx.getString(R.string.hygiene_cleaned_toast, removed), Toast.LENGTH_SHORT).show()
-            triggerScan()
+            triggerScan(refresh = true)
         },
     )
 }

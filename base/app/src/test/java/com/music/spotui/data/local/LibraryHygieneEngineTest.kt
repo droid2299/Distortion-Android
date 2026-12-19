@@ -774,4 +774,100 @@ class LibraryHygieneEngineTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun bug026A_explicitRescanRefreshesMediaStoreAndReflectsAddedAndDeletedFiles() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(ctx.cacheDir, "bug026a_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        val refreshFlags = mutableListOf<Boolean>()
+        val storeTracks = mutableListOf(
+            LocalTrack(1L, Uri.parse("content://media/external/audio/media/1"), "Dreams", "Fleetwood Mac", "Rumours", 257_000L, Uri.EMPTY, folder = "Music/A"),
+        )
+        var cached: List<LocalTrack>? = null
+
+        try {
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            LibraryHygieneEngine.hasMediaPermissionForTest = { true }
+            LibraryHygieneEngine.localTracksRefreshProviderForTest = { _, refresh ->
+                refreshFlags += refresh
+                if (refresh || cached == null) {
+                    cached = storeTracks.toList()
+                }
+                cached!!
+            }
+
+            // 1. Initial explicit scan (refresh=true) -> 1 file, 0 duplicate groups.
+            val first = LibraryHygieneEngine.scan(ctx, isGuest = true, refresh = true)
+            assertEquals(1, first.scannedLocalFiles)
+            assertEquals(0, first.duplicateLocalFiles.size)
+
+            // 2. Add a duplicate file via MediaStore.
+            storeTracks += LocalTrack(
+                2L, Uri.parse("content://media/external/audio/media/2"), "Dreams", "Fleetwood Mac", "Rumours", 257_500L, Uri.EMPTY, folder = "Music/B",
+            )
+            // Control: cached read (refresh=false) would miss the added file; explicit rescan (refresh=true) reflects it immediately.
+            val afterAdd = LibraryHygieneEngine.scan(ctx, isGuest = true, refresh = true)
+            assertEquals(2, afterAdd.scannedLocalFiles)
+            assertEquals(1, afterAdd.duplicateLocalFiles.size)
+
+            // 3. Delete the duplicate file via MediaStore -> one rescan reflects deletion immediately.
+            storeTracks.removeAt(1)
+            val afterDelete = LibraryHygieneEngine.scan(ctx, isGuest = true, refresh = true)
+            assertEquals(1, afterDelete.scannedLocalFiles)
+            assertEquals(0, afterDelete.duplicateLocalFiles.size)
+            assertEquals(listOf(true, true, true), refreshFlags)
+        } finally {
+            LibraryHygieneEngine.hasMediaPermissionForTest = null
+            LibraryHygieneEngine.localTracksRefreshProviderForTest = null
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bug026B_midScanPermissionRevokeShowsIncompleteWarningAndRegrantRescanRecoversWithoutRestart() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(ctx.cacheDir, "bug026b_${System.nanoTime()}").apply { mkdirs() }
+        val plFile = File(dir, "local_playlists.json")
+        var mediaPermGranted = true
+        val deviceTracks = listOf(
+            LocalTrack(1L, Uri.parse("content://media/external/audio/media/10"), "Song", "Band", "Alb", 200_000L, Uri.EMPTY, folder = "Music/A"),
+            LocalTrack(2L, Uri.parse("content://media/external/audio/media/11"), "Song", "Band", "Alb", 200_500L, Uri.EMPTY, folder = "Music/B"),
+        )
+
+        try {
+            plFile.delete()
+            LocalPlaylists.resetForTest(plFile)
+            LibraryHygieneEngine.hasMediaPermissionForTest = { mediaPermGranted }
+
+            // 1. Revoke permission mid-scan -> must report PERMISSION_DENIED incomplete warning, 0 local files.
+            LibraryHygieneEngine.localTracksRefreshProviderForTest = { _, _ ->
+                mediaPermGranted = false
+                deviceTracks
+            }
+            val revokedReport = LibraryHygieneEngine.scan(ctx, isGuest = true, refresh = true)
+            assertEquals(HygieneSourceHealth.PERMISSION_DENIED, revokedReport.scanHealth.localMedia)
+            assertTrue(revokedReport.isIncomplete)
+            assertFalse(revokedReport.isSpotless)
+            assertEquals(0, revokedReport.scannedLocalFiles)
+            assertTrue(revokedReport.duplicateLocalFiles.isEmpty())
+
+            // 2. Re-grant permission and rescan without restart -> recovers accurate counts immediately.
+            mediaPermGranted = true
+            LibraryHygieneEngine.localTracksRefreshProviderForTest = { _, refresh ->
+                assertTrue("Explicit rescan must pass refresh=true", refresh)
+                deviceTracks
+            }
+            val recoveredReport = LibraryHygieneEngine.scan(ctx, isGuest = true, refresh = true)
+            assertEquals(HygieneSourceHealth.OK, recoveredReport.scanHealth.localMedia)
+            assertFalse(recoveredReport.isIncomplete)
+            assertEquals(2, recoveredReport.scannedLocalFiles)
+            assertEquals(1, recoveredReport.duplicateLocalFiles.size)
+        } finally {
+            LibraryHygieneEngine.hasMediaPermissionForTest = null
+            LibraryHygieneEngine.localTracksRefreshProviderForTest = null
+            dir.deleteRecursively()
+        }
+    }
 }
