@@ -46,4 +46,5 @@
     <string name="hygiene_cat_stale_protected">下载受保护 — 需要完整验证扫描</string>
     <string name="hygiene_cat_media_permission_denied">已跳过 — 未授予音频存储权限</string>
     <string name="hygiene_cat_source_unavailable">已跳过 — 无法安全读取来源</string>
+    <string name="hygiene_cleaned_summary_toast">已移除 %1$d 项 · 已跳过 %2$d 项 · 失败 %3$d 项</string>
 </resources>

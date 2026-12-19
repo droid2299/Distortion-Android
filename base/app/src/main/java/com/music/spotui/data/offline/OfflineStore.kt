@@ -262,6 +262,21 @@ object OfflineStore {
         scheduleDisk { persistIndex(dir, json) }
     }
 
+    enum class RemovalStatus {
+        REMOVED,
+        SKIPPED,
+        FAILED,
+    }
+
+    data class RemovalOutcome(
+        val status: RemovalStatus,
+        val reclaimedBytes: Long = 0L,
+    )
+
+    /** Test hooks for deterministic fault injection in verified download removal. */
+    internal var indexWriterForTest: ((File, String) -> Unit)? = null
+    internal var deleteFileForTest: ((File) -> Boolean)? = null
+
     fun remove(trackId: String) {
         val (t, dir, json, lyrics) = synchronized(lock) {
             val removed = tracks.remove(trackId) ?: return
@@ -274,6 +289,84 @@ object OfflineStore {
             persistIndex(dir, json)
         }
         deleted(listOf(t))
+    }
+
+    /**
+     * Durable, verified download removal for Library Hygiene:
+     * - Rechecks track presence and download identity ([expectedAddedAt], [expectedFile]) under lock
+     *   so a redownloaded replacement or already-removed entry is [RemovalStatus.SKIPPED] untouched.
+     * - Persists and re-verifies `index.json` BEFORE deleting audio bytes so a failed index write
+     *   returns [RemovalStatus.FAILED] with zero data loss.
+     * - Counts [RemovalOutcome.reclaimedBytes] strictly from files verified deleted on disk.
+     */
+    internal fun removeVerified(
+        trackId: String,
+        expectedAddedAt: Long? = null,
+        expectedFile: String? = null,
+    ): RemovalOutcome {
+        if (!::root.isInitialized || !isIndexHealthy()) {
+            return RemovalOutcome(RemovalStatus.FAILED)
+        }
+        val removedTrack: OfflineTrack
+        val reclaimedBytes: Long
+        synchronized(diskLock) {
+            val (current, dir, nextJson, lyrics) = synchronized(lock) {
+                val existing = tracks[trackId]
+                    ?: return RemovalOutcome(RemovalStatus.SKIPPED)
+                if (expectedAddedAt != null && expectedAddedAt > 0L && existing.addedAt != expectedAddedAt) {
+                    return RemovalOutcome(RemovalStatus.SKIPPED)
+                }
+                if (!expectedFile.isNullOrBlank() && existing.file != expectedFile) {
+                    return RemovalOutcome(RemovalStatus.SKIPPED)
+                }
+                val a = JSONArray()
+                tracks.values.forEach { if (it.trackId != trackId) a.put(it.toJson()) }
+                Quad(existing, root, a.toString(), lyricsFile(trackId))
+            }
+
+            val persisted = runCatching {
+                persistIndexOrThrow(dir, nextJson)
+                val verified = readIndex(File(dir, "index.json"))
+                if (verified == null || !verified.complete || verified.tracks.any { it.trackId == trackId }) {
+                    throw java.io.IOException("Offline index verification failed after removal of $trackId")
+                }
+            }
+            if (persisted.isFailure) {
+                app.myspoti.host.android.Logbook.log("offline: verified remove failed for $trackId: ${persisted.exceptionOrNull()?.message}")
+                return RemovalOutcome(RemovalStatus.FAILED)
+            }
+
+            synchronized(lock) {
+                tracks.remove(trackId)
+                status.remove(trackId)
+            }
+
+            val deleter = deleteFileForTest ?: { f: File -> f.delete() }
+            var reclaimed = 0L
+            val audio = File(File(dir, "audio"), current.file)
+            if (audio.isFile) {
+                val size = audio.length()
+                deleter(audio)
+                if (!audio.exists()) reclaimed += size
+            }
+            if (current.cover.isNotBlank()) {
+                val cover = File(File(dir, "covers"), current.cover)
+                if (cover.isFile) {
+                    val size = cover.length()
+                    deleter(cover)
+                    if (!cover.exists()) reclaimed += size
+                }
+            }
+            if (lyrics != null && lyrics.isFile) {
+                val size = lyrics.length()
+                deleter(lyrics)
+                if (!lyrics.exists()) reclaimed += size
+            }
+            removedTrack = current
+            reclaimedBytes = reclaimed
+        }
+        deleted(listOf(removedTrack))
+        return RemovalOutcome(RemovalStatus.REMOVED, reclaimedBytes)
     }
 
     fun removeAll() {
@@ -394,12 +487,17 @@ object OfflineStore {
         return a.toString()
     }
 
-    private fun persistIndex(dir: File, json: String) {
+    private fun persistIndexOrThrow(dir: File, json: String) {
         val idx = File(dir, "index.json")
         val bak = File(dir, "index.json.bak")
         if (idx.exists() && readIndex(idx)?.complete == true) idx.copyTo(bak, overwrite = true)
+        val writer = indexWriterForTest
+        if (writer != null) writer(idx, json) else com.music.spotui.data.writeTextSafely(idx, json)
+    }
+
+    private fun persistIndex(dir: File, json: String) {
         // A failed write keeps the last good index (and its backup) rather than a half-moved one.
-        runCatching { com.music.spotui.data.writeTextSafely(idx, json) }
+        runCatching { persistIndexOrThrow(dir, json) }
             .onFailure { app.myspoti.host.android.Logbook.log("offline: index not saved: ${it.message}") }
     }
 }

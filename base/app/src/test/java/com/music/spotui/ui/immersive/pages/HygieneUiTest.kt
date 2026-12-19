@@ -267,4 +267,55 @@ class HygieneUiTest {
 
         assertEquals(listOf(verifiedMissing), prunedEntries)
     }
+
+    @Test
+    fun bug024B_disablesDoubleSubmitUntilNextScanReport() {
+        var submitCount = 0
+        val dup = DuplicatePlaylistEntry(
+            playlistId = "p1",
+            playlistName = "Mix",
+            itemKey = "k2",
+            title = "Song One",
+            artist = "Artist",
+            uri = "file:///music/one.flac",
+            occurrenceIndex = 2,
+            matchKind = DuplicateMatchKind.EXACT_URI,
+        )
+        val report = HygieneReport(
+            duplicatePlaylistTracks = listOf(dup),
+            missingPlaylistEntries = emptyList(),
+            staleDownloads = emptyList(),
+            duplicateLocalFiles = emptyList(),
+            scannedPlaylists = 1,
+            scannedDownloads = 0,
+            scannedLocalFiles = 1,
+            scanGeneration = 7L,
+        )
+
+        rule.setContent {
+            MaterialTheme {
+                ImmersiveHygieneContent(
+                    report = report,
+                    scanning = false,
+                    cleaning = false,
+                    isGuest = true,
+                    onBack = {},
+                    onRescan = {},
+                    onCleanDuplicates = { submitCount++ },
+                    onPruneMissing = {},
+                    onCleanStaleDownloads = {},
+                )
+            }
+        }
+
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Remove selected (0)"))
+        rule.onNodeWithText("Song One · Mix").performClick()
+        rule.onNodeWithText("Remove selected (1)").performClick()
+        rule.onNodeWithText("Confirm cleanup").assertIsDisplayed()
+        rule.onNodeWithText("Remove").performClick()
+
+        assertEquals(1, submitCount)
+        // Double-submit for the same scan generation must be disabled until a fresh report arrives.
+        rule.onNodeWithText("Remove selected (1)").assertIsNotEnabled()
+    }
 }

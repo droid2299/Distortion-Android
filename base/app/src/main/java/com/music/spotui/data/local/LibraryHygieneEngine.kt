@@ -97,6 +97,15 @@ data class StaleDownloadEntry(
     val artist: String,
     val bytes: Long,
     val ageDays: Int,
+    val addedAt: Long = 0L,
+    val file: String = "",
+)
+
+data class CleanupOutcome(
+    val committed: Int = 0,
+    val skipped: Int = 0,
+    val failed: Int = 0,
+    val actualReclaimedBytes: Long = 0L,
 )
 
 data class DuplicateLocalGroup(
@@ -114,6 +123,8 @@ data class HygieneReport(
     val scannedDownloads: Int,
     val scannedLocalFiles: Int,
     val scanHealth: HygieneScanHealth = HygieneScanHealth(),
+    val scanGeneration: Long = 0L,
+    val scannedAtMs: Long = 0L,
 ) {
     val exactDuplicatePlaylistTracks: List<DuplicatePlaylistEntry>
         get() = duplicatePlaylistTracks.filter { it.matchKind == DuplicateMatchKind.EXACT_URI }
@@ -177,14 +188,33 @@ object LibraryHygieneEngine {
     internal fun fingerprint(title: String, artist: String): String =
         "${normalizeArtist(artist)}::${normalizeTitle(title)}"
 
-    /** Test hooks for deterministic media permission, track, and clock simulation in unit tests. */
+    private val scanGenerationCounter = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /** Test hooks for deterministic media permission, track, clock, and active playback simulation. */
     internal var hasMediaPermissionForTest: (() -> Boolean)? = null
     internal var localTracksProviderForTest: ((Context) -> List<LocalTrack>)? = null
     internal var clockForTest: (() -> Long)? = null
+    internal var activePlaybackIdsForTest: (() -> Set<String>)? = null
+
+    private fun currentActivePlaybackIds(): Set<String> {
+        activePlaybackIdsForTest?.let { return it() }
+        val ids = LinkedHashSet<String>()
+        val trackId = com.music.spotui.di.SongPlayer.currentTrackId.trim()
+        if (trackId.isNotEmpty()) ids += trackId
+        val uri = com.music.spotui.di.SongPlayer.nowPlaying.value.uri.trim()
+        if (uri.startsWith("spotify:track:")) {
+            val parsed = uri.removePrefix("spotify:track:").trim()
+            if (parsed.isNotEmpty()) ids += parsed
+        } else if (uri.startsWith("episode:")) {
+            ids += uri
+        }
+        return ids
+    }
 
     suspend fun scan(context: Context, isGuest: Boolean): HygieneReport = withContext(Dispatchers.IO) {
-        // Snapshot the wall clock once per scan so all recency decisions share a single timebase.
+        // Snapshot the wall clock and scan generation once per scan.
         val nowMs = clockForTest?.invoke() ?: System.currentTimeMillis()
+        val generation = scanGenerationCounter.incrementAndGet()
         val playlists: List<LocalPlaylist>
         val playlistsHealth: HygieneSourceHealth
         if (BackupWriteFence.isRecoveryRequired()) {
@@ -282,6 +312,7 @@ object LibraryHygieneEngine {
             uriPresence = { uriStr -> checkUriPresence(context, uriStr) },
             scanHealth = scanHealth,
             playbackStarts = playbackStarts,
+            scanGeneration = generation,
         )
     }
 
@@ -296,6 +327,7 @@ object LibraryHygieneEngine {
         uriPresence: (String) -> UriPresence = { UriPresence.EXISTS },
         scanHealth: HygieneScanHealth = HygieneScanHealth(),
         playbackStarts: Map<String, Long> = emptyMap(),
+        scanGeneration: Long = 0L,
     ): HygieneReport {
         val effectiveHealth = if (isGuest) {
             scanHealth.copy(
@@ -417,6 +449,8 @@ object LibraryHygieneEngine {
                     artist = track.artist,
                     bytes = track.bytes,
                     ageDays = (idleMs / DAY_MS).toInt(),
+                    addedAt = track.addedAt,
+                    file = track.file,
                 )
             }.sortedByDescending { it.bytes }
         }
@@ -458,6 +492,8 @@ object LibraryHygieneEngine {
             scannedDownloads = if (isGuest) 0 else offlineTracks.size,
             scannedLocalFiles = activeLocalTracks.size,
             scanHealth = effectiveHealth,
+            scanGeneration = scanGeneration,
+            scannedAtMs = nowMs,
         )
     }
 
@@ -594,49 +630,153 @@ object LibraryHygieneEngine {
             UriPresence.UNKNOWN
         }
 
-    /** Safe user-triggered cleanup: removes only the identified duplicate item keys from local playlists. */
-    fun cleanDuplicatePlaylistEntries(entries: List<DuplicatePlaylistEntry>): Int {
-        var removed = 0
-        for (entry in entries) {
-            LocalPlaylists.remove(entry.playlistId, entry.itemKey)
-            removed++
+    /**
+     * Safe user-triggered cleanup: removes only confirmed selected duplicate occurrence keys after
+     * rechecking playlist/occurrence identity and verifying durable persistence.
+     */
+    suspend fun cleanDuplicatePlaylistEntries(entries: List<DuplicatePlaylistEntry>): CleanupOutcome =
+        withContext(Dispatchers.IO) {
+            var committed = 0
+            var skipped = 0
+            var failed = 0
+            for (entry in entries) {
+                when (LocalPlaylists.removeVerified(entry.playlistId, entry.itemKey, expectedUri = entry.uri.takeIf { it.isNotBlank() })) {
+                    LocalPlaylists.RemovalStatus.REMOVED -> committed++
+                    LocalPlaylists.RemovalStatus.SKIPPED -> skipped++
+                    LocalPlaylists.RemovalStatus.FAILED -> failed++
+                }
+            }
+            CleanupOutcome(committed = committed, skipped = skipped, failed = failed)
         }
-        return removed
-    }
 
     /**
      * Safe user-triggered cleanup: re-queries each entry's URI presence immediately before
-     * pruning and removes ONLY entries confirmed [UriPresence.MISSING]. Entries whose
-     * re-check returns [UriPresence.EXISTS] or [UriPresence.UNKNOWN] are preserved.
+     * pruning and removes ONLY entries confirmed [UriPresence.MISSING] with verified persistence.
+     * Entries whose re-check returns [UriPresence.EXISTS] or [UriPresence.UNKNOWN], or whose
+     * occurrence key is already gone, are counted as skipped and preserved.
      */
     suspend fun cleanMissingPlaylistEntries(
         context: Context,
         entries: List<MissingPlaylistEntry>,
         uriPresence: (String) -> UriPresence = { uriStr -> checkUriPresence(context, uriStr) },
-    ): Int = withContext(Dispatchers.IO) {
-        var removed = 0
+    ): CleanupOutcome = withContext(Dispatchers.IO) {
+        var committed = 0
+        var skipped = 0
+        var failed = 0
         for (entry in entries) {
-            if (entry.presence != UriPresence.MISSING) continue
+            if (entry.presence != UriPresence.MISSING) {
+                skipped++
+                continue
+            }
             val currentItem = LocalPlaylists.playlists[entry.playlistId]?.items?.firstOrNull { it.key == entry.itemKey }
-                ?: continue
-            if (uriPresence(currentItem.uri.trim()) == UriPresence.MISSING) {
-                LocalPlaylists.remove(entry.playlistId, entry.itemKey)
-                val stillPresent = LocalPlaylists.playlists[entry.playlistId]?.items?.any { it.key == entry.itemKey } == true
-                if (!stillPresent) {
-                    removed++
-                }
+            if (currentItem == null || currentItem.uri.trim() != entry.uri.trim()) {
+                skipped++
+                continue
+            }
+            if (uriPresence(currentItem.uri.trim()) != UriPresence.MISSING) {
+                skipped++
+                continue
+            }
+            when (LocalPlaylists.removeVerified(entry.playlistId, entry.itemKey, expectedUri = entry.uri)) {
+                LocalPlaylists.RemovalStatus.REMOVED -> committed++
+                LocalPlaylists.RemovalStatus.SKIPPED -> skipped++
+                LocalPlaylists.RemovalStatus.FAILED -> failed++
             }
         }
-        removed
+        CleanupOutcome(committed = committed, skipped = skipped, failed = failed)
     }
 
-    /** Safe user-triggered cleanup: deletes stale offline downloads via OfflineStore. */
-    fun cleanStaleDownloads(entries: List<StaleDownloadEntry>): Int {
-        var removed = 0
-        for (entry in entries) {
-            OfflineStore.remove(entry.trackId)
-            removed++
+    /**
+     * Safe user-triggered cleanup: rechecks download identity (`addedAt`/`file`), active playback,
+     * and fresh listening history / playback starts immediately before removing each stale download.
+     * Returns exact committed/skipped/failed counts and verified reclaimed bytes.
+     */
+    suspend fun cleanStaleDownloads(
+        context: Context,
+        entries: List<StaleDownloadEntry>,
+    ): CleanupOutcome = withContext(Dispatchers.IO) {
+        if (entries.isEmpty()) return@withContext CleanupOutcome()
+        val nowMs = clockForTest?.invoke() ?: System.currentTimeMillis()
+        val activeIds = currentActivePlaybackIds()
+
+        ListenHistory.init(context)
+        val historyResult = ListenHistory.readWithHealth(guest = false)
+        if (historyResult.status != ListenHistory.HistoryReadStatus.OK) {
+            return@withContext CleanupOutcome(skipped = entries.size)
         }
-        return removed
+
+        val lastPlayedById = HashMap<String, Long>()
+        fun recordPlay(id: String, atMs: Long) {
+            val clean = id.trim()
+            if (clean.isEmpty() || atMs <= 0L) return
+            val prev = lastPlayedById[clean]
+            if (prev == null || atMs > prev) lastPlayedById[clean] = atMs
+        }
+        for (listen in historyResult.listens) {
+            recordPlay(listen.spotifyTrackId, listen.atMs)
+            recordPlay(listen.key, listen.atMs)
+        }
+        for ((id, startAtMs) in historyResult.playbackStarts) {
+            recordPlay(id, startAtMs)
+        }
+
+        var committed = 0
+        var skipped = 0
+        var failed = 0
+        var actualReclaimedBytes = 0L
+
+        for (entry in entries) {
+            if (entry.trackId in activeIds) {
+                skipped++
+                continue
+            }
+            val current = OfflineStore.tracks[entry.trackId]
+            if (current == null) {
+                skipped++
+                continue
+            }
+            if ((entry.addedAt > 0L && current.addedAt != entry.addedAt) ||
+                (entry.file.isNotEmpty() && current.file != entry.file)
+            ) {
+                // Redownloaded replacement after scan: leave untouched.
+                skipped++
+                continue
+            }
+            if (current.addedAt <= 0L || current.addedAt > nowMs) {
+                skipped++
+                continue
+            }
+            var verifiedLastPlayAt: Long? = null
+            for (id in OfflineStore.stablePlayIds(current)) {
+                val ts = lastPlayedById[id] ?: continue
+                if (verifiedLastPlayAt == null || ts > verifiedLastPlayAt) {
+                    verifiedLastPlayAt = ts
+                }
+            }
+            if (verifiedLastPlayAt != null && (verifiedLastPlayAt > nowMs || nowMs - maxOf(current.addedAt, verifiedLastPlayAt) < STALE_WINDOW_MS)) {
+                skipped++
+                continue
+            }
+
+            val outcome = OfflineStore.removeVerified(
+                trackId = entry.trackId,
+                expectedAddedAt = entry.addedAt.takeIf { it > 0L },
+                expectedFile = entry.file.takeIf { it.isNotEmpty() },
+            )
+            when (outcome.status) {
+                OfflineStore.RemovalStatus.REMOVED -> {
+                    committed++
+                    actualReclaimedBytes += outcome.reclaimedBytes
+                }
+                OfflineStore.RemovalStatus.SKIPPED -> skipped++
+                OfflineStore.RemovalStatus.FAILED -> failed++
+            }
+        }
+        CleanupOutcome(
+            committed = committed,
+            skipped = skipped,
+            failed = failed,
+            actualReclaimedBytes = actualReclaimedBytes,
+        )
     }
 }

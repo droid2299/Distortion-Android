@@ -46,4 +46,5 @@
     <string name="hygiene_cat_stale_protected">Pobrane chronione — wymagane pełne skanowanie</string>
     <string name="hygiene_cat_media_permission_denied">Pominięto — brak uprawnień do plików audio</string>
     <string name="hygiene_cat_source_unavailable">Pominięto — nie można bezpiecznie odczytać źródła</string>
+    <string name="hygiene_cleaned_summary_toast">%1$d usunięto · %2$d pominięto · %3$d błędów</string>
 </resources>
