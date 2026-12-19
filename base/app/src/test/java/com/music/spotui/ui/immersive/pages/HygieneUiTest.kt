@@ -366,4 +366,55 @@ class HygieneUiTest {
         // Rows are hoisted into LazyColumn items so the 300th row is not eagerly composed while at top.
         rule.onNodeWithText("Track 300 · Big Mix").assertDoesNotExist()
     }
+
+    @Test
+    fun bug026B_coordinatorCancelsSupersededScanClearsBusyInFinallyAndPublishesLatestMode() = kotlinx.coroutines.runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val published = mutableListOf<HygieneReport>()
+        val busyStates = mutableListOf<Boolean>()
+        var isGuest = true
+        var mediaPerm = true
+        var firstCancelled = false
+
+        val coordinator = HygieneScanCoordinator(
+            scope = this,
+            currentIsGuest = { isGuest },
+            checkMediaPermission = { mediaPerm },
+            runScan = { guestMode, refresh ->
+                org.junit.Assert.assertTrue(refresh)
+                if (guestMode) {
+                    try {
+                        gate.await()
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        firstCancelled = true
+                        throw ce
+                    }
+                }
+                HygieneReport(
+                    duplicatePlaylistTracks = emptyList(),
+                    missingPlaylistEntries = emptyList(),
+                    staleDownloads = emptyList(),
+                    duplicateLocalFiles = emptyList(),
+                    scannedPlaylists = if (guestMode) 1 else 2,
+                    scannedDownloads = 0,
+                    scannedLocalFiles = if (guestMode) 1 else 5,
+                )
+            },
+            onScanningChanged = { busyStates += it },
+            onReportPublished = { published += it },
+        )
+
+        // Start slow guest scan, then supersede with signed-in scan -> first scan must be cancelled.
+        val firstJob = coordinator.trigger(refresh = true)
+        kotlinx.coroutines.yield()
+        isGuest = false
+        val secondJob = coordinator.trigger(refresh = true)
+        secondJob.join()
+        firstJob.join()
+
+        org.junit.Assert.assertTrue("Superseded scan must be cancelled", firstCancelled)
+        assertEquals(1, published.size)
+        assertEquals(5, published.single().scannedLocalFiles)
+        org.junit.Assert.assertFalse("Busy flag must be cleared in finally", busyStates.last())
+    }
 }
