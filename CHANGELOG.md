@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.3.1
+
+- **Google Cast & Spotify Connect reliability (#87):** Fixed Cast device playback handoff and session reliability reported by users.
+- **Data Safety, Account Isolation & Encrypted Backup Hardening:** Enforced strict Spotify account owner verification on restore, isolated Guest and Signed-In listening histories across account switches and logouts, preserved shared local playlist edits during Guest Replace restores, added strict pre-write validation with atomic rollback/recovery fences, and ensured durable playlist writes with no false save success.
+- **Safer, Faster On-Device Library Hygiene:** Split exact-URI duplicates from possible matches (preserving studio vs. live/remix versions), required authoritative missing-file verification before offering to prune links (defaulting all selections unchecked), enforced an exact 60-day recency window with separate playback-start tracking for stale offline downloads, moved batch cleanups off the UI thread with lazy lists and live progress, reported exact committed/skipped/failed counts with double-submit protection, and ensured explicit rescans refresh MediaStore and recheck permissions cleanly.
+
+Spotify playback still uses the existing Web Player. Catalogue availability depends on Spotify and requires an up-to-date Android System WebView. No DRM, licensing or playback-engine changes are included.
+
 ## 1.3.0
 
 - **100% On-Device AI Suite (Signed-In & Guest parity):** Added local Daily Mixes & Time-of-Day Daylist, **Distortion Wrapped** (7-slide animated story + 1080×1920 PNG share card), **Smart Vibe Flow** (energy-curve DJ, Match Vibe, skip-aware shuffle), **On-Device Audio Mood Tagging & Moods Browser**, and **On-Device AI DJ** with Android AICore / **Gemini Nano** integration on supported Pixel & Android devices.

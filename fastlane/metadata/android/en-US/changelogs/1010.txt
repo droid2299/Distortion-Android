@@ -1,0 +1,4 @@
+- Fixed Google Cast playback handoff (#87)
+- Hardened Encrypted Backup & Restore with strict account isolation, pre-write validation, and atomic rollback
+- Safer Library Hygiene: separates exact URI duplicates from possible matches, preserves live/remix versions, and verifies missing files before pruning
+- Exact 60-day recency window for stale offline downloads with off-main-thread batch cleanup, live progress, and instant MediaStore rescan
