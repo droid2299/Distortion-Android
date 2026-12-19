@@ -318,4 +318,52 @@ class HygieneUiTest {
         // Double-submit for the same scan generation must be disabled until a fresh report arrives.
         rule.onNodeWithText("Remove selected (1)").assertIsNotEnabled()
     }
+
+    @Test
+    fun bug025B_displaysCleanupProgressAndRendersLargeLazyList() {
+        val largeDups = (1..300).map { i ->
+            DuplicatePlaylistEntry(
+                playlistId = "p1",
+                playlistName = "Big Mix",
+                itemKey = "k_$i",
+                title = "Track $i",
+                artist = "Artist",
+                uri = "file:///music/dup.flac",
+                occurrenceIndex = i + 1,
+                matchKind = DuplicateMatchKind.EXACT_URI,
+            )
+        }
+        val report = HygieneReport(
+            duplicatePlaylistTracks = largeDups,
+            missingPlaylistEntries = emptyList(),
+            staleDownloads = emptyList(),
+            duplicateLocalFiles = emptyList(),
+            scannedPlaylists = 1,
+            scannedDownloads = 0,
+            scannedLocalFiles = 1,
+            scanGeneration = 9L,
+        )
+
+        rule.setContent {
+            MaterialTheme {
+                ImmersiveHygieneContent(
+                    report = report,
+                    scanning = false,
+                    cleaning = true,
+                    cleanupProgress = 120 to 300,
+                    isGuest = true,
+                    onBack = {},
+                    onRescan = {},
+                    onCleanDuplicates = {},
+                    onPruneMissing = {},
+                    onCleanStaleDownloads = {},
+                )
+            }
+        }
+
+        // Progress banner must show live batch progress.
+        rule.onNodeWithText("120 / 300").assertIsDisplayed()
+        // Rows are hoisted into LazyColumn items so the 300th row is not eagerly composed while at top.
+        rule.onNodeWithText("Track 300 · Big Mix").assertDoesNotExist()
+    }
 }

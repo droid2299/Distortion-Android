@@ -631,39 +631,43 @@ object LibraryHygieneEngine {
         }
 
     /**
-     * Safe user-triggered cleanup: removes only confirmed selected duplicate occurrence keys after
-     * rechecking playlist/occurrence identity and verifying durable persistence.
+     * Safe user-triggered cleanup: removes confirmed selected duplicate occurrence keys in AT MOST
+     * ONE serialized playlist snapshot off the main thread.
      */
-    suspend fun cleanDuplicatePlaylistEntries(entries: List<DuplicatePlaylistEntry>): CleanupOutcome =
-        withContext(Dispatchers.IO) {
-            var committed = 0
-            var skipped = 0
-            var failed = 0
-            for (entry in entries) {
-                when (LocalPlaylists.removeVerified(entry.playlistId, entry.itemKey, expectedUri = entry.uri.takeIf { it.isNotBlank() })) {
-                    LocalPlaylists.RemovalStatus.REMOVED -> committed++
-                    LocalPlaylists.RemovalStatus.SKIPPED -> skipped++
-                    LocalPlaylists.RemovalStatus.FAILED -> failed++
-                }
-            }
-            CleanupOutcome(committed = committed, skipped = skipped, failed = failed)
+    suspend fun cleanDuplicatePlaylistEntries(
+        entries: List<DuplicatePlaylistEntry>,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+    ): CleanupOutcome = withContext(Dispatchers.IO) {
+        if (entries.isEmpty()) return@withContext CleanupOutcome()
+        onProgress?.invoke(0, entries.size)
+        val requests = entries.map {
+            LocalPlaylists.RemovalRequest(
+                playlistId = it.playlistId,
+                itemKey = it.itemKey,
+                expectedUri = it.uri.takeIf { u -> u.isNotBlank() },
+            )
         }
+        val batch = LocalPlaylists.removeBatchVerified(requests)
+        onProgress?.invoke(entries.size, entries.size)
+        CleanupOutcome(committed = batch.committed, skipped = batch.skipped, failed = batch.failed)
+    }
 
     /**
      * Safe user-triggered cleanup: re-queries each entry's URI presence immediately before
-     * pruning and removes ONLY entries confirmed [UriPresence.MISSING] with verified persistence.
-     * Entries whose re-check returns [UriPresence.EXISTS] or [UriPresence.UNKNOWN], or whose
-     * occurrence key is already gone, are counted as skipped and preserved.
+     * pruning and removes ONLY entries confirmed [UriPresence.MISSING] in AT MOST ONE serialized
+     * playlist snapshot off the main thread.
      */
     suspend fun cleanMissingPlaylistEntries(
         context: Context,
         entries: List<MissingPlaylistEntry>,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
         uriPresence: (String) -> UriPresence = { uriStr -> checkUriPresence(context, uriStr) },
     ): CleanupOutcome = withContext(Dispatchers.IO) {
-        var committed = 0
+        if (entries.isEmpty()) return@withContext CleanupOutcome()
+        val confirmedRequests = ArrayList<LocalPlaylists.RemovalRequest>(entries.size)
         var skipped = 0
-        var failed = 0
-        for (entry in entries) {
+        for ((idx, entry) in entries.withIndex()) {
+            onProgress?.invoke(idx, entries.size)
             if (entry.presence != UriPresence.MISSING) {
                 skipped++
                 continue
@@ -677,23 +681,31 @@ object LibraryHygieneEngine {
                 skipped++
                 continue
             }
-            when (LocalPlaylists.removeVerified(entry.playlistId, entry.itemKey, expectedUri = entry.uri)) {
-                LocalPlaylists.RemovalStatus.REMOVED -> committed++
-                LocalPlaylists.RemovalStatus.SKIPPED -> skipped++
-                LocalPlaylists.RemovalStatus.FAILED -> failed++
-            }
+            confirmedRequests += LocalPlaylists.RemovalRequest(
+                playlistId = entry.playlistId,
+                itemKey = entry.itemKey,
+                expectedUri = entry.uri,
+            )
         }
-        CleanupOutcome(committed = committed, skipped = skipped, failed = failed)
+        val batch = LocalPlaylists.removeBatchVerified(confirmedRequests)
+        onProgress?.invoke(entries.size, entries.size)
+        CleanupOutcome(
+            committed = batch.committed,
+            skipped = skipped + batch.skipped,
+            failed = batch.failed,
+        )
     }
 
     /**
      * Safe user-triggered cleanup: rechecks download identity (`addedAt`/`file`), active playback,
-     * and fresh listening history / playback starts immediately before removing each stale download.
-     * Returns exact committed/skipped/failed counts and verified reclaimed bytes.
+     * and fresh listening history / playback starts immediately before removing stale downloads in
+     * a single verified index snapshot with recoverable pending file removals.
      */
     suspend fun cleanStaleDownloads(
         context: Context,
         entries: List<StaleDownloadEntry>,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ): CleanupOutcome = withContext(Dispatchers.IO) {
         if (entries.isEmpty()) return@withContext CleanupOutcome()
         val nowMs = clockForTest?.invoke() ?: System.currentTimeMillis()
@@ -720,11 +732,8 @@ object LibraryHygieneEngine {
             recordPlay(id, startAtMs)
         }
 
-        var committed = 0
+        val eligibleRequests = ArrayList<OfflineStore.RemovalRequest>(entries.size)
         var skipped = 0
-        var failed = 0
-        var actualReclaimedBytes = 0L
-
         for (entry in entries) {
             if (entry.trackId in activeIds) {
                 skipped++
@@ -757,26 +766,28 @@ object LibraryHygieneEngine {
                 skipped++
                 continue
             }
-
-            val outcome = OfflineStore.removeVerified(
+            eligibleRequests += OfflineStore.RemovalRequest(
                 trackId = entry.trackId,
                 expectedAddedAt = entry.addedAt.takeIf { it > 0L },
                 expectedFile = entry.file.takeIf { it.isNotEmpty() },
             )
-            when (outcome.status) {
-                OfflineStore.RemovalStatus.REMOVED -> {
-                    committed++
-                    actualReclaimedBytes += outcome.reclaimedBytes
-                }
-                OfflineStore.RemovalStatus.SKIPPED -> skipped++
-                OfflineStore.RemovalStatus.FAILED -> failed++
-            }
         }
+
+        if (eligibleRequests.isEmpty()) {
+            onProgress?.invoke(entries.size, entries.size)
+            return@withContext CleanupOutcome(skipped = skipped)
+        }
+
+        val batch = OfflineStore.removeBatchVerified(
+            requests = eligibleRequests,
+            isCancelled = isCancelled,
+            onProgress = onProgress,
+        )
         CleanupOutcome(
-            committed = committed,
-            skipped = skipped,
-            failed = failed,
-            actualReclaimedBytes = actualReclaimedBytes,
+            committed = batch.committed,
+            skipped = skipped + batch.skipped,
+            failed = batch.failed,
+            actualReclaimedBytes = batch.actualReclaimedBytes,
         )
     }
 }

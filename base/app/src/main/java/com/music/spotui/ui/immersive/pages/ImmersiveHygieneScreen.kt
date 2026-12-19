@@ -1,6 +1,7 @@
 package com.music.spotui.ui.immersive.pages
 
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +34,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -93,6 +97,7 @@ fun ImmersiveHygieneScreen(
     var report by remember { mutableStateOf<HygieneReport?>(null) }
     var scanning by remember { mutableStateOf(true) }
     var cleaning by remember { mutableStateOf(false) }
+    var cleanupProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
     fun triggerScan() {
         scope.launch {
@@ -116,15 +121,19 @@ fun ImmersiveHygieneScreen(
         Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
     }
 
-    fun runCleanup(block: suspend () -> CleanupOutcome) {
+    fun runCleanup(total: Int, block: suspend ((Int, Int) -> Unit) -> CleanupOutcome) {
         if (cleaning) return
         cleaning = true
+        cleanupProgress = 0 to total
         scope.launch {
             try {
-                val outcome = block()
+                val outcome = block { done, count ->
+                    cleanupProgress = done to count
+                }
                 showOutcomeToast(outcome)
             } finally {
                 cleaning = false
+                cleanupProgress = null
             }
             triggerScan()
         }
@@ -138,17 +147,24 @@ fun ImmersiveHygieneScreen(
         report = report,
         scanning = scanning,
         cleaning = cleaning,
+        cleanupProgress = cleanupProgress,
         isGuest = isGuest,
         onBack = { navController.popBackStack() },
         onRescan = { if (!cleaning) triggerScan() },
         onCleanDuplicates = { selected ->
-            runCleanup { LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selected) }
+            runCleanup(selected.size) { onProgress ->
+                LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selected, onProgress = onProgress)
+            }
         },
         onPruneMissing = { selected ->
-            runCleanup { LibraryHygieneEngine.cleanMissingPlaylistEntries(ctx, selected) }
+            runCleanup(selected.size) { onProgress ->
+                LibraryHygieneEngine.cleanMissingPlaylistEntries(ctx, selected, onProgress = onProgress)
+            }
         },
         onCleanStaleDownloads = { selected ->
-            runCleanup { LibraryHygieneEngine.cleanStaleDownloads(ctx, selected) }
+            runCleanup(selected.size) { onProgress ->
+                LibraryHygieneEngine.cleanStaleDownloads(ctx, selected, onProgress = onProgress)
+            }
         },
     )
 }
@@ -159,6 +175,7 @@ internal fun ImmersiveHygieneContent(
     report: HygieneReport?,
     scanning: Boolean,
     cleaning: Boolean = false,
+    cleanupProgress: Pair<Int, Int>? = null,
     isGuest: Boolean,
     onBack: () -> Unit,
     onRescan: () -> Unit,
@@ -195,6 +212,14 @@ internal fun ImmersiveHygieneContent(
     val unknownDurationLabel = stringResource(R.string.hygiene_dup_duration_unknown)
     val exactBadge = stringResource(R.string.hygiene_dup_badge_exact)
     val possibleBadge = stringResource(R.string.hygiene_dup_badge_possible)
+    val exactHeader = stringResource(R.string.hygiene_dup_section_exact)
+    val possibleHeader = stringResource(R.string.hygiene_dup_section_possible)
+    val dupTitle = stringResource(R.string.hygiene_cat_duplicates)
+    val missingTitle = stringResource(R.string.hygiene_cat_missing)
+    val staleTitle = stringResource(R.string.hygiene_cat_stale)
+    val cleanLabel = stringResource(R.string.hygiene_cat_clean)
+    val sourceUnavailableLabel = stringResource(R.string.hygiene_cat_source_unavailable)
+    val staleProtectedLabel = stringResource(R.string.hygiene_cat_stale_protected)
 
     pendingCleanup?.let { pending ->
         val bodyText = when (pending) {
@@ -263,6 +288,79 @@ internal fun ImmersiveHygieneContent(
             },
         )
     }
+
+        val dupRows = remember(report, exactBadge, possibleBadge, unknownDurationLabel, exactHeader, possibleHeader) {
+            if (report == null) emptyList()
+            else buildList {
+                report.exactDuplicatePlaylistTracks.forEachIndexed { idx, entry ->
+                    add(
+                        SelectableHygieneRow(
+                            id = "${entry.playlistId}:${entry.itemKey}",
+                            label = "${entry.title} · ${entry.playlistName}",
+                            detail = formatDuplicateDetail(entry, exactBadge, unknownDurationLabel),
+                            sectionHeader = if (idx == 0) exactHeader else null,
+                        ),
+                    )
+                }
+                report.possibleDuplicatePlaylistTracks.forEachIndexed { idx, entry ->
+                    add(
+                        SelectableHygieneRow(
+                            id = "${entry.playlistId}:${entry.itemKey}",
+                            label = "${entry.title} · ${entry.playlistName}",
+                            detail = formatDuplicateDetail(entry, possibleBadge, unknownDurationLabel),
+                            sectionHeader = if (idx == 0) possibleHeader else null,
+                        ),
+                    )
+                }
+            }
+        }
+        val verifiedMissing = remember(report) {
+            report?.missingPlaylistEntries?.filter { it.presence == UriPresence.MISSING }.orEmpty()
+        }
+        val missingRows = remember(verifiedMissing) {
+            verifiedMissing.map {
+                SelectableHygieneRow("${it.playlistId}:${it.itemKey}", "${it.title} · ${it.playlistName}")
+            }
+        }
+        val staleRows = remember(report) {
+            report?.staleDownloads?.map {
+                SelectableHygieneRow(it.trackId, "${it.title} · ${formatMegabytes(it.bytes)} (${it.ageDays}d)")
+            }.orEmpty()
+        }
+
+        val dupSubtitle = when {
+            report == null -> cleanLabel
+            report.scanHealth.playlists != HygieneSourceHealth.OK -> sourceUnavailableLabel
+            report.duplicatePlaylistTracks.isEmpty() -> cleanLabel
+            report.exactDuplicatePlaylistTracks.isNotEmpty() && report.possibleDuplicatePlaylistTracks.isNotEmpty() ->
+                stringResource(
+                    R.string.hygiene_cat_duplicates_split,
+                    report.exactDuplicatePlaylistTracks.size,
+                    report.possibleDuplicatePlaylistTracks.size,
+                )
+            report.exactDuplicatePlaylistTracks.isNotEmpty() ->
+                stringResource(R.string.hygiene_cat_duplicates_count, report.exactDuplicatePlaylistTracks.size)
+            else ->
+                stringResource(R.string.hygiene_cat_possible_duplicates_count, report.possibleDuplicatePlaylistTracks.size)
+        }
+
+        val missingSubtitle = when {
+            report == null -> cleanLabel
+            report.scanHealth.playlists != HygieneSourceHealth.OK -> sourceUnavailableLabel
+            verifiedMissing.isEmpty() -> cleanLabel
+            else -> stringResource(R.string.hygiene_cat_missing_count, verifiedMissing.size)
+        }
+
+        val staleSubtitle = when {
+            report == null -> cleanLabel
+            !report.scanHealth.staleEvidenceTrusted -> staleProtectedLabel
+            report.staleDownloads.isEmpty() -> cleanLabel
+            else -> stringResource(
+                R.string.hygiene_cat_stale_count,
+                report.staleDownloads.size,
+                formatMegabytes(report.reclaimableBytes),
+            )
+        }
 
     ImmersivePage(
         title = stringResource(R.string.hygiene_title),
@@ -420,137 +518,139 @@ internal fun ImmersiveHygieneContent(
             }
         }
 
-        if (report != null) {
-            item(key = "hygiene:duplicates") {
-                val exactDups = report.exactDuplicatePlaylistTracks
-                val possibleDups = report.possibleDuplicatePlaylistTracks
-                val exactHeader = stringResource(R.string.hygiene_dup_section_exact)
-                val possibleHeader = stringResource(R.string.hygiene_dup_section_possible)
-                val rows = buildList {
-                    exactDups.forEachIndexed { idx, entry ->
-                        add(
-                            SelectableHygieneRow(
-                                id = "${entry.playlistId}:${entry.itemKey}",
-                                label = "${entry.title} · ${entry.playlistName}",
-                                detail = formatDuplicateDetail(entry, exactBadge, unknownDurationLabel),
-                                sectionHeader = if (idx == 0) exactHeader else null,
-                            ),
-                        )
-                    }
-                    possibleDups.forEachIndexed { idx, entry ->
-                        add(
-                            SelectableHygieneRow(
-                                id = "${entry.playlistId}:${entry.itemKey}",
-                                label = "${entry.title} · ${entry.playlistName}",
-                                detail = formatDuplicateDetail(entry, possibleBadge, unknownDurationLabel),
-                                sectionHeader = if (idx == 0) possibleHeader else null,
-                            ),
-                        )
+        if (cleaning || cleanupProgress != null) {
+            item(key = "hygiene:progress") {
+                val (done, total) = cleanupProgress ?: (0 to 0)
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = scheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Immersive.Gutter, vertical = 6.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.hygiene_confirm_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onSecondaryContainer,
+                            )
+                            if (total > 0) {
+                                Text(
+                                    text = "$done / $total",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = scheme.onSecondaryContainer,
+                                )
+                            }
+                        }
+                        if (total > 0) {
+                            LinearProgressIndicator(
+                                progress = { (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
                     }
                 }
-                val chosen = report.duplicatePlaylistTracks.filter { "${it.playlistId}:${it.itemKey}" in selectedDupIds }
-                HygieneCategoryCard(
-                    icon = Icons.Rounded.LibraryMusic,
-                    title = stringResource(R.string.hygiene_cat_duplicates),
-                    subtitle = when {
-                        report.scanHealth.playlists != HygieneSourceHealth.OK ->
-                            stringResource(R.string.hygiene_cat_source_unavailable)
-                        report.duplicatePlaylistTracks.isEmpty() -> stringResource(R.string.hygiene_cat_clean)
-                        exactDups.isNotEmpty() && possibleDups.isNotEmpty() -> stringResource(
-                            R.string.hygiene_cat_duplicates_split,
-                            exactDups.size,
-                            possibleDups.size,
-                        )
-                        exactDups.isNotEmpty() -> stringResource(R.string.hygiene_cat_duplicates_count, exactDups.size)
-                        else -> stringResource(R.string.hygiene_cat_possible_duplicates_count, possibleDups.size)
-                    },
-                    selectableRows = rows,
-                    selectedIds = selectedDupIds,
-                    onToggleRow = { id ->
-                        selectedDupIds = if (id in selectedDupIds) selectedDupIds - id else selectedDupIds + id
-                    },
-                    actionLabel = if (report.duplicatePlaylistTracks.isNotEmpty()) {
-                        stringResource(R.string.hygiene_action_remove_duplicates, chosen.size)
-                    } else null,
-                    actionEnabled = chosen.isNotEmpty() && !cleaning && !submittedForReport,
-                    onAction = {
-                        if (chosen.isNotEmpty() && !cleaning && !submittedForReport) {
-                            pendingCleanup = PendingHygieneCleanup.Duplicates(chosen, report.scanGeneration)
-                        }
-                    },
-                )
             }
+        }
 
-            item(key = "hygiene:missing") {
-                val verifiedMissing = report.missingPlaylistEntries.filter { it.presence == UriPresence.MISSING }
-                val chosen = verifiedMissing.filter { "${it.playlistId}:${it.itemKey}" in selectedMissingIds }
-                HygieneCategoryCard(
-                    icon = Icons.Rounded.BrokenImage,
-                    title = stringResource(R.string.hygiene_cat_missing),
-                    subtitle = when {
-                        report.scanHealth.playlists != HygieneSourceHealth.OK ->
-                            stringResource(R.string.hygiene_cat_source_unavailable)
-                        verifiedMissing.isEmpty() ->
-                            stringResource(R.string.hygiene_cat_clean)
-                        else ->
-                            stringResource(R.string.hygiene_cat_missing_count, verifiedMissing.size)
-                    },
-                    selectableRows = verifiedMissing.map {
-                        SelectableHygieneRow("${it.playlistId}:${it.itemKey}", "${it.title} · ${it.playlistName}")
-                    },
-                    selectedIds = selectedMissingIds,
-                    onToggleRow = { id ->
-                        selectedMissingIds = if (id in selectedMissingIds) selectedMissingIds - id else selectedMissingIds + id
-                    },
-                    actionLabel = if (verifiedMissing.isNotEmpty()) {
-                        stringResource(R.string.hygiene_action_prune_missing, chosen.size)
-                    } else null,
-                    actionEnabled = chosen.isNotEmpty() && !cleaning && !submittedForReport,
-                    onAction = {
-                        if (chosen.isNotEmpty() && !cleaning && !submittedForReport) {
-                            pendingCleanup = PendingHygieneCleanup.Missing(chosen, report.scanGeneration)
-                        }
-                    },
-                )
-            }
+        if (report != null) {
+            hygieneLazyCategorySection(
+                sectionKey = "hygiene:duplicates",
+                icon = Icons.Rounded.LibraryMusic,
+                title = dupTitle,
+                subtitle = dupSubtitle,
+                selectableRows = dupRows,
+                isRowSelected = { it in selectedDupIds },
+                onToggleRow = { id ->
+                    selectedDupIds = if (id in selectedDupIds) selectedDupIds - id else selectedDupIds + id
+                },
+                actionLabel = {
+                    if (report.duplicatePlaylistTracks.isNotEmpty()) {
+                        val count = report.duplicatePlaylistTracks.count { "${it.playlistId}:${it.itemKey}" in selectedDupIds }
+                        stringResource(R.string.hygiene_action_remove_duplicates, count)
+                    } else null
+                },
+                actionEnabled = {
+                    val hasSelection = report.duplicatePlaylistTracks.any { "${it.playlistId}:${it.itemKey}" in selectedDupIds }
+                    hasSelection && !cleaning && !submittedForReport
+                },
+                onAction = {
+                    val chosen = report.duplicatePlaylistTracks.filter { "${it.playlistId}:${it.itemKey}" in selectedDupIds }
+                    if (chosen.isNotEmpty() && !cleaning && !submittedForReport) {
+                        pendingCleanup = PendingHygieneCleanup.Duplicates(chosen, report.scanGeneration)
+                    }
+                },
+            )
+
+            hygieneLazyCategorySection(
+                sectionKey = "hygiene:missing",
+                icon = Icons.Rounded.BrokenImage,
+                title = missingTitle,
+                subtitle = missingSubtitle,
+                selectableRows = missingRows,
+                isRowSelected = { it in selectedMissingIds },
+                onToggleRow = { id ->
+                    selectedMissingIds = if (id in selectedMissingIds) selectedMissingIds - id else selectedMissingIds + id
+                },
+                actionLabel = {
+                    if (verifiedMissing.isNotEmpty()) {
+                        val count = verifiedMissing.count { "${it.playlistId}:${it.itemKey}" in selectedMissingIds }
+                        stringResource(R.string.hygiene_action_prune_missing, count)
+                    } else null
+                },
+                actionEnabled = {
+                    val hasSelection = verifiedMissing.any { "${it.playlistId}:${it.itemKey}" in selectedMissingIds }
+                    hasSelection && !cleaning && !submittedForReport
+                },
+                onAction = {
+                    val chosen = verifiedMissing.filter { "${it.playlistId}:${it.itemKey}" in selectedMissingIds }
+                    if (chosen.isNotEmpty() && !cleaning && !submittedForReport) {
+                        pendingCleanup = PendingHygieneCleanup.Missing(chosen, report.scanGeneration)
+                    }
+                },
+            )
 
             if (!isGuest) {
-                item(key = "hygiene:stale") {
-                    val chosen = report.staleDownloads.filter { it.trackId in selectedStaleIds }
-                    val chosenBytes = chosen.sumOf { it.bytes.coerceAtLeast(0L) }
-                    HygieneCategoryCard(
-                        icon = Icons.Rounded.DeleteSweep,
-                        title = stringResource(R.string.hygiene_cat_stale),
-                        subtitle = when {
-                            !report.scanHealth.staleEvidenceTrusted ->
-                                stringResource(R.string.hygiene_cat_stale_protected)
-                            report.staleDownloads.isEmpty() ->
-                                stringResource(R.string.hygiene_cat_clean)
-                            else ->
-                                stringResource(
-                                    R.string.hygiene_cat_stale_count,
-                                    report.staleDownloads.size,
-                                    formatMegabytes(report.reclaimableBytes),
-                                )
-                        },
-                        selectableRows = report.staleDownloads.map {
-                            SelectableHygieneRow(it.trackId, "${it.title} · ${formatMegabytes(it.bytes)} (${it.ageDays}d)")
-                        },
-                        selectedIds = selectedStaleIds,
-                        onToggleRow = { id ->
-                            selectedStaleIds = if (id in selectedStaleIds) selectedStaleIds - id else selectedStaleIds + id
-                        },
-                        actionLabel = if (report.staleDownloads.isNotEmpty() && report.scanHealth.staleEvidenceTrusted) {
+                hygieneLazyCategorySection(
+                    sectionKey = "hygiene:stale",
+                    icon = Icons.Rounded.DeleteSweep,
+                    title = staleTitle,
+                    subtitle = staleSubtitle,
+                    selectableRows = staleRows,
+                    isRowSelected = { it in selectedStaleIds },
+                    onToggleRow = { id ->
+                        selectedStaleIds = if (id in selectedStaleIds) selectedStaleIds - id else selectedStaleIds + id
+                    },
+                    actionLabel = {
+                        if (report.staleDownloads.isNotEmpty() && report.scanHealth.staleEvidenceTrusted) {
+                            val chosen = report.staleDownloads.filter { it.trackId in selectedStaleIds }
+                            val chosenBytes = chosen.sumOf { it.bytes.coerceAtLeast(0L) }
                             stringResource(R.string.hygiene_action_free_storage, chosen.size, formatMegabytes(chosenBytes))
-                        } else null,
-                        actionEnabled = chosen.isNotEmpty() && report.scanHealth.staleEvidenceTrusted && !cleaning && !submittedForReport,
-                        onAction = {
-                            if (chosen.isNotEmpty() && report.scanHealth.staleEvidenceTrusted && !cleaning && !submittedForReport) {
-                                pendingCleanup = PendingHygieneCleanup.StaleDownloads(chosen, report.scanGeneration)
-                            }
-                        },
-                    )
-                }
+                        } else null
+                    },
+                    actionEnabled = {
+                        val hasSelection = report.staleDownloads.any { it.trackId in selectedStaleIds }
+                        hasSelection && report.scanHealth.staleEvidenceTrusted && !cleaning && !submittedForReport
+                    },
+                    onAction = {
+                        val chosen = report.staleDownloads.filter { it.trackId in selectedStaleIds }
+                        if (chosen.isNotEmpty() && report.scanHealth.staleEvidenceTrusted && !cleaning && !submittedForReport) {
+                            pendingCleanup = PendingHygieneCleanup.StaleDownloads(chosen, report.scanGeneration)
+                        }
+                    },
+                )
             }
 
             item(key = "hygiene:local-dupes") {
@@ -603,6 +703,174 @@ internal fun ImmersiveHygieneContent(
                             color = scheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Hoists selectable hygiene rows directly into [LazyListScope] items so large libraries (hundreds
+ * or thousands of candidates) compose lazily without measuring every row upfront on the UI thread.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private fun LazyListScope.hygieneLazyCategorySection(
+    sectionKey: String,
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selectableRows: List<SelectableHygieneRow>,
+    isRowSelected: (String) -> Boolean,
+    onToggleRow: (String) -> Unit,
+    actionLabel: @Composable () -> String?,
+    actionEnabled: () -> Boolean,
+    onAction: () -> Unit,
+) {
+    if (selectableRows.isEmpty()) {
+        item(key = sectionKey) {
+            HygieneCategoryCard(
+                icon = icon,
+                title = title,
+                subtitle = subtitle,
+                actionLabel = null,
+                onAction = {},
+            )
+        }
+        return
+    }
+
+    item(key = "$sectionKey:header") {
+        val scheme = MaterialTheme.colorScheme
+        val badgeShape = MaterialShapes.Pill.toShape()
+        Surface(
+            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+            color = scheme.surfaceContainerHigh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = Immersive.Gutter, end = Immersive.Gutter, top = 6.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = badgeShape,
+                    color = scheme.secondaryContainer,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = scheme.onSecondaryContainer,
+                        modifier = Modifier.padding(9.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.onSurface,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+
+    items(
+        items = selectableRows,
+        key = { "$sectionKey:row:${it.id}" },
+    ) { row ->
+        val scheme = MaterialTheme.colorScheme
+        val checked = isRowSelected(row.id)
+        Surface(
+            color = scheme.surfaceContainerHigh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Immersive.Gutter),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 18.dp)) {
+                if (row.sectionHeader != null) {
+                    Text(
+                        text = row.sectionHeader,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.primary,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onToggleRow(row.id) }
+                        .padding(vertical = 2.dp),
+                ) {
+                    Checkbox(
+                        checked = checked,
+                        onCheckedChange = { onToggleRow(row.id) },
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = row.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurface.copy(alpha = if (checked) 0.92f else 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (row.detail != null) {
+                            Text(
+                                text = row.detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    item(key = "$sectionKey:footer") {
+        val scheme = MaterialTheme.colorScheme
+        val interaction = remember { MutableInteractionSource() }
+        val label = actionLabel()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = Immersive.Gutter, end = Immersive.Gutter, bottom = 6.dp)
+                .background(
+                    color = scheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp, bottomStart = 26.dp, bottomEnd = 26.dp),
+                )
+                .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 18.dp),
+        ) {
+            if (label != null) {
+                val enabled = actionEnabled()
+                Button(
+                    onClick = onAction,
+                    enabled = enabled,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = scheme.primary,
+                        contentColor = scheme.onPrimary,
+                    ),
+                    interactionSource = interaction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .expressivePress(interaction, enabled = enabled),
+                ) {
+                    Text(label, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -750,8 +1018,7 @@ private fun HygieneCategoryCard(
                     interactionSource = interaction,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
-                        .expressivePress(interaction),
+                        .height(42.dp),
                 ) {
                     Text(actionLabel, fontWeight = FontWeight.Bold)
                 }

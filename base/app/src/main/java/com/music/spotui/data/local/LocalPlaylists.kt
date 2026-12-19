@@ -258,6 +258,20 @@ object LocalPlaylists {
         FAILED,
     }
 
+    data class RemovalRequest(
+        val playlistId: String,
+        val itemKey: String,
+        val expectedUri: String? = null,
+    )
+
+    data class BatchRemovalOutcome(
+        val committed: Int = 0,
+        val skipped: Int = 0,
+        val failed: Int = 0,
+    )
+
+    private class NoOpBatchException(val skipped: Int) : RuntimeException()
+
     fun remove(id: String, key: String) =
         update { pl, _ -> pl[id]?.let { pl[id] = it.copy(items = it.items.filterNot { i -> i.key == key }) } }
 
@@ -292,6 +306,59 @@ object LocalPlaylists {
                 RemovalStatus.REMOVED
             }
         }.getOrElse { RemovalStatus.FAILED }
+    }
+
+    /**
+     * Applies a keyed removal set in AT MOST ONE serialized disk snapshot off the main thread.
+     * Rechecks each occurrence's presence and optional URI identity under lock; skips absent or
+     * changed rows without rewriting disk if nothing is eligible.
+     */
+    internal fun removeBatchVerified(requests: List<RemovalRequest>): BatchRemovalOutcome {
+        if (requests.isEmpty()) return BatchRemovalOutcome()
+        val unreadable = synchronized(lock) {
+            ensureLoaded()
+            readFailed
+        }
+        if (unreadable) return BatchRemovalOutcome(failed = requests.size)
+
+        return try {
+            commitDurable(allowOverwriteAfterReadError = false, bypassFence = false) { pl, _ ->
+                val seen = HashSet<Pair<String, String>>(requests.size)
+                val keysToRemoveByPlaylist = LinkedHashMap<String, MutableSet<String>>()
+                var committed = 0
+                var skipped = 0
+
+                for (req in requests) {
+                    val pair = req.playlistId to req.itemKey
+                    if (!seen.add(pair)) {
+                        skipped++
+                        continue
+                    }
+                    val playlist = pl[req.playlistId]
+                    val item = playlist?.items?.firstOrNull { it.key == req.itemKey }
+                    if (item == null || (!req.expectedUri.isNullOrBlank() && item.uri.trim() != req.expectedUri.trim())) {
+                        skipped++
+                        continue
+                    }
+                    keysToRemoveByPlaylist.getOrPut(req.playlistId) { HashSet() }.add(req.itemKey)
+                    committed++
+                }
+
+                if (committed == 0) {
+                    throw NoOpBatchException(skipped)
+                }
+
+                for ((playlistId, removeKeys) in keysToRemoveByPlaylist) {
+                    val existing = pl[playlistId] ?: continue
+                    pl[playlistId] = existing.copy(items = existing.items.filterNot { it.key in removeKeys })
+                }
+                BatchRemovalOutcome(committed = committed, skipped = skipped, failed = 0)
+            }
+        } catch (noOp: NoOpBatchException) {
+            BatchRemovalOutcome(committed = 0, skipped = noOp.skipped, failed = 0)
+        } catch (_: Throwable) {
+            BatchRemovalOutcome(committed = 0, skipped = 0, failed = requests.size)
+        }
     }
 
     /** Moves one occurrence without affecting identical tracks elsewhere in the list. */
