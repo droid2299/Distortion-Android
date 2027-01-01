@@ -81,6 +81,8 @@ test("previews, motion, theme and APK selection work across screen sizes", async
   offline = true;
   await page.goto(site + "/index.html?offline#ai");
   assert.equal(await page.locator("#ai").evaluate((el) => el.open), true);
+  await page.press("#ai summary", "Enter");
+  assert.equal(await page.locator("details[open]").count(), 0);
   await page.click("#privacy summary");
   assert.equal(await page.locator("details[open]").count(), 1);
   assert.match(

@@ -165,8 +165,8 @@ preview.src = images[1];
 items.forEach(
   (el, i) =>
     (el.querySelector("summary").onclick = (e) => {
-      e.preventDefault();
       if (el.open) return;
+      e.preventDefault();
       items.forEach((d) => (d.open = d === el));
       preview.src = images[i + 1];
       preview.alt = names[i + 1];
@@ -187,7 +187,7 @@ items.forEach(
 
 function openAnchor() {
   const target = document.getElementById(location.hash.slice(1));
-  if (target?.matches("details")) target.querySelector("summary").click();
+  if (target?.matches("details:not([open])")) target.querySelector("summary").click();
 }
 window.addEventListener("hashchange", openAnchor);
 openAnchor();
