@@ -74,4 +74,35 @@ class AdRecoveryRulesTest {
         assertEquals(listOf("t:c"), AdRecoveryRules.requeued(q, playing = "t:a", has = listOf("t:b", "t:b")))
         assertEquals(listOf("t:b", "t:b", "t:c"), AdRecoveryRules.requeued(q, playing = "t:a", has = emptyList()))
     }
+
+    @Test fun issue115_remotePausedAdNeverTrapsUserSongPicksAndStuckLocalAdWakesRecovery() {
+        // Foreign CAST_AUDIO device holding a paused ad (Issue #115): user pick on phone plays now.
+        assertEquals(
+            AdRecoveryRules.PickDuringAd.PLAY_NOW,
+            AdRecoveryRules.pickDuringAd(remoteActive = true, mirroring = false, adBufferingOrPaused = true, adElapsedMs = 500L),
+        )
+        assertEquals(
+            AdRecoveryRules.PickDuringAd.PLAY_NOW,
+            AdRecoveryRules.pickDuringAd(remoteActive = true, mirroring = false, adBufferingOrPaused = false, adElapsedMs = 500L),
+        )
+        // Local refused/buffering/paused ad: hold pick AND immediately wake recovery watcher.
+        assertEquals(
+            AdRecoveryRules.PickDuringAd.WAKE_RECOVERY_AND_HOLD,
+            AdRecoveryRules.pickDuringAd(remoteActive = false, mirroring = false, adBufferingOrPaused = true, adElapsedMs = 200L),
+        )
+        // Local ad stuck past threshold: wake recovery.
+        assertEquals(
+            AdRecoveryRules.PickDuringAd.WAKE_RECOVERY_AND_HOLD,
+            AdRecoveryRules.pickDuringAd(remoteActive = false, mirroring = false, adBufferingOrPaused = false, adElapsedMs = SpotifyPlayer.AD_STUCK_MS),
+        )
+        // Normal active local ad or mirroring: hold until ad ends.
+        assertEquals(
+            AdRecoveryRules.PickDuringAd.HOLD_FOR_AD_END,
+            AdRecoveryRules.pickDuringAd(remoteActive = false, mirroring = false, adBufferingOrPaused = false, adElapsedMs = 500L),
+        )
+        assertEquals(
+            AdRecoveryRules.PickDuringAd.HOLD_FOR_AD_END,
+            AdRecoveryRules.pickDuringAd(remoteActive = true, mirroring = true, adBufferingOrPaused = true, adElapsedMs = 10_000L),
+        )
+    }
 }
