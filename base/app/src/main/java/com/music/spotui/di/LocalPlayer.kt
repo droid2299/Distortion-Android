@@ -75,6 +75,16 @@ object LocalPlayer {
         // the main player has them and the fade follows its play state.
         .setAudioAttributes(audioAttributes, main && !mirrorActive)
         .setHandleAudioBecomingNoisy(main)
+        .setLoadControl(
+            androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    LocalPlayerResiliencePolicy.MIN_BUFFER_MS,
+                    LocalPlayerResiliencePolicy.MAX_BUFFER_MS,
+                    LocalPlayerResiliencePolicy.BUFFER_FOR_PLAYBACK_MS,
+                    LocalPlayerResiliencePolicy.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                )
+                .build(),
+        )
         .apply { if (main) setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK) }
         // Downloaded songs are encrypted files: the player reads them through the decrypting source.
         // An extension's songs go through the media cache (see ExtStreamCache).
@@ -199,6 +209,7 @@ object LocalPlayer {
             // A station that plays on for a while has its reconnect tries back (see reconnectRadio).
             handler.removeCallbacks(radioSteady)
             if (isPlaying && current()?.isRadio == true) handler.postDelayed(radioSteady, RADIO_STEADY_MS)
+            if (isPlaying) streamNetworkRetries = 0
         }
         override fun onPlaybackSuppressionReasonChanged(reason: Int) =
             log("suppressed: ${if (reason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) "no" else "reason $reason"}")
@@ -240,6 +251,26 @@ object LocalPlayer {
             if (item.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) return
             val t = track ?: return
             val noAudio = com.music.spotui.extensions.AudioRoute.isNoAudio(error)
+            val httpStatus = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
+            // Spotty cellular/network dropout mid-song: reconnect at the saved position with bounded backoff.
+            if (!noAudio &&
+                LocalPlayerResiliencePolicy.isTransientNetworkError(error.errorCode, httpStatus) &&
+                streamNetworkRetries < LocalPlayerResiliencePolicy.STREAM_RECONNECT_MAX_TRIES
+            ) {
+                streamNetworkRetries++
+                val at = p.currentPosition.coerceAtLeast(0L)
+                val waitMs = LocalPlayerResiliencePolicy.backoffMs(streamNetworkRetries)
+                log("${t.title}: transient network error (${error.errorCodeName}), reconnecting at ${at}ms in ${waitMs}ms (try $streamNetworkRetries/${LocalPlayerResiliencePolicy.STREAM_RECONNECT_MAX_TRIES})")
+                handler.postDelayed({
+                    if (exo === p && p.currentMediaItem?.localConfiguration?.uri == item && p.playWhenReady) {
+                        p.seekTo(p.currentMediaItemIndex, at)
+                        p.prepare()
+                        p.play()
+                    }
+                }, waitMs)
+                return
+            }
+            streamNetworkRetries = 0
             // No extension had it (the data source already asked twice): Spotify, no new ask.
             val again = errors.alreadyRetried(item.toString())
             if (!noAudio && !again) {
@@ -1956,6 +1987,7 @@ object LocalPlayer {
      * and drops at once gives up after [RADIO_TRIES] instead of retrying every second for good.
      */
     private var radioRetries = 0
+    private var streamNetworkRetries = 0
     private const val RADIO_TRIES = 5
     private const val RADIO_STEADY_MS = 30_000L
     private val radioSteady = Runnable { radioRetries = 0 }
