@@ -7,12 +7,15 @@ import androidx.compose.runtime.setValue
 import app.myspoti.engine.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.time.Clock
+import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -25,8 +28,8 @@ import java.util.concurrent.TimeUnit
  * - No device ID, no random UUID, no account info, no OS/model fingerprint, no music data.
  * - Deduplication happens strictly on this phone using two local calendar strings
  *   (`last_day` = YYYY-MM-DD, `last_month` = YYYY-MM) that NEVER leave the device.
- * - At most once per UTC day/month, if enabled and an HTTPS endpoint is configured via
- *   [BuildConfig.ANON_COUNTER_URL], sends a ~28-byte JSON body:
+ * - When due, if enabled and an HTTPS endpoint is configured via
+ *   [BuildConfig.ANON_COUNTER_URL], sends a small JSON body:
  *     `{"d":true,"m":false,"v":"1.2"}`
  * - Fails silently when offline or blocked; never retries aggressively or interrupts playback.
  * - Server reference implementation is open-source in `docs/anon_counter_worker.js` and stores
@@ -45,8 +48,12 @@ object AnonymousActiveCounter {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private val VERSION_REGEX = Regex("""(\d+\.\d+)""")
 
+    private val pingLock = Mutex()
+
     private val defaultHttp by lazy {
         com.music.spotui.data.AppHttp.client.newBuilder()
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
             .callTimeout(8, TimeUnit.SECONDS)
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
@@ -164,8 +171,15 @@ object AnonymousActiveCounter {
         )
     }
 
+    /** Retry offline failures on a later foreground check. Never wake a background process. */
+    internal fun nextCheckDelayMs(clock: Clock = Clock.systemUTC()): Long {
+        val now = clock.instant()
+        val midnight = now.atZone(ZoneOffset.UTC).toLocalDate().plusDays(1).atStartOfDay(ZoneOffset.UTC)
+        return Duration.between(now, midnight).toMillis().coerceIn(1_000L, 3_600_000L)
+    }
+
     /**
-     * Sends at most one unlinkable daily/monthly increment ping if enabled, configured, and the
+     * Sends an anonymous daily/monthly increment if enabled, configured, and the
      * UTC day or month has rolled over since the last successful ping.
      *
      * Returns true if a ping succeeded, false if skipped, opted out, unconfigured, or failed.
@@ -178,31 +192,35 @@ object AnonymousActiveCounter {
         rawVersion: String = BuildConfig.VERSION_NAME,
         allowHttpForTest: Boolean = false,
     ): Boolean = withContext(Dispatchers.IO) {
-        val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!sp.getBoolean(KEY_ENABLED, true)) return@withContext false
-        if (!isAllowedEndpoint(endpoint, allowHttpForTest = allowHttpForTest)) return@withContext false
+        // Serialize the read, request and marker update across overlapping foreground hosts.
+        pingLock.withLock {
+            val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (!sp.getBoolean(KEY_NOTICE_DISMISSED, false)) return@withLock false
+            if (!sp.getBoolean(KEY_ENABLED, true)) return@withLock false
+            if (!isAllowedEndpoint(endpoint, allowHttpForTest = allowHttpForTest)) return@withLock false
 
-        val today = LocalDate.now(clock.withZone(ZoneOffset.UTC))
-        val lastDay = sp.getString(KEY_LAST_DAY, "").orEmpty()
-        val lastMonth = sp.getString(KEY_LAST_MONTH, "").orEmpty()
-        val payload = buildPayload(lastDay, lastMonth, today, rawVersion) ?: return@withContext false
+            val today = LocalDate.now(clock.withZone(ZoneOffset.UTC))
+            val lastDay = sp.getString(KEY_LAST_DAY, "").orEmpty()
+            val lastMonth = sp.getString(KEY_LAST_MONTH, "").orEmpty()
+            val payload = buildPayload(lastDay, lastMonth, today, rawVersion) ?: return@withLock false
 
-        val ok = runCatching {
-            val req = Request.Builder()
-                .url(endpoint.trim())
-                .header("User-Agent", "Distortion")
-                .post(payload.toJson().toRequestBody(JSON_MEDIA))
-                .build()
-            httpClient.newCall(req).execute().use { resp -> resp.isSuccessful }
-        }.getOrDefault(false)
+            val ok = runCatching {
+                val req = Request.Builder()
+                    .url(endpoint.trim())
+                    .header("User-Agent", "Distortion")
+                    .post(payload.toJson().toRequestBody(JSON_MEDIA))
+                    .build()
+                httpClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+            }.getOrDefault(false)
 
-        if (ok) {
-            sp.edit().apply {
-                if (payload.daily) putString(KEY_LAST_DAY, today.format(DAY_FMT))
-                if (payload.monthly) putString(KEY_LAST_MONTH, today.format(MONTH_FMT))
-                putLong(KEY_LAST_PING_AT, clock.millis())
-            }.apply()
+            if (ok) {
+                sp.edit().apply {
+                    if (payload.daily) putString(KEY_LAST_DAY, today.format(DAY_FMT))
+                    if (payload.monthly) putString(KEY_LAST_MONTH, today.format(MONTH_FMT))
+                    putLong(KEY_LAST_PING_AT, clock.millis())
+                }.commit()
+            }
+            ok
         }
-        ok
     }
 }
