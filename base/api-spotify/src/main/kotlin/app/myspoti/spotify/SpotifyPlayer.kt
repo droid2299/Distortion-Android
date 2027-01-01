@@ -542,6 +542,29 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     /**
+     * Hard reset invoked when the user taps "Restart the player" (Issue #115):
+     * clears trapped ad flags, held picks, and stale intent so the restarted page never stays
+     * locked behind an old ad break or foreign CAST_AUDIO state.
+     */
+    fun resetForManualRestart() {
+        bridge.logger?.invoke("manual player restart: clearing trapped ad and pending pick state")
+        _adPlaying.value = false
+        _stalled.value = false
+        adState = null
+        adStateAt = 0L
+        adSince = 0L
+        adsOffSent = false
+        adMuteTries = 0
+        pickBeforeAd = null
+        pickAfterPause = null
+        pickAfterReload = null
+        onwardAfterPausedAd = null
+        intent = null
+        pausedByUser = false
+        wake.trySend(Unit)
+    }
+
+    /**
      * Reloads the page and waits until it is ready again; nothing is played. For a page whose
      * Spotify Connect layer hangs (a transfer from a device that went away never ends).
      */

@@ -2696,6 +2696,24 @@ object SongPlayer {
         }
     }
 
+    /**
+     * Manual "Restart the player" recovery (Issue #115): clears trapped ad/pick state, invalidates
+     * stale remote/device caches, and reloads the Web Player host cleanly.
+     */
+    fun restartPlayer() {
+        app.myspoti.host.android.Logbook.log("restartPlayer: resetting trapped ad/device state and reloading host")
+        MyspotiRuntime.spotify.player.resetForManualRestart()
+        devicesFreshUntil = 0L
+        _activeDevice.value = null
+        chosenRemote = null
+        bufferingState.value = false
+        adState.value = false
+        pendingTrackId = null
+        pendingItemUri = null
+        pendingUntil = 0L
+        MyspotiRuntime.host.reload()
+    }
+
     /** Move playback to [device] (Spotify Connect transfer). */
     fun transferTo(device: ConnectDevice) {
         Haptics.confirm()
