@@ -1,3 +1,5 @@
+import { addUtcDays, validateSnapshot, monthMetrics, rollingAverage } from "./stats-model.js";
+
 (() => {
   "use strict";
 
@@ -104,20 +106,6 @@
   });
 
   /* ---------------- UTC Date Helpers (No local TZ drift) ---------------- */
-  function todayUtc() {
-    return new Date().toISOString().slice(0, 10);
-  }
-
-  function currentMonthUtc() {
-    return new Date().toISOString().slice(0, 7);
-  }
-
-  function addUtcDays(isoDay, deltaDays) {
-    const [y, m, d] = isoDay.split("-").map(Number);
-    const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
-    return dt.toISOString().slice(0, 10);
-  }
-
   function formatShortUtcDate(isoDay) {
     const [y, m, d] = isoDay.split("-").map(Number);
     const dt = new Date(Date.UTC(y, m - 1, d));
@@ -158,7 +146,10 @@
 
   /* ---------------- Data Fetching ---------------- */
   async function loadStats() {
+    if (els.refreshBtn.disabled) return;
     els.refreshBtn.disabled = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
     els.liveDot.dataset.state = "loading";
     els.statusChip.textContent = "Syncing…";
 
@@ -166,25 +157,17 @@
       const response = await fetch(ENDPOINT, {
         headers: { Accept: "application/json" },
         cache: "no-cache",
+        signal: controller.signal,
       });
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
-      const data = await response.json();
-      if (!data || typeof data !== "object") {
-        throw new Error("Invalid payload");
-      }
-
-      state.raw = {
-        dau: data.dau && typeof data.dau === "object" ? data.dau : {},
-        mau: data.mau && typeof data.mau === "object" ? data.mau : {},
-        versions: data.versions && typeof data.versions === "object" ? data.versions : {},
-        generated_at: typeof data.generated_at === "string" ? data.generated_at : new Date().toISOString(),
-      };
-
+      const data = validateSnapshot(await response.json());
+      const followLatest = !state.raw || state.selectedMonth === getSortedMonths()[0];
+      state.raw = data;
       const months = getSortedMonths();
-      if (!state.selectedMonth || !months.includes(state.selectedMonth)) {
-        state.selectedMonth = months[0] || currentMonthUtc();
+      if (followLatest || !months.includes(state.selectedMonth)) {
+        state.selectedMonth = months[0];
       }
 
       els.errorBanner.hidden = true;
@@ -196,10 +179,12 @@
       renderAll();
     } catch (err) {
       els.liveDot.dataset.state = "error";
-      els.statusChip.textContent = "Offline";
+      els.body.classList.remove("is-loading");
+      els.statusChip.textContent = state.raw ? "Stale · " + state.raw.generated_at.slice(0, 16).replace("T", " ") + " UTC" : "Unavailable";
       els.errorMessage.textContent = `Unable to fetch live counts (${err.message}).`;
       els.errorBanner.hidden = false;
     } finally {
+      clearTimeout(timeout);
       els.refreshBtn.disabled = false;
     }
   }
@@ -210,7 +195,7 @@
       const m = key.split(":")[0];
       if (m) set.add(m);
     }
-    if (set.size === 0) set.add(currentMonthUtc());
+    for (const day of Object.keys(state.raw.dau)) set.add(day.slice(0, 7));
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }
 
@@ -252,40 +237,16 @@
 
   function renderHeroMetrics() {
     const month = state.selectedMonth;
-    const mau = Number(state.raw.mau[month] || 0);
-    const today = todayUtc();
-    const dauMap = state.raw.dau;
+    const { day, daily, monthly, peak, ratio } = monthMetrics(state.raw, month);
+    els.mauValue.textContent = monthly == null ? "—" : numFmt.format(monthly);
+    els.mauCaption.textContent = `Estimated active installs in ${formatMonthLabel(month)} (UTC)`;
+    els.dauTodayValue.textContent = day ? numFmt.format(daily) : "—";
+    els.dauTodayDate.textContent = day ? `${day} UTC` : "No retained daily reports";
+    els.stickinessValue.textContent = ratio == null ? "—" : `${pctFmt.format(ratio)}%`;
+    els.peakDaySub.textContent = peak
+      ? `Peak: ${numFmt.format(state.raw.dau[peak])} on ${formatShortUtcDate(peak)}`
+      : "Peak unavailable";
 
-    // Show today's UTC DAU, or the latest recorded day if today hasn't ticked yet
-    const recordedDays = Object.keys(dauMap).sort();
-    const latestDay = recordedDays.length ? recordedDays[recordedDays.length - 1] : today;
-    const hasToday = Object.prototype.hasOwnProperty.call(dauMap, today);
-    const displayDay = hasToday ? today : latestDay;
-    const displayDau = Number(dauMap[displayDay] || 0);
-
-    els.mauValue.textContent = numFmt.format(mau);
-    els.mauCaption.textContent = `Unique active installs in ${formatMonthLabel(month)} (UTC)`;
-
-    els.dauTodayValue.textContent = numFmt.format(displayDau);
-    els.dauTodayDate.textContent = hasToday ? `${today} · UTC` : `Latest: ${displayDay}`;
-
-    // Peak day within selected month (or overall)
-    let peakDay = null;
-    let peakVal = 0;
-    for (const [day, val] of Object.entries(dauMap)) {
-      if (val > peakVal) {
-        peakVal = val;
-        peakDay = day;
-      }
-    }
-
-    const ratio = mau > 0 ? Math.min(100, (displayDau / mau) * 100) : 0;
-    els.stickinessValue.textContent = mau > 0 ? `${pctFmt.format(ratio)}%` : "—";
-    els.peakDaySub.textContent = peakDay
-      ? `Peak: ${numFmt.format(peakVal)} on ${formatShortUtcDate(peakDay)}`
-      : "Peak: —";
-
-    // Latest version adoption
     const versions = getVersionsForMonth(month);
     const verTotal = versions.reduce((acc, item) => acc + item.count, 0);
     if (versions.length > 0 && verTotal > 0) {
@@ -301,7 +262,10 @@
 
   function renderChart() {
     const days = state.rangeDays;
-    const endDay = todayUtc();
+    const snapshotDay = state.raw.generated_at.slice(0, 10);
+    const [year, month] = state.selectedMonth.split("-").map(Number);
+    const endDay = snapshotDay.startsWith(state.selectedMonth)
+      ? snapshotDay : new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
     const dauMap = state.raw.dau;
     const series = [];
 
@@ -357,17 +321,18 @@
 
     // 2) Line & Area Path
     const coords = series.map((d, i) => ({ x: xFor(i), y: yFor(d.value), ...d }));
-    const linePath = coords
-      .map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
-      .join(" ");
-    const baselineY = (pad.top + plotH).toFixed(1);
-    const areaPath =
-      coords.length > 0
-        ? `${linePath} L${coords[coords.length - 1].x.toFixed(1)},${baselineY} L${coords[0].x.toFixed(1)},${baselineY} Z`
-        : "";
-
-    els.chartLine.setAttribute("d", linePath);
-    els.chartArea.setAttribute("d", areaPath);
+    const segments = [];
+    coords.forEach((point, i) => {
+      if (!point.recorded) return;
+      if (!coords[i - 1]?.recorded) segments.push([]);
+      segments.at(-1).push(point);
+    });
+    const line = points => points.map(({x, y}, i) => `${i ? "L" : "M"}${x},${y}`).join(" ");
+    const bottom = pad.top + plotH;
+    els.chartLine.setAttribute("d", segments.map(line).join(" "));
+    els.chartArea.setAttribute("d", segments.map(points =>
+      `${line(points)} L${points.at(-1).x},${bottom} L${points[0].x},${bottom} Z`
+    ).join(" "));
 
     // 3) X-axis labels (evenly spaced, never colliding)
     els.chartAxes.replaceChildren();
@@ -395,6 +360,7 @@
     // 4) Interactive data points
     els.chartPoints.replaceChildren();
     coords.forEach((pt, idx) => {
+      if (!pt.recorded) return;
       const showBold = pt.value > 0 || days <= 14;
       const circle = svgEl("circle", {
         cx: pt.x,
@@ -414,18 +380,23 @@
       els.chartPoints.appendChild(circle);
     });
 
-    // Default readout to latest non-zero point (or last day)
+    // Default readout to latest reported point, including an explicit zero
     let defaultIdx = coords.length - 1;
     for (let i = coords.length - 1; i >= 0; i--) {
-      if (coords[i].value > 0) {
+      if (coords[i].recorded) {
         defaultIdx = i;
         break;
       }
     }
-    setActiveChartPoint(defaultIdx, coords, pad, plotH);
+    els.chartCrosshair.style.display = segments.length ? "" : "none";
+    if (segments.length) setActiveChartPoint(defaultIdx, coords, pad, plotH);
+    else {
+      els.readoutDate.textContent = "No reports in this window";
+      els.readoutVal.textContent = els.readoutShare.textContent = "";
+    }
 
     const activeDaysCount = series.filter((d) => d.value > 0).length;
-    els.windowSummary.textContent = `${days}D UTC window · ${activeDaysCount} active ${activeDaysCount === 1 ? "day" : "days"}`;
+    els.windowSummary.textContent = `${days}D UTC through ${endDay} · ${activeDaysCount} active ${activeDaysCount === 1 ? "day" : "days"}`;
   }
 
   function setActiveChartPoint(idx, coords, pad, plotH) {
@@ -437,10 +408,10 @@
     els.chartCrosshair.setAttribute("x2", pt.x);
     els.chartCrosshair.setAttribute("y1", pad.top);
     els.chartCrosshair.setAttribute("y2", pad.top + plotH);
-    els.chartCrosshair.hidden = false;
+    els.chartCrosshair.removeAttribute("hidden");
 
     els.chartPoints.querySelectorAll("circle").forEach((c, i) => {
-      c.dataset.active = i === idx ? "true" : "false";
+      c.dataset.active = Number(c.dataset.index) === idx ? "true" : "false";
     });
 
     const monthKey = pt.date.slice(0, 7);
@@ -521,7 +492,7 @@
     els.monthList.replaceChildren();
 
     for (const m of months) {
-      const count = Number(state.raw.mau[m] || 0);
+      const count = state.raw.mau[m];
       const pct = Math.max(4, Math.round((count / maxMau) * 100));
 
       const li = document.createElement("li");
@@ -537,7 +508,7 @@
 
       const val = document.createElement("strong");
       val.className = "num";
-      val.textContent = `${numFmt.format(count)} MAU`;
+      val.textContent = count == null ? "—" : `${numFmt.format(count)} MAU`;
 
       meta.append(label, val);
 
@@ -563,19 +534,8 @@
     return allDates.map((date) => {
       const dau = Number(dauMap[date] || 0);
       const monthMau = Number(state.raw.mau[date.slice(0, 7)] || 0);
-      const share = monthMau > 0 ? (dau / monthMau) * 100 : 0;
-
-      // Rolling 7-day average over UTC calendar window ending on `date`
-      let sum7 = 0;
-      let count7 = 0;
-      for (let i = 0; i < 7; i++) {
-        const d = addUtcDays(date, -i);
-        if (Object.prototype.hasOwnProperty.call(dauMap, d)) {
-          sum7 += Number(dauMap[d] || 0);
-          count7 += 1;
-        }
-      }
-      const avg7 = count7 > 0 ? sum7 / count7 : dau;
+      const share = monthMau > 0 ? (dau / monthMau) * 100 : null;
+      const avg7 = rollingAverage(dauMap, date);
       return { date, dau, share, avg7 };
     });
   }
@@ -587,6 +547,7 @@
     const dir = state.sortDir === "asc" ? 1 : -1;
     rows.sort((a, b) => {
       if (state.sortKey === "date") return a.date.localeCompare(b.date) * dir;
+      if (a[state.sortKey] == null || b[state.sortKey] == null) return Number(a[state.sortKey] == null) - Number(b[state.sortKey] == null);
       return (a[state.sortKey] - b[state.sortKey]) * dir;
     });
 
@@ -631,7 +592,7 @@
       miniBar.className = "mini-bar";
       miniBar.setAttribute("aria-hidden", "true");
       const miniFill = document.createElement("span");
-      miniFill.style.inlineSize = `${Math.max(8, Math.round((row.dau / maxDau) * 100))}%`;
+      miniFill.style.inlineSize = `${Math.max(0, Math.round((row.dau / maxDau) * 100))}%`;
       miniBar.appendChild(miniFill);
       const dauTxt = document.createElement("strong");
       dauTxt.textContent = numFmt.format(row.dau);
@@ -640,11 +601,11 @@
 
       const tdShare = document.createElement("td");
       tdShare.className = "is-num num mono";
-      tdShare.textContent = `${pctFmt.format(row.share)}%`;
+      tdShare.textContent = row.share == null ? "—" : `${pctFmt.format(row.share)}%`;
 
       const tdAvg = document.createElement("td");
       tdAvg.className = "is-num num mono";
-      tdAvg.textContent = decFmt.format(row.avg7);
+      tdAvg.textContent = row.avg7 == null ? "—" : decFmt.format(row.avg7);
 
       tr.append(th, tdDau, tdShare, tdAvg);
       els.ledgerBody.appendChild(tr);
@@ -657,7 +618,9 @@
 
   /* ---------------- Event Wiring ---------------- */
   els.monthSelect.addEventListener("change", (e) => {
+    if (!state.raw) return;
     state.selectedMonth = e.target.value;
+    renderChart();
     renderHeroMetrics();
     renderVersions();
     renderMonthlyHistory();
@@ -667,7 +630,7 @@
     const val = Number(e.target.value);
     if (val === 7 || val === 30 || val === 90) {
       state.rangeDays = val;
-      renderChart();
+      if (state.raw) renderChart();
     }
   });
 
@@ -680,7 +643,7 @@
         state.sortKey = key;
         state.sortDir = "desc";
       }
-      renderLedger();
+      if (state.raw) renderLedger();
     });
   });
 
