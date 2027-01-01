@@ -34,3 +34,34 @@ test("reject empty, stale, future, malformed and negative reports", () => {
   assert.throws(() => validateSnapshot({},now));
   assert.throws(() => validateSnapshot(snapshot,now+300001));
 });
+
+import { githubMetrics, monthlyChange } from "../docs/release-metrics.js";
+
+test("month growth skips open, missing and zero baselines across years", () => {
+  const mau = {"2026-12": 20, "2027-01": 25, "2027-02": 0, "2027-03": 2};
+  assert.equal(monthlyChange(mau, "2027-01", "2027-02"),25);
+  assert.equal(monthlyChange(mau, "2027-01", "2027-01"),null);
+  assert.equal(monthlyChange(mau, "2026-12", "2027-01"),null);
+  assert.equal(monthlyChange(mau, "2027-03", "2027-04"),null);
+});
+
+test("aggregate published stable APK assets across pages exactly once", async () => {
+  const release = {tag_name:"v2", published_at:"2026-12-31T12:00:00Z", assets:[
+    {name:"phone.apk",download_count:3},{name:"TV.APK",download_count:2},{name:"SHA256SUMS",download_count:99},
+  ]};
+  const replies = [
+    {stargazers_count:5,forks_count:2},
+    [release,...Array(99).fill({...release,prerelease:true})],
+    [release,{...release,tag_name:"draft",draft:true},{...release,tag_name:"v1",published_at:"2026-12-01T12:00:00Z"}],
+  ];
+  const data = await githubMetrics(async () => Response.json(replies.shift()));
+  assert.equal(data.downloads,10);
+  assert.equal(data.stars,5);
+  assert.equal(data.forks,2);
+  assert.deepEqual(data.timeline.map(row => row.tag),["v2","v1"]);
+});
+
+test("GitHub errors never become zero downloads", async () => {
+  await assert.rejects(githubMetrics(async () => new Response("",{status:403})));
+  await assert.rejects(githubMetrics(async () => Response.json({})));
+});
