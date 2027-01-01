@@ -5,15 +5,19 @@ Distortion includes an **opt-out, zero-ID anonymous counter** that estimates dai
 ## How It Works
 
 1. **Deduplication stays on your phone:** The app saves two local calendar strings (`last_day` and `last_month`) in private `SharedPreferences`. They never leave the phone.
-2. **One tiny, unlinkable ping per day/month:** When the UTC calendar day or month rolls over (and the feature is enabled), Distortion sends one HTTPS `POST` with an empty/generic `User-Agent: Distortion` and this exact ~28-byte payload:
+2. **Anonymous daily and monthly estimates:** When the UTC calendar day or month rolls over (and the feature is enabled), Distortion sends one HTTPS `POST` with an empty/generic `User-Agent: Distortion` and a small JSON body like this 29-byte example:
    ```json
    {"d":true,"m":true,"v":"1.2"}
    ```
    - `d`: `true` once per UTC day (`+1` to today's active count)
    - `m`: `true` once per UTC month (`+1` to this month's active count)
    - `v`: coarse `major.minor` version only (no build number or beta hash)
-3. **Zero PII & zero identifiers:** No `ANDROID_ID`, no random UUID, no device model, no OS version, no Spotify account or Guest status, and no listening data. Monday's ping and Tuesday's ping from the same phone are completely unlinkable.
-4. **Opt-out anytime:** Users can inspect the exact payload and toggle it off in **Settings → App → Anonymous User Count** (Signed-In) or **Library → Anonymous User Count** (Guest).
+3. **Zero PII & zero identifiers:** No `ANDROID_ID`, no random UUID, no device model, no OS version, no Spotify account or Guest status, and no listening data. Reports contain no persistent identifier. Infrastructure logging depends on the deployment.
+4. **Opt-out anytime:** Users can inspect a sample payload and toggle it off in **Settings → App → Anonymous User Count** (Signed-In) or **Library → Anonymous User Count** (Guest).
+
+The foreground host checks after four seconds, on UTC rollover and at most hourly between rollovers. A successful report suppresses further sends for the same UTC period. Checks are serialized within the Android process. Failed requests leave markers unchanged. A lost response after a successful write can result in a duplicate. Offline use, opt-outs, clock differences, reinstalls and repeated submissions affect these estimates. Version families reflect the first monthly report.
+
+The public endpoint accepts anonymous input. Schema validation cannot authenticate an installation. Monitor aggregate traffic and apply abuse controls at the edge without adding persistent identifiers. Do not use these estimates for billing or unique-person counts. The public timeline retains up to 90 UTC dates including today.
 
 ## Deploying the Free Cloudflare Worker (\$0/month)
 
