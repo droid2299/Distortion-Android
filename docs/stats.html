@@ -12,47 +12,48 @@
       }
     } catch (e) {}
   </script>
-  <title>Distortion — Open Telemetry</title>
+  <title>Distortion — Live Stats</title>
   <meta name="description" content="Estimated active Android installs from anonymous reports. Counts are approximate.">
-  <meta property="og:title" content="Distortion — Open Telemetry">
+  <meta property="og:title" content="Distortion — Live Stats">
   <meta property="og:description" content="Estimated active Android installs from anonymous reports. Counts are approximate.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://droid2299.github.io/Distortion-Android/stats.html">
   <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="fonts.css">
   <style>
     /* ==========================================================================
-       Distortion Open Telemetry — Editorial Design System
+       Distortion Live Stats — Editorial Design System
        System-following light-dark() palette, tabular typography, container queries
        ========================================================================== */
     :root {
       /* Raw color tokens */
-      --bg-light: #f5f5f7;
-      --bg-dark: #08080a;
+      --bg-light: #f7f5ef;
+      --bg-dark: #111311;
       --surface-light: #ffffff;
-      --surface-dark: #111114;
-      --surface-subtle-light: #ececf0;
-      --surface-subtle-dark: #18181d;
-      --nav-bg-light: rgba(245, 245, 247, 0.82);
-      --nav-bg-dark: rgba(10, 10, 13, 0.82);
+      --surface-dark: #191c19;
+      --surface-subtle-light: #edeae1;
+      --surface-subtle-dark: #212421;
+      --nav-bg-light: rgba(247, 245, 239, 0.82);
+      --nav-bg-dark: rgba(17, 19, 17, 0.82);
 
-      --ink-light: #161618;
-      --ink-dark: #f4f4f6;
-      --muted-light: #5c5c63;
-      --muted-dark: #8f8f99;
-      --faint-light: #8a8a94;
-      --faint-dark: #63636e;
+      --ink-light: #1a1a18;
+      --ink-dark: #f7f7ed;
+      --muted-light: #5a5954;
+      --muted-dark: #bbbbb0;
+      --faint-light: #65645d;
+      --faint-dark: #acaca2;
 
       --line-light: rgba(22, 22, 24, 0.10);
       --line-dark: rgba(255, 255, 255, 0.10);
       --line-strong-light: rgba(22, 22, 24, 0.18);
       --line-strong-dark: rgba(255, 255, 255, 0.18);
 
-      --signal-light: #0d7a38;
-      --signal-dark: #25d966;
+      --signal-light: #ba3713;
+      --signal-dark: #c4f762;
       --signal-ink-light: #ffffff;
       --signal-ink-dark: #031c0c;
-      --signal-soft-light: rgba(13, 122, 56, 0.10);
-      --signal-soft-dark: rgba(37, 217, 102, 0.13);
+      --signal-soft-light: rgba(186, 55, 19, 0.10);
+      --signal-soft-dark: rgba(196, 247, 98, 0.13);
 
       --series-2-light: #3b3b42;
       --series-2-dark: #c8c8d2;
@@ -116,8 +117,8 @@
         --series-4: light-dark(var(--series-4-light), var(--series-4-dark));
       }
 
-      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, monospace;
+      --font-sans: Main, -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: Mono, ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, monospace;
 
       --radius-lg: 20px;
       --radius-md: 12px;
@@ -1297,9 +1298,10 @@
 
     /* Skeleton loading state */
     .is-loading .kpi-giant,
-    .is-loading .rail-value {
+    .is-loading .workspace .rail-value {
       opacity: 0.35;
     }
+      #page-title em {font-family:Display, serif; font-weight:400; color:var(--signal); letter-spacing:-.035em;}
   </style>
 </head>
 <body class="is-loading">
@@ -1309,7 +1311,7 @@
         <img src="icon.png" alt="" width="24" height="24">
         <span>Distortion</span>
         <span class="brand-divider" aria-hidden="true">/</span>
-        <span class="brand-section">Open Telemetry</span>
+        <span class="brand-section">Live Stats</span>
       </a>
 
       <nav class="nav-group" aria-label="Primary">
@@ -1348,7 +1350,7 @@
           <span class="live-dot" id="liveDot" data-state="loading" aria-hidden="true"></span>
           <span>OPEN TELEMETRY · ZERO-ID COUNTER</span>
         </p>
-        <h1 id="page-title">Distortion, in real time.</h1>
+        <h1 id="page-title">Distortion <em>in numbers.</em></h1>
         <p class="masthead-lead">
           Estimated activity from participating Android installs. Reinstalls and repeated reports can increase counts. Offline use and opting out can lower them. These figures cannot identify individual people.
         </p>
@@ -1584,7 +1586,7 @@
             </div>
             <div class="spec-row">
               <dt>User control</dt>
-              <dd>One-time opt-out notice before the first ping, plus a live payload inspector in <strong>Settings → App → Anonymous User Count</strong>.</dd>
+              <dd>One-time opt-out notice before the first ping, plus a sample report in <strong>Settings → App → Anonymous User Count</strong> or in <strong>Library → Anonymous User Count</strong> for guests.</dd>
             </div>
           </dl>
         </article>
