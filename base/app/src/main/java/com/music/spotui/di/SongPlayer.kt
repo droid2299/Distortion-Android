@@ -1083,7 +1083,14 @@ object SongPlayer {
                     if (gen != transportGen.get()) return@withLock
                     // A Connect mirror just ended: the page is heard again before this command reaches it.
                     ConnectMirror.awaitEnded()
-                    val checkLater = pullBack && checkAfter && _activeDevice.value == null
+                    val checkLater = PlaybackTakeBackPolicy.shouldDeferTakeBackCheck(
+                        pullBack = pullBack,
+                        checkAfter = checkAfter,
+                        activeRemote = _activeDevice.value != null,
+                        playsElsewhere = MyspotiRuntime.spotify.player.playsElsewhere.value,
+                        adPlaying = MyspotiRuntime.spotify.player.adPlaying.value,
+                        devicesPrimed = devicesFreshUntil > 0L,
+                    )
                     if (pullBack && !checkLater && api.ready.value) takeBackPlayback()
                     // Both may wait (a mirror's end, a device check): the session may have ended meanwhile.
                     if (session != sessionGen.get()) return@withLock
@@ -2641,7 +2648,10 @@ object SongPlayer {
         Log.i(TAG, "device list read in ${System.currentTimeMillis() - started} ms")
         val active = api.devices.devices.value.firstOrNull { it.active }
         _activeDevice.value = active?.takeIf { !it.local }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
-        val remote = _activeDevice.value ?: return
+        val remote = _activeDevice.value ?: run {
+            devicesFreshUntil = SystemClock.elapsedRealtime() + DEVICES_FRESH_MS
+            return
+        }
         if (remote.id == chosenRemote) return
         // A Jam joined here: the music plays on the host's device and the commands go to it (Connect,
         // to the session's device): pulling it back took the host's playback away and broke the Jam.
