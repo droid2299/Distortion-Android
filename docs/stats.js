@@ -618,6 +618,7 @@ import { addUtcDays, validateSnapshot, monthMetrics, rollingAverage } from "./st
 
   /* ---------------- Event Wiring ---------------- */
   els.monthSelect.addEventListener("change", (e) => {
+    if (!state.raw) return;
     state.selectedMonth = e.target.value;
     renderChart();
     renderHeroMetrics();
@@ -629,7 +630,7 @@ import { addUtcDays, validateSnapshot, monthMetrics, rollingAverage } from "./st
     const val = Number(e.target.value);
     if (val === 7 || val === 30 || val === 90) {
       state.rangeDays = val;
-      renderChart();
+      if (state.raw) renderChart();
     }
   });
 
@@ -642,7 +643,7 @@ import { addUtcDays, validateSnapshot, monthMetrics, rollingAverage } from "./st
         state.sortKey = key;
         state.sortDir = "desc";
       }
-      renderLedger();
+      if (state.raw) renderLedger();
     });
   });
 
