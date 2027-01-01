@@ -1046,6 +1046,7 @@ object SongPlayer {
         pullBack: Boolean = true,
         waitReady: Boolean = true,
         checkAfter: Boolean = false,
+        preempt: Boolean = false,
         done: ((ok: Boolean) -> Unit)? = null,
         block: suspend (isLatest: () -> Boolean) -> Unit,
     ) {
@@ -1053,8 +1054,8 @@ object SongPlayer {
         val session = sessionGen.get()
         runningTransport?.let { job ->
             val held = SystemClock.elapsedRealtime() - runningSince
-            if (job.isActive && held >= TRANSPORT_STUCK_MS) {
-                Log.w(TAG, "transport stuck for $held ms: given up for the newer one")
+            if (PlaybackTransportPolicy.shouldCancelInFlight(preempt, job.isActive, held)) {
+                Log.w(TAG, if (preempt) "transport preempted after $held ms by newer pick" else "transport stuck for $held ms: given up for the newer one")
                 job.cancel()
             }
         }
@@ -1132,13 +1133,17 @@ object SongPlayer {
      * (busy, reloading) is sent once more instead of leaving the old song playing.
      */
     private suspend fun playChecked(itemUri: String, isLatest: () -> Boolean, play: suspend () -> Unit) {
+        if (!isLatest()) return
         play()
         repeat(2) { attempt ->
             val moved = kotlinx.coroutines.withTimeoutOrNull(PLAY_CHECK_MS) {
                 Graph.playback.state.first { it?.item?.uri == itemUri || !isLatest() }
             }
             if (moved != null || !isLatest()) return
-            if (attempt == 0) { Log.w(TAG, "play of $itemUri not taken: sent again"); play() }
+            if (attempt == 0 && MyspotiRuntime.host.online.value) {
+                Log.w(TAG, "play of $itemUri not taken: sent again")
+                play()
+            }
         }
     }
 
@@ -1256,8 +1261,19 @@ object SongPlayer {
             else if (sent != null) smartPlayed = ctx
         }
         playedByHand = itemUri
-        markPending(if (episodeId != null) "" else trackId, itemUri)
-        transport { isLatest ->
+        markPending(
+            trackId = if (episodeId != null) "" else trackId,
+            itemUri = itemUri,
+            holdMs = PlaybackTransportPolicy.pendingHoldMs(PENDING_MS, transportInFlight = true),
+        )
+        val deferDeviceCheck = PlaybackTransportPolicy.shouldDeferPlaySongDeviceCheck(
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            devicesFreshUntilMs = devicesFreshUntil,
+            activeRemote = _activeDevice.value != null,
+            playsElsewhere = MyspotiRuntime.spotify.player.playsElsewhere.value,
+            adPlaying = MyspotiRuntime.spotify.player.adPlaying.value,
+        )
+        transport(checkAfter = deferDeviceCheck, preempt = true) { isLatest ->
             playChecked(itemUri, isLatest) {
                 Log.d(TAG, "playing $itemUri in ${ctx ?: "no context"}: ${queueTag()}")
                 if (ctx != null) {
@@ -2641,7 +2657,10 @@ object SongPlayer {
         Log.i(TAG, "device list read in ${System.currentTimeMillis() - started} ms")
         val active = api.devices.devices.value.firstOrNull { it.active }
         _activeDevice.value = active?.takeIf { !it.local }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
-        val remote = _activeDevice.value ?: return
+        val remote = _activeDevice.value ?: run {
+            devicesFreshUntil = SystemClock.elapsedRealtime() + DEVICES_FRESH_MS
+            return
+        }
         if (remote.id == chosenRemote) return
         // A Jam joined here: the music plays on the host's device and the commands go to it (Connect,
         // to the session's device): pulling it back took the host's playback away and broke the Jam.
