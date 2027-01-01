@@ -4,16 +4,8 @@ import android.content.Context
 import com.music.spotui.data.GuestSession
 import com.music.spotui.data.api.SpotifyPlaylistDraft
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.data.local.GuestListening
-import com.music.spotui.data.local.LocalMusic
-import com.music.spotui.data.local.LocalPlaylists
 import com.music.spotui.data.local.LocalTrack
-import com.music.spotui.data.offline.OfflineStore
-import com.music.spotui.di.LocalPlayer
-import com.music.spotui.di.SongPlayer
 import com.music.spotui.extensions.ExtensionAudio
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * Unified playback and playlist-saving helper for on-device mixes & Wrapped playlists.
@@ -110,31 +102,4 @@ object LocalMixPlayback {
     /** Saves [tracks] as a private Spotify playlist (Signed-In mode only). Returns playlist URI or null. */
     suspend fun saveAsSpotifyPlaylist(name: String, tracks: List<DailyMixTrack>): String? =
         saveAsSpotifyPlaylistDetailed(name, tracks)?.uri
-
-    private suspend fun resolveLocalIndex(context: Context): Map<Long, LocalTrack> = withContext(Dispatchers.IO) {
-        val map = LinkedHashMap<Long, LocalTrack>()
-        GuestListening.recent.value.forEach { map[it.id] = it }
-        runCatching { OfflineStore.list().map(OfflineStore::toLocalTrack) }.getOrDefault(emptyList())
-            .forEach { map[it.id] = it }
-        if (LocalMusic.hasPermission(context)) {
-            runCatching { LocalMusic.tracks(context) }.getOrDefault(emptyList())
-                .forEach { map[it.id] = it }
-        }
-        map
-    }
-
-    private fun resolveLocalTrack(track: DailyMixTrack, localById: Map<Long, LocalTrack>): LocalTrack? {
-        track.localTrack?.let { return it }
-        if (track.key.startsWith("local:")) {
-            val id = track.key.removePrefix("local:").toLongOrNull()
-            if (id != null) localById[id]?.let { return it }
-        }
-        if (track.spotifyTrackId.isNotBlank()) {
-            runCatching {
-                OfflineStore.list().firstOrNull { it.trackId == track.spotifyTrackId }
-                    ?.let { OfflineStore.toLocalTrack(it) }
-            }.getOrNull()?.let { return it }
-        }
-        return null
-    }
 }

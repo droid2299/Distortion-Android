@@ -163,7 +163,7 @@ internal fun ImmersiveAiDjScreen(
                     is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
                     PlaybackStartResult.BlockedDataSaver ->
                         Toast.makeText(context, R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
-                    is PlaybackStartResult.Unavailable, is PlaybackStartResult.Failed ->
+                    is PlaybackStartResult.Unavailable, is PlaybackStartResult.TimedOut, is PlaybackStartResult.Failed ->
                         Toast.makeText(context, R.string.ai_dj_play_failed, Toast.LENGTH_SHORT).show()
                 }
             }
@@ -182,7 +182,9 @@ internal fun ImmersiveAiDjScreen(
                         Toast.LENGTH_SHORT,
                     ).show()
                 } else {
-                    Toast.makeText(context, R.string.ai_dj_save_no_local, Toast.LENGTH_SHORT).show()
+                    val hasSaveable = tracks.any { it.localTrack != null || it.spotifyTrackId.isNotBlank() }
+                    val errorRes = if (hasSaveable) R.string.ai_mix_save_failed else R.string.ai_dj_save_no_local
+                    Toast.makeText(context, errorRes, Toast.LENGTH_SHORT).show()
                 }
             }
         },
@@ -460,7 +462,9 @@ internal fun ImmersiveAiDjContent(
                     val remixInteraction = remember { MutableInteractionSource() }
                     val saveInteraction = remember { MutableInteractionSource() }
                     val candidateList = remember(result) { result.tracks.map { it.candidate } }
-                    val hasLocal = remember(candidateList) { candidateList.any { it.localTrack != null } }
+                    val canSaveLocal = remember(candidateList) {
+                        candidateList.any { it.localTrack != null || it.spotifyTrackId.isNotBlank() }
+                    }
                     val artCovers = remember(candidateList) {
                         candidateList.map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(3)
                     }
@@ -584,7 +588,7 @@ internal fun ImmersiveAiDjContent(
                                 ) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.ai_dj_remix_set))
                                 }
-                                if (hasLocal) {
+                                if (canSaveLocal) {
                                     FilledTonalIconButton(
                                         onClick = { onSaveLocal(result.title, candidateList) },
                                         shape = RoundedCornerShape(18.dp),

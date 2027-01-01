@@ -47,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -182,15 +183,18 @@ internal fun ImmersiveDailyMixScreen(
         return
     }
     val nowPlaying = SongPlayer.nowPlaying.value
-    val playingHere = GeneratedSessionTracker.isRevisionActive(
-        mixTitle = currentMix.title,
-        orderedKeys = currentMix.tracks.map { it.key },
-        isLocalActive = LocalPlayer.active.value,
-        localContextName = LocalPlayer.contextName,
-        nowPlayingContextUri = nowPlaying.contextUri,
-        nowPlayingContextName = nowPlaying.contextName,
-        knownContextName = SongPlayer::knownContextName,
-    )
+    val activeTrackedRevision by GeneratedSessionTracker.activeRevisionState.collectAsState()
+    val playingHere = activeTrackedRevision.let {
+        GeneratedSessionTracker.isRevisionActive(
+            mixTitle = currentMix.title,
+            orderedKeys = currentMix.tracks.map { it.key },
+            isLocalActive = LocalPlayer.active.value,
+            localContextName = LocalPlayer.contextName,
+            nowPlayingContextUri = nowPlaying.contextUri,
+            nowPlayingContextName = nowPlaying.contextName,
+            knownContextName = SongPlayer::knownContextName,
+        )
+    }
     ImmersiveDailyMixContent(
         mix = currentMix,
         isGuest = isGuest,
@@ -213,7 +217,7 @@ internal fun ImmersiveDailyMixScreen(
                     is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
                     PlaybackStartResult.BlockedDataSaver ->
                         Toast.makeText(context, R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
-                    is PlaybackStartResult.Unavailable, is PlaybackStartResult.Failed ->
+                    is PlaybackStartResult.Unavailable, is PlaybackStartResult.TimedOut, is PlaybackStartResult.Failed ->
                         Toast.makeText(context, R.string.ai_mix_play_failed, Toast.LENGTH_SHORT).show()
                 }
             }

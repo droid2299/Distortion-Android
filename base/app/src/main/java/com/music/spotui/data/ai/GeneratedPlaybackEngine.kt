@@ -9,12 +9,14 @@ import com.music.spotui.data.local.LocalMusic
 import com.music.spotui.data.local.LocalPlaylists
 import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.di.Graph
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.extensions.ExtensionAudio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -157,6 +159,7 @@ sealed interface PlaybackStartResult {
     data object BlockedDataSaver : PlaybackStartResult
     data class Unavailable(val reason: UnavailableReason) : PlaybackStartResult
     data object Cancelled : PlaybackStartResult
+    data class TimedOut(val engine: String) : PlaybackStartResult
     data class Failed(val message: String) : PlaybackStartResult
 }
 
@@ -335,6 +338,35 @@ object GeneratedPlaybackEngine {
         return true
     }
 
+    private const val PLAYBACK_START_TIMEOUT_MS = 8_000L
+    private const val PLAYBACK_POLL_MS = 50L
+
+    /**
+     * Pure testable bounded startup acknowledgement observer (BUG-041).
+     * Resolves to [PlaybackStartResult.Started], [PlaybackStartResult.Cancelled],
+     * [PlaybackStartResult.TimedOut], or [PlaybackStartResult.Failed] within [timeoutMs].
+     */
+    internal suspend fun awaitStartupAck(
+        sessionRevision: String,
+        engine: String,
+        isCurrent: () -> Boolean,
+        isConfirmed: () -> Boolean,
+        failureMessage: () -> String? = { null },
+        timeoutMs: Long = PLAYBACK_START_TIMEOUT_MS,
+        pollIntervalMs: Long = PLAYBACK_POLL_MS,
+    ): PlaybackStartResult {
+        var elapsed = 0L
+        while (true) {
+            if (!isCurrent()) return PlaybackStartResult.Cancelled
+            failureMessage()?.let { return PlaybackStartResult.Failed(it) }
+            if (isConfirmed()) return PlaybackStartResult.Started(sessionRevision, engine)
+            if (elapsed >= timeoutMs) return PlaybackStartResult.TimedOut(engine)
+            val step = pollIntervalMs.coerceAtMost(timeoutMs - elapsed).coerceAtLeast(1L)
+            delay(step)
+            elapsed += step
+        }
+    }
+
     /** Pure planning function — zero Android/player side effects; fully unit-testable. */
     fun plan(
         mixTitle: String,
@@ -343,6 +375,7 @@ object GeneratedPlaybackEngine {
         resolvedLocals: List<LocalTrack?>,
         isGuest: Boolean,
         dataSaverActive: Boolean = false,
+        canonicalRevisionKeys: List<String> = tracks.map { it.key },
         catalogueTrack: (GeneratedTrackItem, Int) -> LocalTrack = { item, index ->
             ExtensionAudio.localTrack(item.toSongsModel(index))
         },
@@ -354,7 +387,7 @@ object GeneratedPlaybackEngine {
             return GeneratedPlaybackPlan.Unavailable(UnavailableReason.SELECTION_UNAVAILABLE)
         }
 
-        val revision = GeneratedSessionTracker.computeRevision(mixTitle, tracks.map { it.key })
+        val revision = GeneratedSessionTracker.computeRevision(mixTitle, canonicalRevisionKeys)
         val picked = tracks[selectedIndex]
         val pickedLocal = resolvedLocals[selectedIndex]?.takeIf { it.uri.scheme != ExtensionAudio.SCHEME }
 
@@ -488,6 +521,7 @@ object GeneratedPlaybackEngine {
     ): PlaybackStartResult {
         if (tracks.isEmpty()) return PlaybackStartResult.Unavailable(UnavailableReason.EMPTY)
         val token = dispatchSeq.incrementAndGet()
+        val canonicalKeys = tracks.map { it.key }
         val ordered = if (shuffle && tracks.size > 1) tracks.shuffled() else tracks
         val safeIndex = startIndex.coerceIn(ordered.indices)
 
@@ -502,6 +536,7 @@ object GeneratedPlaybackEngine {
             resolvedLocals = resolved,
             isGuest = isGuest,
             dataSaverActive = dataSaverActive,
+            canonicalRevisionKeys = canonicalKeys,
         )
 
         return dispatchPlan(context, plan, token)
@@ -523,32 +558,53 @@ object GeneratedPlaybackEngine {
             }
 
             is GeneratedPlaybackPlan.LocalQueue -> {
-                withContext(Dispatchers.Main) {
-                    if (dispatchSeq.get() != token) return@withContext PlaybackStartResult.Cancelled
-                    GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision)
-                    withGeneratedDispatch {
-                        LocalPlayer.play(plan.tracks, plan.startIndex, shuffle = false, context = plan.mixTitle)
-                    }
-                    PlaybackStartResult.Started(plan.sessionRevision, engine = "local")
+                val launchError = withContext(Dispatchers.Main) {
+                    if (dispatchSeq.get() != token) return@withContext null
+                    runCatching {
+                        GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision)
+                        withGeneratedDispatch {
+                            LocalPlayer.play(plan.tracks, plan.startIndex, shuffle = false, context = plan.mixTitle)
+                        }
+                    }.exceptionOrNull()?.message
                 }
+                if (launchError != null) return PlaybackStartResult.Failed(launchError)
+                awaitStartupAck(
+                    sessionRevision = plan.sessionRevision,
+                    engine = "local",
+                    isCurrent = { dispatchSeq.get() == token },
+                    isConfirmed = { LocalPlayer.active.value && LocalPlayer.contextName == plan.mixTitle },
+                )
             }
 
             is GeneratedPlaybackPlan.SpotifyQueue -> {
-                withContext(Dispatchers.Main) {
-                    if (dispatchSeq.get() != token) return@withContext PlaybackStartResult.Cancelled
-                    GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision)
-                    SongPlayer.registerContextName(plan.contextUri, plan.mixTitle)
-                    withGeneratedDispatch {
-                        SongPlayer.playSong(
-                            song = plan.selected.url,
-                            context = context,
-                            contextUri = plan.contextUri,
-                            order = plan.order,
-                            songs = plan.songs,
-                        )
-                    }
-                    PlaybackStartResult.Started(plan.sessionRevision, engine = "spotify")
+                val launchError = withContext(Dispatchers.Main) {
+                    if (dispatchSeq.get() != token) return@withContext null
+                    runCatching {
+                        GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision)
+                        SongPlayer.registerContextName(plan.contextUri, plan.mixTitle)
+                        withGeneratedDispatch {
+                            SongPlayer.playSong(
+                                song = plan.selected.url,
+                                context = context,
+                                contextUri = plan.contextUri,
+                                order = plan.order,
+                                songs = plan.songs,
+                            )
+                        }
+                    }.exceptionOrNull()?.message
                 }
+                if (launchError != null) return PlaybackStartResult.Failed(launchError)
+                awaitStartupAck(
+                    sessionRevision = plan.sessionRevision,
+                    engine = "spotify",
+                    isCurrent = { dispatchSeq.get() == token },
+                    isConfirmed = {
+                        val np = SongPlayer.nowPlaying.value
+                        np.uri == plan.selected.url ||
+                            (Graph.currentSongState.playingState.value &&
+                                (np.contextName == plan.mixTitle || SongPlayer.knownContextName(np.contextUri) == plan.mixTitle))
+                    },
+                )
             }
 
             is GeneratedPlaybackPlan.MixedQueue -> {
@@ -574,34 +630,55 @@ object GeneratedPlaybackEngine {
         return when (entry) {
             is MixedQueueEntry.Local -> {
                 val contiguousLocals = (index..runEnd).map { (plan.entries[it] as MixedQueueEntry.Local).track }
-                withContext(Dispatchers.Main) {
-                    if (dispatchSeq.get() != token) return@withContext PlaybackStartResult.Cancelled
-                    GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision, plan, index, runEnd)
-                    withGeneratedDispatch {
-                        LocalPlayer.play(contiguousLocals, 0, shuffle = false, context = plan.mixTitle)
-                    }
-                    PlaybackStartResult.Started(plan.sessionRevision, engine = "mixed-local")
+                val launchError = withContext(Dispatchers.Main) {
+                    if (dispatchSeq.get() != token) return@withContext null
+                    runCatching {
+                        GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision, plan, index, runEnd)
+                        withGeneratedDispatch {
+                            LocalPlayer.play(contiguousLocals, 0, shuffle = false, context = plan.mixTitle)
+                        }
+                    }.exceptionOrNull()?.message
                 }
+                if (launchError != null) return PlaybackStartResult.Failed(launchError)
+                awaitStartupAck(
+                    sessionRevision = plan.sessionRevision,
+                    engine = "mixed-local",
+                    isCurrent = { dispatchSeq.get() == token },
+                    isConfirmed = { LocalPlayer.active.value && LocalPlayer.contextName == plan.mixTitle },
+                )
             }
 
             is MixedQueueEntry.Spotify -> {
                 val contiguousSongs = (index..runEnd).map { (plan.entries[it] as MixedQueueEntry.Spotify).song }
                 val order = contiguousSongs.map { it.url }
-                withContext(Dispatchers.Main) {
-                    if (dispatchSeq.get() != token) return@withContext PlaybackStartResult.Cancelled
-                    GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision, plan, index, runEnd)
-                    SongPlayer.registerContextName(entry.song.url, plan.mixTitle)
-                    withGeneratedDispatch {
-                        SongPlayer.playSong(
-                            song = entry.song.url,
-                            context = context,
-                            contextUri = entry.song.url,
-                            order = order,
-                            songs = contiguousSongs,
-                        )
-                    }
-                    PlaybackStartResult.Started(plan.sessionRevision, engine = "mixed-spotify")
+                val launchError = withContext(Dispatchers.Main) {
+                    if (dispatchSeq.get() != token) return@withContext null
+                    runCatching {
+                        GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision, plan, index, runEnd)
+                        SongPlayer.registerContextName(entry.song.url, plan.mixTitle)
+                        withGeneratedDispatch {
+                            SongPlayer.playSong(
+                                song = entry.song.url,
+                                context = context,
+                                contextUri = entry.song.url,
+                                order = order,
+                                songs = contiguousSongs,
+                            )
+                        }
+                    }.exceptionOrNull()?.message
                 }
+                if (launchError != null) return PlaybackStartResult.Failed(launchError)
+                awaitStartupAck(
+                    sessionRevision = plan.sessionRevision,
+                    engine = "mixed-spotify",
+                    isCurrent = { dispatchSeq.get() == token },
+                    isConfirmed = {
+                        val np = SongPlayer.nowPlaying.value
+                        np.uri == entry.song.url ||
+                            (Graph.currentSongState.playingState.value &&
+                                (np.contextName == plan.mixTitle || SongPlayer.knownContextName(np.contextUri) == plan.mixTitle))
+                    },
+                )
             }
         }
     }

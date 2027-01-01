@@ -117,7 +117,7 @@ internal fun ImmersiveMoodsScreen(
                     is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
                     PlaybackStartResult.BlockedDataSaver ->
                         Toast.makeText(context, R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
-                    is PlaybackStartResult.Unavailable, is PlaybackStartResult.Failed ->
+                    is PlaybackStartResult.Unavailable, is PlaybackStartResult.TimedOut, is PlaybackStartResult.Failed ->
                         Toast.makeText(context, R.string.moods_play_failed, Toast.LENGTH_SHORT).show()
                 }
             }

@@ -3,8 +3,10 @@ package com.music.spotui.data.ai
 import android.net.Uri
 import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.local.LocalTrack
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -262,5 +264,92 @@ class GeneratedPlaybackEngineTest {
             dataSaverActive = true,
         )
         assertTrue(localAllowed is GeneratedPlaybackPlan.LocalQueue)
+    }
+
+    @Test
+    fun bug013_shuffledMixKeepsCanonicalRevisionActiveAndClearResetsStateFlow() {
+        GeneratedSessionTracker.clear()
+        val canonicalKeys = listOf("a", "b", "c")
+        val shuffledItems = listOf(spItem("c"), spItem("a"), spItem("b"))
+        val shuffledPlan = GeneratedPlaybackEngine.plan(
+            mixTitle = "Daily Mix 1",
+            tracks = shuffledItems,
+            selectedIndex = 0,
+            resolvedLocals = listOf(null, null, null),
+            isGuest = false,
+            canonicalRevisionKeys = canonicalKeys,
+        ) as GeneratedPlaybackPlan.SpotifyQueue
+
+        GeneratedSessionTracker.markStarted("Daily Mix 1", shuffledPlan.sessionRevision)
+        assertEquals(shuffledPlan.sessionRevision, GeneratedSessionTracker.activeRevisionState.value)
+        assertTrue(
+            "Shuffled Daily Mix must still match the screen's canonical track revision",
+            GeneratedSessionTracker.isRevisionActive(
+                mixTitle = "Daily Mix 1",
+                orderedKeys = canonicalKeys,
+                isLocalActive = false,
+                localContextName = "",
+                nowPlayingContextUri = "spotify:track:c",
+                nowPlayingContextName = "Daily Mix 1",
+                knownContextName = { "Daily Mix 1" },
+            ),
+        )
+
+        GeneratedSessionTracker.clear()
+        assertNull(GeneratedSessionTracker.activeRevisionState.value)
+    }
+
+    @Test
+    fun bug041_awaitStartupAckResolvesStartedCancelledTimedOutAndFailed() = runBlocking {
+        // 1. Confirmed startup resolves to Started
+        var polls = 0
+        val started = GeneratedPlaybackEngine.awaitStartupAck(
+            sessionRevision = "rev1",
+            engine = "spotify",
+            isCurrent = { true },
+            isConfirmed = { ++polls >= 2 },
+            timeoutMs = 200L,
+            pollIntervalMs = 5L,
+        )
+        assertEquals(PlaybackStartResult.Started("rev1", "spotify"), started)
+
+        // 2. Superseded by newer tap resolves immediately to Cancelled
+        var current = true
+        var cancelPolls = 0
+        val cancelled = GeneratedPlaybackEngine.awaitStartupAck(
+            sessionRevision = "rev1",
+            engine = "spotify",
+            isCurrent = {
+                if (++cancelPolls >= 2) current = false
+                current
+            },
+            isConfirmed = { false },
+            timeoutMs = 200L,
+            pollIntervalMs = 5L,
+        )
+        assertEquals(PlaybackStartResult.Cancelled, cancelled)
+
+        // 3. Unconfirmed playback resolves cleanly to TimedOut within bounded timeout
+        val timedOut = GeneratedPlaybackEngine.awaitStartupAck(
+            sessionRevision = "rev1",
+            engine = "spotify",
+            isCurrent = { true },
+            isConfirmed = { false },
+            timeoutMs = 25L,
+            pollIntervalMs = 5L,
+        )
+        assertEquals(PlaybackStartResult.TimedOut("spotify"), timedOut)
+
+        // 4. Reported player failure resolves immediately to Failed
+        val failed = GeneratedPlaybackEngine.awaitStartupAck(
+            sessionRevision = "rev1",
+            engine = "local",
+            isCurrent = { true },
+            isConfirmed = { false },
+            failureMessage = { "Audio sink error" },
+            timeoutMs = 200L,
+            pollIntervalMs = 5L,
+        )
+        assertEquals(PlaybackStartResult.Failed("Audio sink error"), failed)
     }
 }
