@@ -1507,8 +1507,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             }
             adState = s
             adStateAt = System.currentTimeMillis()
-            if (!_adPlaying.value) wake.trySend(Unit)
+            val wasAd = _adPlaying.value
             _adPlaying.value = true
+            if (!wasAd) wake.trySend(Unit)
             intent = intent?.copy(adSeen = true)
             _state.value = lastTrackState?.copy(isBuffering = true) ?: s.copy(item = null)
             showIntent()

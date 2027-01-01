@@ -38,4 +38,19 @@ internal object PlaybackTransportPolicy {
      */
     fun pendingHoldMs(defaultHoldMs: Long, transportInFlight: Boolean): Long =
         if (transportInFlight) maxOf(defaultHoldMs, PENDING_SLOW_NETWORK_MS) else defaultHoldMs
+
+    /**
+     * Whether `playChecked()` should resend `play()` and wait for a second verification window:
+     * only on the first missed check when the request is still latest AND the device is online.
+     * Returning `false` exits immediately instead of hanging offline for another 4s.
+     */
+    fun shouldRetryPlayCheck(attempt: Int, isLatest: Boolean, isOnline: Boolean): Boolean =
+        attempt == 0 && isLatest && isOnline
+
+    /**
+     * Whether `takeBackPlayback()` may stamp `devicesFreshUntil`: ONLY when the refresh itself
+     * succeeded and confirmed no remote device is active (never when refresh timed out or failed).
+     */
+    fun shouldMarkDevicesFresh(refreshSucceeded: Boolean, hasRemoteActive: Boolean): Boolean =
+        refreshSucceeded && !hasRemoteActive
 }

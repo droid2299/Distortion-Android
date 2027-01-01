@@ -209,7 +209,7 @@ object LocalPlayer {
             // A station that plays on for a while has its reconnect tries back (see reconnectRadio).
             handler.removeCallbacks(radioSteady)
             if (isPlaying && current()?.isRadio == true) handler.postDelayed(radioSteady, RADIO_STEADY_MS)
-            if (isPlaying) streamNetworkRetries = 0
+            if (isPlaying) cancelStreamReconnect(resetRetries = true)
         }
         override fun onPlaybackSuppressionReasonChanged(reason: Int) =
             log("suppressed: ${if (reason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) "no" else "reason $reason"}")
@@ -223,6 +223,7 @@ object LocalPlayer {
             }
             // Anything but the transition the fade itself makes (a skip, a tap in the queue) ends the fade.
             if (!startingFade) endFade()
+            cancelStreamReconnect(resetRetries = true)
             planned = null; preparationFailures = 0; planningPair = null; segueWork = null
             // From a station to a song or back: a station's repeat is off (see applyRepeat).
             applyRepeat(p)
@@ -261,16 +262,20 @@ object LocalPlayer {
                 val at = p.currentPosition.coerceAtLeast(0L)
                 val waitMs = LocalPlayerResiliencePolicy.backoffMs(streamNetworkRetries)
                 log("${t.title}: transient network error (${error.errorCodeName}), reconnecting at ${at}ms in ${waitMs}ms (try $streamNetworkRetries/${LocalPlayerResiliencePolicy.STREAM_RECONNECT_MAX_TRIES})")
-                handler.postDelayed({
+                cancelStreamReconnect(resetRetries = false)
+                val reconnect = Runnable {
+                    streamReconnect = null
                     if (exo === p && p.currentMediaItem?.localConfiguration?.uri == item && p.playWhenReady) {
                         p.seekTo(p.currentMediaItemIndex, at)
                         p.prepare()
                         p.play()
                     }
-                }, waitMs)
+                }
+                streamReconnect = reconnect
+                handler.postDelayed(reconnect, waitMs)
                 return
             }
-            streamNetworkRetries = 0
+            cancelStreamReconnect(resetRetries = true)
             // No extension had it (the data source already asked twice): Spotify, no new ask.
             val again = errors.alreadyRetried(item.toString())
             if (!noAudio && !again) {
@@ -500,6 +505,7 @@ object LocalPlayer {
         // A station is a queue of its own: no Spotify songs after it, and its reconnect tries start afresh.
         val isStation = list.singleOrNull()?.isRadio == true
         radioRetries = 0; handler.removeCallbacks(radioSteady)
+        cancelStreamReconnect(resetRetries = true)
         // Spotify's queued songs (the account's: maybe queued on another device or install) play first.
         val (all, fromSpotify) = if (isStation || adaptiveSet || com.music.spotui.data.GuestSession.active) list to emptyList<LocalTrack>() else QueueSync.withSpotifyQueue(list, index.coerceIn(0, list.lastIndex))
         tracks.clear(); tracks.addAll(all); unshuffled = null
@@ -552,6 +558,7 @@ object LocalPlayer {
         SongPlayer.unmuteMirror()
         forgetRadio(); continues = false; deletedDownloads.clear()
         handler.removeCallbacks(radioSteady)
+        cancelStreamReconnect(resetRetries = true)
         exo?.let { it.stop(); it.clearMediaItems() }
         tracks.clear(); unshuffled = null
         queued.clear(); playingQueued = null; radioSongs.clear()
@@ -1988,6 +1995,13 @@ object LocalPlayer {
      */
     private var radioRetries = 0
     private var streamNetworkRetries = 0
+    private var streamReconnect: Runnable? = null
+
+    private fun cancelStreamReconnect(resetRetries: Boolean = true) {
+        streamReconnect?.let { handler.removeCallbacks(it) }
+        streamReconnect = null
+        if (resetRetries) streamNetworkRetries = 0
+    }
     private const val RADIO_TRIES = 5
     private const val RADIO_STEADY_MS = 30_000L
     private val radioSteady = Runnable { radioRetries = 0 }

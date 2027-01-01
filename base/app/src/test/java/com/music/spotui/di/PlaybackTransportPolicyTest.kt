@@ -81,4 +81,19 @@ class PlaybackTransportPolicyTest {
             PlaybackTransportPolicy.pendingHoldMs(defaultHoldMs = 6_000L, transportInFlight = false),
         )
     }
+
+    @Test
+    fun playCheckExitsImmediatelyWhenOfflineOrSuperseded() {
+        assertTrue(PlaybackTransportPolicy.shouldRetryPlayCheck(attempt = 0, isLatest = true, isOnline = true))
+        assertFalse(PlaybackTransportPolicy.shouldRetryPlayCheck(attempt = 0, isLatest = true, isOnline = false))
+        assertFalse(PlaybackTransportPolicy.shouldRetryPlayCheck(attempt = 0, isLatest = false, isOnline = true))
+        assertFalse(PlaybackTransportPolicy.shouldRetryPlayCheck(attempt = 1, isLatest = true, isOnline = true))
+    }
+
+    @Test
+    fun deviceListOnlyMarkedFreshWhenRefreshSucceededWithNoRemoteActive() {
+        assertTrue(PlaybackTransportPolicy.shouldMarkDevicesFresh(refreshSucceeded = true, hasRemoteActive = false))
+        assertFalse(PlaybackTransportPolicy.shouldMarkDevicesFresh(refreshSucceeded = false, hasRemoteActive = false))
+        assertFalse(PlaybackTransportPolicy.shouldMarkDevicesFresh(refreshSucceeded = true, hasRemoteActive = true))
+    }
 }
