@@ -53,6 +53,12 @@ jobs:
       - name: Dashboard regression tests
         run: node --test ../tools/dashboard.test.mjs
 
+      - name: Website browser regressions
+        working-directory: tools/website
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+
       - name: Branch naming
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'main' && github.ref_name != 'master')
         env:
