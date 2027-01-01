@@ -1,0 +1,547 @@
+package com.music.spotui.data.ai
+
+import android.content.Context
+import com.music.spotui.data.DataSaver
+import com.music.spotui.data.GuestSession
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.local.GuestListening
+import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.LocalPlaylists
+import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.di.LocalPlayer
+import com.music.spotui.di.SongPlayer
+import com.music.spotui.extensions.ExtensionAudio
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Canonical generated-set track model shared across Daily Mixes, Vibe Flow (Energy Curve & Match Vibe),
+ * Moods (All & filtered), and AI DJ (presets & custom prompts).
+ */
+data class GeneratedTrackItem(
+    val key: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val coverUri: String,
+    val spotifyTrackId: String = "",
+    val localTrack: LocalTrack? = null,
+) {
+    fun toSongsModel(index: Int): SongsModel = SongsModel(
+        id = key.hashCode().let { if (it == 0) index + 1 else it },
+        title = title,
+        album = album,
+        singer = artist,
+        coverUri = coverUri,
+        url = if (spotifyTrackId.isNotBlank()) "spotify:track:$spotifyTrackId" else key,
+        spotifyTrackId = spotifyTrackId,
+    )
+}
+
+fun DailyMixTrack.toGeneratedItem(): GeneratedTrackItem = GeneratedTrackItem(
+    key = key,
+    title = title,
+    artist = artist,
+    album = album,
+    coverUri = coverUri,
+    spotifyTrackId = spotifyTrackId,
+    localTrack = localTrack,
+)
+
+fun VibeTrack.toGeneratedItem(): GeneratedTrackItem = GeneratedTrackItem(
+    key = key,
+    title = title,
+    artist = artist,
+    album = album,
+    coverUri = coverUri,
+    spotifyTrackId = spotifyTrackId,
+    localTrack = localTrack,
+)
+
+fun TaggedTrack.toGeneratedItem(): GeneratedTrackItem = GeneratedTrackItem(
+    key = key,
+    title = title,
+    artist = artist,
+    album = album.ifBlank { moods.joinToString(" · ") { it.label } },
+    coverUri = coverUri,
+    spotifyTrackId = spotifyTrackId,
+    localTrack = localTrack,
+)
+
+fun DjCandidate.toGeneratedItem(): GeneratedTrackItem = GeneratedTrackItem(
+    key = key,
+    title = title,
+    artist = artist,
+    album = album,
+    coverUri = coverUri,
+    spotifyTrackId = spotifyTrackId,
+    localTrack = localTrack,
+)
+
+enum class UnavailableReason {
+    EMPTY,
+    SELECTION_UNAVAILABLE,
+    DATA_SAVER_BLOCKED,
+}
+
+sealed interface MixedQueueEntry {
+    val item: GeneratedTrackItem
+
+    data class Local(override val item: GeneratedTrackItem, val track: LocalTrack) : MixedQueueEntry
+    data class Spotify(override val item: GeneratedTrackItem, val song: SongsModel) : MixedQueueEntry
+}
+
+/**
+ * Pure, deterministic playback plan produced by [GeneratedPlaybackEngine.plan].
+ * Never emits synthetic `distortion:*` Spotify context URIs.
+ */
+sealed interface GeneratedPlaybackPlan {
+    data class SpotifyQueue(
+        val contextUri: String,
+        val selected: SongsModel,
+        val songs: List<SongsModel>,
+        val order: List<String>,
+        val selectedOrderIndex: Int,
+        val mixTitle: String,
+        val sessionRevision: String,
+    ) : GeneratedPlaybackPlan {
+        init {
+            require(contextUri.startsWith("spotify:track:")) {
+                "Generated Spotify contextUri must be a real playable track URI, got: $contextUri"
+            }
+            require(order.isNotEmpty() && selected.url in order) {
+                "Generated Spotify order must contain selected track ${selected.url}"
+            }
+        }
+    }
+
+    data class LocalQueue(
+        val tracks: List<LocalTrack>,
+        val startIndex: Int,
+        val mixTitle: String,
+        val sessionRevision: String,
+        val unavailableKeys: List<String> = emptyList(),
+    ) : GeneratedPlaybackPlan
+
+    data class MixedQueue(
+        val entries: List<MixedQueueEntry>,
+        val startIndex: Int,
+        val mixTitle: String,
+        val sessionRevision: String,
+        val unavailableKeys: List<String> = emptyList(),
+    ) : GeneratedPlaybackPlan {
+        fun entryAt(index: Int): MixedQueueEntry? = entries.getOrNull(index)
+        fun nextIndex(from: Int): Int? = (from + 1).takeIf { it in entries.indices }
+        fun previousIndex(from: Int): Int? = (from - 1).takeIf { it in entries.indices }
+    }
+
+    data class Unavailable(val reason: UnavailableReason) : GeneratedPlaybackPlan
+}
+
+/**
+ * Observable terminal result for generated playback startup (BUG-041).
+ */
+sealed interface PlaybackStartResult {
+    val started: Boolean get() = this is Started
+
+    data class Started(val sessionRevision: String, val engine: String) : PlaybackStartResult
+    data object BlockedDataSaver : PlaybackStartResult
+    data class Unavailable(val reason: UnavailableReason) : PlaybackStartResult
+    data object Cancelled : PlaybackStartResult
+    data class Failed(val message: String) : PlaybackStartResult
+}
+
+/**
+ * Revision-safe session tracker so a newly generated set with the same title but different track
+ * order offers Play instead of controlling an older session (BUG-013).
+ */
+object GeneratedSessionTracker {
+    @Volatile
+    var activeRevision: String? = null
+        private set
+
+    @Volatile
+    var activeTitle: String? = null
+        private set
+
+    @Volatile
+    var activeMixedPlan: GeneratedPlaybackPlan.MixedQueue? = null
+        private set
+
+    @Volatile
+    var activeMixedIndex: Int = -1
+        private set
+
+    fun computeRevision(mixTitle: String, keys: List<String>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(mixTitle.toByteArray(Charsets.UTF_8))
+        digest.update(0)
+        for (k in keys) {
+            digest.update(k.toByteArray(Charsets.UTF_8))
+            digest.update(0)
+        }
+        return digest.digest().take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    fun markStarted(mixTitle: String, revision: String, mixedPlan: GeneratedPlaybackPlan.MixedQueue? = null, mixedIndex: Int = -1) {
+        activeTitle = mixTitle
+        activeRevision = revision
+        activeMixedPlan = mixedPlan
+        activeMixedIndex = mixedIndex
+    }
+
+    fun clear() {
+        activeTitle = null
+        activeRevision = null
+        activeMixedPlan = null
+        activeMixedIndex = -1
+    }
+
+    /**
+     * Returns true ONLY when the active playback session matches this exact [mixTitle] and
+     * [orderedKeys] revision, preventing same-title mixes with different orders from hijacking controls.
+     */
+    fun isRevisionActive(
+        mixTitle: String,
+        orderedKeys: List<String>,
+        isLocalActive: Boolean,
+        localContextName: String,
+        nowPlayingContextUri: String,
+        nowPlayingContextName: String,
+        knownContextName: (String) -> String,
+    ): Boolean {
+        val expected = computeRevision(mixTitle, orderedKeys)
+        val tracked = activeRevision
+        if (tracked != null && tracked != expected) return false
+        val engineMatches = if (isLocalActive) {
+            localContextName == mixTitle
+        } else {
+            nowPlayingContextName == mixTitle || knownContextName(nowPlayingContextUri) == mixTitle
+        }
+        return engineMatches && (tracked == null || tracked == expected)
+    }
+}
+
+/**
+ * Single unified playback and local-playlist save engine for all generated on-device sets:
+ * Daily Mixes, Vibe Flow (Energy Curve & Match Vibe), Moods, and AI DJ.
+ */
+object GeneratedPlaybackEngine {
+    private val dispatchSeq = AtomicLong(0L)
+
+    /** Pure planning function — zero Android/player side effects; fully unit-testable. */
+    fun plan(
+        mixTitle: String,
+        tracks: List<GeneratedTrackItem>,
+        selectedIndex: Int,
+        resolvedLocals: List<LocalTrack?>,
+        isGuest: Boolean,
+        dataSaverActive: Boolean = false,
+        catalogueTrack: (GeneratedTrackItem, Int) -> LocalTrack = { item, index ->
+            ExtensionAudio.localTrack(item.toSongsModel(index))
+        },
+    ): GeneratedPlaybackPlan {
+        if (tracks.isEmpty() || tracks.size != resolvedLocals.size) {
+            return GeneratedPlaybackPlan.Unavailable(UnavailableReason.EMPTY)
+        }
+        if (selectedIndex !in tracks.indices) {
+            return GeneratedPlaybackPlan.Unavailable(UnavailableReason.SELECTION_UNAVAILABLE)
+        }
+
+        val revision = GeneratedSessionTracker.computeRevision(mixTitle, tracks.map { it.key })
+        val picked = tracks[selectedIndex]
+        val pickedLocal = resolvedLocals[selectedIndex]?.takeIf { it.uri.scheme != ExtensionAudio.SCHEME }
+
+        if (isGuest) {
+            // BUG-009: Selected track must itself be playable (local file or Spotify ID via extension).
+            val pickedResolvable = pickedLocal != null || picked.spotifyTrackId.isNotBlank()
+            if (!pickedResolvable) {
+                return GeneratedPlaybackPlan.Unavailable(UnavailableReason.SELECTION_UNAVAILABLE)
+            }
+            if (pickedLocal == null && dataSaverActive) {
+                return GeneratedPlaybackPlan.Unavailable(UnavailableReason.DATA_SAVER_BLOCKED)
+            }
+            // BUG-011: Keep all resolvable rows in exact order instead of aborting on one missing sibling.
+            val queue = ArrayList<LocalTrack>(tracks.size)
+            val unavailable = ArrayList<String>()
+            var mappedStart = -1
+            tracks.forEachIndexed { idx, item ->
+                val local = resolvedLocals[idx]?.takeIf { it.uri.scheme != ExtensionAudio.SCHEME }
+                val playable = local ?: item.spotifyTrackId.takeIf { it.isNotBlank() }?.let {
+                    if (dataSaverActive) null else catalogueTrack(item, idx)
+                }
+                if (playable != null) {
+                    if (idx == selectedIndex) mappedStart = queue.size
+                    queue += playable
+                } else {
+                    unavailable += item.key
+                }
+            }
+            if (queue.isEmpty() || mappedStart !in queue.indices) {
+                return GeneratedPlaybackPlan.Unavailable(UnavailableReason.SELECTION_UNAVAILABLE)
+            }
+            return GeneratedPlaybackPlan.LocalQueue(
+                tracks = queue,
+                startIndex = mappedStart,
+                mixTitle = mixTitle,
+                sessionRevision = revision,
+                unavailableKeys = unavailable,
+            )
+        }
+
+        // Signed-In mode: classify each row as local/offline vs Spotify.
+        val pickedHasLocal = pickedLocal != null
+        val pickedHasSpotify = picked.spotifyTrackId.isNotBlank()
+        if (!pickedHasLocal && !pickedHasSpotify) {
+            // BUG-009: Never fall through to an unrelated local track at index 0.
+            return GeneratedPlaybackPlan.Unavailable(UnavailableReason.SELECTION_UNAVAILABLE)
+        }
+        if (!pickedHasLocal && dataSaverActive) {
+            return GeneratedPlaybackPlan.Unavailable(UnavailableReason.DATA_SAVER_BLOCKED)
+        }
+
+        val mixedEntries = ArrayList<MixedQueueEntry>(tracks.size)
+        val unavailable = ArrayList<String>()
+        var mappedStart = -1
+        var hasLocalEntries = false
+        var hasSpotifyEntries = false
+
+        tracks.forEachIndexed { idx, item ->
+            val local = resolvedLocals[idx]?.takeIf { it.uri.scheme != ExtensionAudio.SCHEME }
+            val entry: MixedQueueEntry? = when {
+                local != null -> {
+                    hasLocalEntries = true
+                    MixedQueueEntry.Local(item, local)
+                }
+                item.spotifyTrackId.isNotBlank() -> {
+                    hasSpotifyEntries = true
+                    MixedQueueEntry.Spotify(item, item.toSongsModel(idx))
+                }
+                else -> null
+            }
+            if (entry != null) {
+                if (idx == selectedIndex) mappedStart = mixedEntries.size
+                mixedEntries += entry
+            } else {
+                unavailable += item.key
+            }
+        }
+
+        if (mixedEntries.isEmpty() || mappedStart !in mixedEntries.indices) {
+            return GeneratedPlaybackPlan.Unavailable(UnavailableReason.SELECTION_UNAVAILABLE)
+        }
+
+        // Pure local/offline queue
+        if (hasLocalEntries && !hasSpotifyEntries) {
+            return GeneratedPlaybackPlan.LocalQueue(
+                tracks = mixedEntries.map { (it as MixedQueueEntry.Local).track },
+                startIndex = mappedStart,
+                mixTitle = mixTitle,
+                sessionRevision = revision,
+                unavailableKeys = unavailable,
+            )
+        }
+
+        // Pure Spotify queue (ARCH-001, BUG-007, BUG-008): real track contextUri + explicit order.
+        if (hasSpotifyEntries && !hasLocalEntries) {
+            val songs = mixedEntries.map { (it as MixedQueueEntry.Spotify).song }
+            val selectedSong = songs[mappedStart]
+            return GeneratedPlaybackPlan.SpotifyQueue(
+                contextUri = selectedSong.url,
+                selected = selectedSong,
+                songs = songs,
+                order = songs.map { it.url },
+                selectedOrderIndex = mappedStart,
+                mixTitle = mixTitle,
+                sessionRevision = revision,
+            )
+        }
+
+        // BUG-010: Cross-source set (Spotify + Downloads/Local) — preserve all playable entries in exact order.
+        return GeneratedPlaybackPlan.MixedQueue(
+            entries = mixedEntries,
+            startIndex = mappedStart,
+            mixTitle = mixTitle,
+            sessionRevision = revision,
+            unavailableKeys = unavailable,
+        )
+    }
+
+    /**
+     * Plays a generated set across Signed-In and Guest modes and returns an explicit
+     * [PlaybackStartResult] instead of silently swallowing errors.
+     */
+    suspend fun play(
+        context: Context,
+        mixTitle: String,
+        tracks: List<GeneratedTrackItem>,
+        startIndex: Int = 0,
+        shuffle: Boolean = false,
+        isGuest: Boolean = GuestSession.active,
+        dataSaverActive: Boolean = DataSaver.active,
+    ): PlaybackStartResult {
+        if (tracks.isEmpty()) return PlaybackStartResult.Unavailable(UnavailableReason.EMPTY)
+        val token = dispatchSeq.incrementAndGet()
+        val ordered = if (shuffle && tracks.size > 1) tracks.shuffled() else tracks
+        val safeIndex = startIndex.coerceIn(ordered.indices)
+
+        val localIndex = resolveLocalIndex(context)
+        val resolved = withContext(Dispatchers.IO) { ordered.map { resolveLocalTrack(it, localIndex) } }
+        if (dispatchSeq.get() != token) return PlaybackStartResult.Cancelled
+
+        val plan = plan(
+            mixTitle = mixTitle,
+            tracks = ordered,
+            selectedIndex = safeIndex,
+            resolvedLocals = resolved,
+            isGuest = isGuest,
+            dataSaverActive = dataSaverActive,
+        )
+
+        return dispatchPlan(context, plan, token)
+    }
+
+    private suspend fun dispatchPlan(
+        context: Context,
+        plan: GeneratedPlaybackPlan,
+        token: Long,
+    ): PlaybackStartResult {
+        if (dispatchSeq.get() != token) return PlaybackStartResult.Cancelled
+        return when (plan) {
+            is GeneratedPlaybackPlan.Unavailable -> {
+                if (plan.reason == UnavailableReason.DATA_SAVER_BLOCKED) {
+                    PlaybackStartResult.BlockedDataSaver
+                } else {
+                    PlaybackStartResult.Unavailable(plan.reason)
+                }
+            }
+
+            is GeneratedPlaybackPlan.LocalQueue -> {
+                withContext(Dispatchers.Main) {
+                    if (dispatchSeq.get() != token) return@withContext PlaybackStartResult.Cancelled
+                    GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision)
+                    LocalPlayer.play(plan.tracks, plan.startIndex, shuffle = false, context = plan.mixTitle)
+                    PlaybackStartResult.Started(plan.sessionRevision, engine = "local")
+                }
+            }
+
+            is GeneratedPlaybackPlan.SpotifyQueue -> {
+                withContext(Dispatchers.Main) {
+                    if (dispatchSeq.get() != token) return@withContext PlaybackStartResult.Cancelled
+                    GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision)
+                    SongPlayer.registerContextName(plan.contextUri, plan.mixTitle)
+                    SongPlayer.playSong(
+                        song = plan.selected.url,
+                        context = context,
+                        contextUri = plan.contextUri,
+                        order = plan.order,
+                        songs = plan.songs,
+                    )
+                    PlaybackStartResult.Started(plan.sessionRevision, engine = "spotify")
+                }
+            }
+
+            is GeneratedPlaybackPlan.MixedQueue -> {
+                dispatchMixedEntry(context, plan, plan.startIndex, token)
+            }
+        }
+    }
+
+    /**
+     * Starts a [GeneratedPlaybackPlan.MixedQueue] at [index], preserving the full ordered set in
+     * [GeneratedSessionTracker] so forward/backward steps traverse both local and Spotify rows.
+     */
+    suspend fun dispatchMixedEntry(
+        context: Context,
+        plan: GeneratedPlaybackPlan.MixedQueue,
+        index: Int,
+        token: Long = dispatchSeq.incrementAndGet(),
+    ): PlaybackStartResult {
+        val entry = plan.entryAt(index)
+            ?: return PlaybackStartResult.Unavailable(UnavailableReason.SELECTION_UNAVAILABLE)
+        return when (entry) {
+            is MixedQueueEntry.Local -> {
+                // Build a LocalPlayer queue starting at this local track and keeping all local entries in order.
+                val localTracks = plan.entries.mapNotNull { (it as? MixedQueueEntry.Local)?.track }
+                val localIdx = localTracks.indexOfFirst { it.id == entry.track.id && it.uri == entry.track.uri }
+                    .coerceAtLeast(0)
+                withContext(Dispatchers.Main) {
+                    if (dispatchSeq.get() != token) return@withContext PlaybackStartResult.Cancelled
+                    GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision, plan, index)
+                    LocalPlayer.play(localTracks, localIdx, shuffle = false, context = plan.mixTitle)
+                    PlaybackStartResult.Started(plan.sessionRevision, engine = "mixed-local")
+                }
+            }
+
+            is MixedQueueEntry.Spotify -> {
+                // Preserve every Spotify entry in exact set order with a real track contextUri.
+                val spotifySongs = plan.entries.mapNotNull { (it as? MixedQueueEntry.Spotify)?.song }
+                val order = spotifySongs.map { it.url }
+                withContext(Dispatchers.Main) {
+                    if (dispatchSeq.get() != token) return@withContext PlaybackStartResult.Cancelled
+                    GeneratedSessionTracker.markStarted(plan.mixTitle, plan.sessionRevision, plan, index)
+                    SongPlayer.registerContextName(entry.song.url, plan.mixTitle)
+                    SongPlayer.playSong(
+                        song = entry.song.url,
+                        context = context,
+                        contextUri = entry.song.url,
+                        order = order,
+                        songs = spotifySongs,
+                    )
+                    PlaybackStartResult.Started(plan.sessionRevision, engine = "mixed-spotify")
+                }
+            }
+        }
+    }
+
+    /** Durable atomic save of any generated set into a local device playlist. */
+    suspend fun saveAsLocalPlaylistResult(
+        context: Context,
+        name: String,
+        tracks: List<GeneratedTrackItem>,
+    ): Result<String> {
+        val localIndex = resolveLocalIndex(context)
+        val localTracks = withContext(Dispatchers.IO) {
+            tracks.mapIndexedNotNull { idx, item ->
+                resolveLocalTrack(item, localIndex) ?: item.spotifyTrackId.takeIf { it.isNotBlank() }?.let {
+                    ExtensionAudio.localTrack(item.toSongsModel(idx))
+                }
+            }
+        }
+        if (localTracks.isEmpty()) {
+            return Result.failure(IllegalStateException("No saveable tracks in generated set"))
+        }
+        LocalPlaylists.init(context)
+        return LocalPlaylists.createWithItems(name, localTracks).map { it.id }
+    }
+
+    internal suspend fun resolveLocalIndex(context: Context): Map<Long, LocalTrack> = withContext(Dispatchers.IO) {
+        val map = LinkedHashMap<Long, LocalTrack>()
+        GuestListening.recent.value.forEach { map[it.id] = it }
+        runCatching { OfflineStore.list().map(OfflineStore::toLocalTrack) }.getOrDefault(emptyList())
+            .forEach { map[it.id] = it }
+        if (LocalMusic.hasPermission(context)) {
+            runCatching { LocalMusic.tracks(context) }.getOrDefault(emptyList())
+                .forEach { map[it.id] = it }
+        }
+        map
+    }
+
+    internal fun resolveLocalTrack(item: GeneratedTrackItem, localById: Map<Long, LocalTrack>): LocalTrack? {
+        item.localTrack?.let { return it }
+        if (item.key.startsWith("local:")) {
+            val id = item.key.removePrefix("local:").toLongOrNull()
+            if (id != null) localById[id]?.let { return it }
+        }
+        if (item.spotifyTrackId.isNotBlank()) {
+            runCatching {
+                OfflineStore.list().firstOrNull { it.trackId == item.spotifyTrackId }
+                    ?.let { OfflineStore.toLocalTrack(it) }
+            }.getOrNull()?.let { return it }
+        }
+        return null
+    }
+}
