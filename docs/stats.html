@@ -1482,12 +1482,31 @@
             <span class="mono" style="font-size: 0.75rem; color: var(--muted);" id="monthCountLabel">—</span>
           </div>
 
+          <p class="section-desc" id="growth"></p>
+          <p class="section-desc" id="historicPeak"></p>
           <ul class="month-list" id="monthList"></ul>
         </article>
       </div>
     </section>
 
     <!-- Daily UTC Ledger (Accessible Responsive Table) -->
+    <section class="section" id="releases" aria-labelledby="releases-heading">
+      <div class="section-head">
+        <h2 class="section-title" id="releases-heading">GitHub releases</h2>
+        <p class="section-desc">Stable APK downloads include updates and repeat downloads. They measure file transfers, not installations.</p>
+      </div>
+      <article class="card">
+        <div class="kpi-rail">
+          <div class="rail-item"><span class="rail-label">APK downloads</span><strong class="rail-value num" id="apkCount">—</strong></div>
+          <div class="rail-item"><span class="rail-label">Stars</span><strong class="rail-value num" id="stars">—</strong></div>
+          <div class="rail-item"><span class="rail-label">Forks</span><strong class="rail-value num" id="forks">—</strong></div>
+        </div>
+        <p id="repoStatus" class="section-desc" role="status">Checking GitHub…</p>
+        <ol id="timeline" class="month-list"></ol>
+        <a class="text-link" href="https://github.com/droid2299/Distortion-Android/releases">All releases on GitHub ↗</a>
+      </article>
+    </section>
+
     <section class="section" aria-labelledby="ledger-heading">
       <div class="section-head">
         <h2 class="section-title" id="ledger-heading">Daily UTC ledger</h2>
