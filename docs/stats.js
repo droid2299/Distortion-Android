@@ -1,3 +1,4 @@
+import { githubMetrics, monthlyChange } from "./release-metrics.js";
 import { addUtcDays, validateSnapshot, monthMetrics, rollingAverage } from "./stats-model.js";
 
 (() => {
@@ -486,6 +487,14 @@ import { addUtcDays, validateSnapshot, monthMetrics, rollingAverage } from "./st
   }
 
   function renderMonthlyHistory() {
+    const {mau, dau, generated_at} = state.raw;
+    const change = monthlyChange(mau, state.selectedMonth, generated_at);
+    document.getElementById("growth").textContent = change == null
+      ? "Growth needs two consecutive closed months with a nonzero baseline."
+      : `${state.selectedMonth} vs previous month: ${change > 0 ? "+" : ""}${pctFmt.format(change)}%`;
+    const peak = Object.keys(dau).sort().reduce((best, day) => !best || dau[day] > dau[best] ? day : best, null);
+    document.getElementById("historicPeak").textContent = peak
+      ? `Highest retained day: ${numFmt.format(dau[peak])} on ${peak} UTC` : "No retained daily history.";
     const months = getSortedMonths();
     const maxMau = Math.max(...months.map((m) => Number(state.raw.mau[m] || 0)), 1);
     els.monthCountLabel.textContent = `${months.length} ${months.length === 1 ? "month" : "months"}`;
@@ -647,7 +656,46 @@ import { addUtcDays, validateSnapshot, monthMetrics, rollingAverage } from "./st
     });
   });
 
-  els.refreshBtn.addEventListener("click", loadStats);
+  let repoLoading = false;
+  let lastUpdate = "";
+  async function loadReleases() {
+    if (repoLoading) return;
+    repoLoading = true;
+    const status = document.getElementById("repoStatus");
+    try {
+      const { downloads, stars, forks, timeline } = await githubMetrics();
+      const rows = timeline.map(item => {
+        const row = document.createElement("li");
+        row.className = "month-meta";
+        const link = document.createElement("a");
+        link.className = "text-link";
+        link.href = item.url;
+        link.textContent = item.tag + " · " + item.published.slice(0, 10);
+        const total = document.createElement("strong");
+        total.textContent = numFmt.format(item.downloads);
+        row.append(link, total);
+        return row;
+      });
+      document.getElementById("timeline").replaceChildren(...rows);
+      for (const [id, value] of Object.entries({apkCount: downloads, stars, forks})) {
+        document.getElementById(id).textContent = numFmt.format(value);
+      }
+      lastUpdate = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
+      status.textContent = "Downloads by release · Updated " + lastUpdate;
+    } catch {
+      status.textContent = lastUpdate ? "GitHub unavailable · Last updated " + lastUpdate
+        : "GitHub unavailable. Use Refresh to try again.";
+    } finally {
+      repoLoading = false;
+    }
+  }
+
+  // Release totals change more slowly than daily reports. Avoid exhausting public API quotas.
+  loadReleases();
+  els.refreshBtn.addEventListener("click", () => {
+    loadStats();
+    loadReleases();
+  });
   els.retryBtn.addEventListener("click", loadStats);
 
   els.copyJsonBtn.addEventListener("click", async () => {
