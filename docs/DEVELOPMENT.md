@@ -77,3 +77,11 @@ For UI changes, record the device and Android version, the screen tested, and wh
 - [AutoMix internals](automix/README.md)
 - [Command-line tools](cli.md)
 - [Release process](RELEASING.md)
+
+### Website checks
+
+Run `node --test tools/dashboard.test.mjs tools/active_counter.test.mjs` with Node 24.
+For browser coverage, install Google Chrome, run `npm ci --prefix tools/website --ignore-scripts`
+and then `npm --prefix tools/website test`. Tests serve the checked-out files through
+Playwright routes and use fixed UTC timestamps and simulated API responses. They never post
+activity to the production counter. CI runs both suites in the required unit test job.
