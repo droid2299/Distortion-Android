@@ -18,6 +18,8 @@ class EmulatorE2EHarnessTest(unittest.TestCase):
         self.assertIn("emu network speed", self.script)
         self.assertIn("emu network delay", self.script)
         self.assertIn("Seed-TestAudio", self.script)
+        self.assertIn("Write-ToneWav $local $t.freq 35.0", self.script)
+        self.assertIn("content call --uri content://media --method scan_volume --arg external_primary", self.script)
         self.assertIn("AndroidRuntime:E FATAL:E", self.script)
 
 

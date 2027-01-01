@@ -58,8 +58,8 @@ function Ensure-Booted {
     return $dev
 }
 
-function Write-ToneWav([string]$Path, [double]$FreqHz, [double]$Seconds = 3.0) {
-    $sampleRate = 44100
+function Write-ToneWav([string]$Path, [double]$FreqHz, [double]$Seconds = 35.0) {
+    $sampleRate = 8000
     $numSamples = [int]($sampleRate * $Seconds)
     $dataSize = $numSamples * 2
     $ms = New-Object System.IO.MemoryStream
@@ -99,12 +99,13 @@ function Seed-TestAudio([string]$Dev) {
     & $Adb -s $Dev shell "mkdir -p /sdcard/Music/DistortionE2E"
     foreach ($t in $tracks) {
         $local = Join-Path $tmp $t.name
-        Write-ToneWav $local $t.freq 4.0
+        Write-ToneWav $local $t.freq 35.0
         $remote = "/sdcard/Music/DistortionE2E/$($t.name)"
         & $Adb -s $Dev push $local $remote | Out-Null
-        & $Adb -s $Dev shell "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://$remote" | Out-Null
     }
-    Write-Host "Seeded $($tracks.Count) test audio tracks into /sdcard/Music/DistortionE2E"
+    # Android 11+ MediaStore volume rescan (replaces deprecated MEDIA_SCANNER_SCAN_FILE broadcast)
+    & $Adb -s $Dev shell "content call --uri content://media --method scan_volume --arg external_primary" | Out-Null
+    Write-Host "Seeded $($tracks.Count) 35s test audio tracks into /sdcard/Music/DistortionE2E and rescanned MediaStore"
 }
 
 function Build-And-Install([string]$Dev) {
