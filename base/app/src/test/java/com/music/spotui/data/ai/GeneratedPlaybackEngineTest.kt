@@ -141,6 +141,50 @@ class GeneratedPlaybackEngineTest {
             cursor = fromC.previousIndex(cursor)
         }
         assertEquals(listOf("local:20", "dlB", "spA"), visitedBack)
+
+        // Verify runtime mixed-queue step controller dispatches contiguous runs across Local <-> Spotify boundaries
+        val dispatched = mutableListOf<String>()
+        var current = fromA.startIndex
+        dispatched += "${fromA.entryAt(current)!!.item.key}@runEnd=${GeneratedPlaybackEngine.contiguousRunEnd(fromA, current)}"
+        while (GeneratedPlaybackEngine.stepMixedQueue(fromA, current, +1) { nextIdx, entry, runEnd ->
+                current = nextIdx
+                val engine = if (entry is MixedQueueEntry.Local) "local" else "spotify"
+                dispatched += "${entry.item.key}:$engine@runEnd=$runEnd"
+            }
+        ) { /* step until end */ }
+        assertEquals(
+            listOf("spA@runEnd=0", "dlB:local@runEnd=2", "local:20:local@runEnd=2", "spD:spotify@runEnd=3", "local:30:local@runEnd=4"),
+            dispatched,
+        )
+
+        // Verify reverse stepping traverses back across Spotify <-> Local boundaries
+        val reversed = mutableListOf<String>()
+        while (GeneratedPlaybackEngine.stepMixedQueue(fromA, current, -1) { prevIdx, entry, _ ->
+                current = prevIdx
+                reversed += entry.item.key
+            }
+        ) { /* step until start */ }
+        assertEquals(listOf("spD", "local:20", "dlB", "spA"), reversed)
+    }
+
+    @Test
+    fun bug010_signedInDataSaverFiltersRemoteSiblingsToPureLocalQueue() {
+        val locA = localItem(1L, "Local A")
+        val spB = spItem("spB", "Spotify B")
+        val locC = localItem(3L, "Local C")
+
+        val plan = GeneratedPlaybackEngine.plan(
+            mixTitle = "Mixed Data Saver",
+            tracks = listOf(locA, spB, locC),
+            selectedIndex = 0,
+            resolvedLocals = listOf(locA.localTrack, null, locC.localTrack),
+            isGuest = false,
+            dataSaverActive = true,
+        ) as GeneratedPlaybackPlan.LocalQueue
+
+        assertEquals(listOf(1L, 3L), plan.tracks.map { it.id })
+        assertEquals(0, plan.startIndex)
+        assertEquals(listOf("spB"), plan.unavailableKeys)
     }
 
     @Test
