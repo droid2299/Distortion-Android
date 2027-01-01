@@ -148,6 +148,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                     Logbook.log("network changed: the relay's and the API's idle connections dropped")
                     ControlRelay.resetConnections()
                     MyspotiRuntime.resetApiConnections()
+                    runCatching { MyspotiRuntime.spotify.player.onNetworkRestored() }
                 }
 
                 override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
@@ -180,11 +181,14 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         if (_online.value == now) return
         _online.value = now
         Logbook.log(if (now) "network back: repairs resume" else "network lost: repairs held until it is back")
-        if (now) main.post {
-            if (!mainFrameFailed || !loadAsked || _loginRequired.value) return@post
-            pageFailures = 0
-            main.removeCallbacks(retryPlayerPage)
-            retryPlayerPage.run()
+        if (now) {
+            runCatching { MyspotiRuntime.spotify.player.onNetworkRestored() }
+            main.post {
+                if (!mainFrameFailed || !loadAsked || _loginRequired.value) return@post
+                pageFailures = 0
+                main.removeCallbacks(retryPlayerPage)
+                retryPlayerPage.run()
+            }
         }
     }
 
