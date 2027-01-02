@@ -47,7 +47,7 @@ def licence_429():
     return sum(1 for l in adb("logcat", "-d", "-s", "Myspoti:*").splitlines() if "http 429" in l and "widevine" in l)
 
 
-def step_build(out, apk_path=None):
+def step_build(out, apk_path=None, expected_package=None):
     global PKG
     if not apk_path:
         r = subprocess.run(["./gradlew", ":app:assembleDebug", "--console=plain", "-q"], cwd=os.path.join(ROOT, "base"),
@@ -62,8 +62,8 @@ def step_build(out, apk_path=None):
             return False
         apk_path = apks[0]
     apk_pkg = dt.extract_apk_package(apk_path)
-    if PKG and apk_pkg != PKG:
-        raise dt.DeviceTargetError(f"Built APK package '{apk_pkg}' disagrees with resolved target '{PKG}'.")
+    if expected_package and apk_pkg != expected_package:
+        raise dt.DeviceTargetError(f"Built APK package '{apk_pkg}' disagrees with resolved target '{expected_package}'.")
     inst = adb("install", "-r", apk_path)
     out["build"] = "ok, installed" if "Success" in inst else "built, install failed: " + inst.strip()[-120:]
     if "Success" in inst:
@@ -85,7 +85,7 @@ def step_unit(out):
 
 
 def ensure_app():
-    target = pt.TARGET or dt.DeviceTarget(serial=pt.SERIAL or "", package=PKG, uid="")
+    target = pt.TARGET or dt.DeviceTarget(serial=pt.SERIAL or "", package=dt.validate_nonprod_package(PKG), uid="")
     if pt.HEADLESS:
         # PT_HEADLESS=1: the service alone, only when the app is not running (see tools/playback_test.py)
         if not dt.find_app_pids(target, adb_runner=lambda _s, a: adb(*a)):
@@ -115,17 +115,19 @@ def step_battery(out, which):
 
 def cpu(seconds):
     """% of one core used by the app process and its WebView renderer over [seconds]."""
-    target = pt.TARGET or dt.DeviceTarget(serial=pt.SERIAL or "", package=PKG, uid="")
+    target = pt.TARGET or dt.DeviceTarget(serial=pt.SERIAL or "", package=dt.validate_nonprod_package(PKG), uid="")
     app_pids = dt.find_app_pids(target, adb_runner=lambda _s, a: adb(*a))
     app = app_pids[0] if app_pids else ""
     ren = [
         l.split()[1]
         for l in adb("shell", "ps", "-A", "-o", "UID,PID,NAME").splitlines()[1:]
-        if len(l.split()) >= 3 and "sandboxed_process" in l.split()[-1] and PKG in l.split()[-1]
+        if len(l.split()) >= 3
+        and "sandboxed_process" in l.split()[-1]
+        and (l.split()[-1].startswith(f"{PKG}:") or f":{PKG}:" in l.split()[-1])
     ]
     def ticks():
         d = {}
-        for p in [app] + ren:
+        for p in ([app] if app else []) + ren:
             st = adb("shell", "cat", f"/proc/{p}/stat").split()
             if len(st) > 15:
                 d[p] = int(st[13]) + int(st[14])
@@ -269,21 +271,34 @@ def main():
     if pt.HEADLESS and (a.perf or a.anim):
         sys.exit("PT_HEADLESS=1: --perf and --anim tap the screen; refused")
     phone = a.battery or a.perf or a.notif or a.anim
+    expected_pkg = None
     if a.build or phone:
         try:
-            target = pt.configure_target(
-                serial=a.serial,
-                package=a.package,
-                apk_path=a.apk,
-                require_installed=not a.build,
-            )
+            if a.build and not a.package and not a.apk:
+                # Fresh device build: resolve single serial first (fails fast on 0 or 2+ devices),
+                # then extract & validate package from the built APK in step_build().
+                pt.SERIAL = dt.resolve_serial(a.serial)
+                pt.TARGET = None
+            else:
+                target = pt.configure_target(
+                    serial=a.serial,
+                    package=a.package,
+                    apk_path=a.apk,
+                    require_installed=not a.build,
+                )
+                PKG = target.package
+                expected_pkg = target.package
         except dt.DeviceTargetError as exc:
             sys.exit(str(exc))
-        PKG = target.package
     if a.unit:
         step_unit(out)
-    if a.build and not step_build(out, apk_path=a.apk):
-        print(json.dumps(out, ensure_ascii=False, indent=1)); sys.exit(1)
+    if a.build:
+        try:
+            built_ok = step_build(out, apk_path=a.apk, expected_package=expected_pkg)
+        except dt.DeviceTargetError as exc:
+            sys.exit(str(exc))
+        if not built_ok:
+            print(json.dumps(out, ensure_ascii=False, indent=1)); sys.exit(1)
     if phone:
         adb("logcat", "-c")
     for name, run in (("battery", lambda: step_battery(out, a.battery)), ("perf", lambda: step_perf(out)),

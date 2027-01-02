@@ -109,6 +109,20 @@ class FakeAdb:
 
 class DeviceTargetTests(unittest.TestCase):
 
+    def setUp(self) -> None:
+        self._orig_pt_serial = pt.SERIAL
+        self._orig_pt_pkg = pt.PKG
+        self._orig_pt_target = pt.TARGET
+        self._orig_qa_pkg = qa.PKG
+        self._orig_tap_pkg = tap_latency.PKG
+
+    def tearDown(self) -> None:
+        pt.SERIAL = self._orig_pt_serial
+        pt.PKG = self._orig_pt_pkg
+        pt.TARGET = self._orig_pt_target
+        qa.PKG = self._orig_qa_pkg
+        tap_latency.PKG = self._orig_tap_pkg
+
     # ── TC-BUG-040A: Primary positive paths (beta.dev, automixlab, APK badging, receiver action) ──
 
     def test_tc_bug_040a_resolves_beta_dev_uid_pid_and_receiver_action(self) -> None:
@@ -300,6 +314,134 @@ class DeviceTargetTests(unittest.TestCase):
                         adb_runner=fake,
                     )
         self.assertFalse(fake.has_side_effects())
+
+    def test_tc_bug_040b_engine_pid_does_not_prefix_match_longer_devtools_pid(self) -> None:
+        fake = FakeAdb(
+            devices=["emulator-5554"],
+            packages={"emulator-5554": {"app.distortion.music.beta.dev": "10231"}},
+            ps={
+                "emulator-5554": "\n".join([
+                    "UID PID NAME",
+                    "u0_a231 123 app.distortion.music.beta.dev",
+                    "u0_a299 1234 com.other.browser",
+                ])
+            },
+            unix={
+                "emulator-5554": "0000: 00000002 00000000 00010000 0001 01 12345 @webview_devtools_remote_1234"
+            },
+        )
+        target = dt.resolve_target(serial="emulator-5554", adb_runner=fake)
+        with self.assertRaisesRegex(dt.DeviceTargetError, "No running WebView engine process"):
+            dt.find_engine_pid(target, adb_runner=fake)
+        self.assertFalse(fake.has_side_effects())
+
+    def test_tc_bug_040a_disambiguates_beta_vs_beta_dev_exact_uid_and_process(self) -> None:
+        fake = FakeAdb(
+            devices=["emulator-5554"],
+            packages={
+                "emulator-5554": {
+                    "app.distortion.music.beta": "10230",
+                    "app.distortion.music.beta.dev": "10231",
+                }
+            },
+            ps={
+                "emulator-5554": "\n".join([
+                    "UID PID NAME",
+                    "u0_a230 4100 app.distortion.music.beta",
+                    "u0_a231 4101 app.distortion.music.beta.dev",
+                ])
+            },
+            unix={
+                "emulator-5554": "\n".join([
+                    "0000: @webview_devtools_remote_4100",
+                    "0000: @webview_devtools_remote_4101",
+                ])
+            },
+        )
+        beta = dt.resolve_target(serial="emulator-5554", package="app.distortion.music.beta", adb_runner=fake)
+        self.assertEqual("10230", beta.uid)
+        self.assertEqual(["4100"], dt.find_app_pids(beta, adb_runner=fake))
+        self.assertEqual("4100", dt.find_engine_pid(beta, adb_runner=fake))
+
+        beta_dev = dt.resolve_target(serial="emulator-5554", package="app.distortion.music.beta.dev", adb_runner=fake)
+        self.assertEqual("10231", beta_dev.uid)
+        self.assertEqual(["4101"], dt.find_app_pids(beta_dev, adb_runner=fake))
+        self.assertEqual("4101", dt.find_engine_pid(beta_dev, adb_runner=fake))
+
+    def test_tc_bug_040b_missing_or_disconnected_serial_and_uninstalled_package_fail_fast(self) -> None:
+        empty_adb = FakeAdb(devices=[], packages={}, ps={}, unix={})
+        with self.assertRaisesRegex(dt.DeviceTargetError, "No connected Android device"):
+            dt.resolve_target(adb_runner=empty_adb)
+        with self.assertRaisesRegex(dt.DeviceTargetError, "is not connected"):
+            dt.resolve_target(serial="emulator-5554", adb_runner=empty_adb)
+        self.assertFalse(empty_adb.has_side_effects())
+
+        clean_device = FakeAdb(devices=["emulator-5554"], packages={"emulator-5554": {}}, ps={}, unix={})
+        with self.assertRaisesRegex(dt.DeviceTargetError, "No supported non-production"):
+            dt.resolve_target(serial="emulator-5554", adb_runner=clean_device)
+        with self.assertRaisesRegex(dt.DeviceTargetError, "is not installed"):
+            dt.resolve_target(serial="emulator-5554", package="app.distortion.music.beta.dev", adb_runner=clean_device)
+        self.assertFalse(clean_device.has_side_effects())
+
+    def test_tc_bug_040a_qa_cpu_skips_empty_app_pid_and_matches_exact_renderer_package(self) -> None:
+        qa.PKG = "app.distortion.music.beta"
+        pt.TARGET = dt.DeviceTarget(serial="emulator-5554", package="app.distortion.music.beta", uid="10230")
+        ps_out = "\n".join([
+            "UID PID NAME",
+            "u0_a231 5001 app.distortion.music.beta.dev",
+            "u0_i10 5002 app.distortion.music.beta.dev:sandboxed_process0",
+            "u0_i11 5003 app.distortion.music.beta:sandboxed_process0",
+        ])
+        calls: list[tuple[str, ...]] = []
+        tick_calls = {"5003": 0}
+
+        def fake_qa_adb(*args: str) -> str:
+            calls.append(args)
+            if args == ("shell", "ps", "-A", "-o", "UID,PID,NAME"):
+                return ps_out
+            if args == ("shell", "cat", "/proc/5003/stat"):
+                tick_calls["5003"] += 1
+                utime = 100 if tick_calls["5003"] == 1 else 150
+                return " ".join(["0"] * 13 + [str(utime), "0", "0"])
+            raise AssertionError(f"Unexpected qa.adb call: {args!r}")
+
+        with mock.patch.object(qa, "adb", side_effect=fake_qa_adb), mock.patch.object(qa.time, "sleep"):
+            pct = qa.cpu(1)
+        self.assertEqual({"app": 0, "renderer": 50.0}, pct)
+        self.assertFalse(any("/proc//stat" in " ".join(c) for c in calls))
+        self.assertFalse(any("/proc/5002/stat" in " ".join(c) for c in calls))
+
+    def test_tc_bug_040a_qa_build_on_clean_device_resolves_after_install(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = _write_fake_apk(tmp, "app-debug.apk", "app.distortion.music.beta.dev")
+            installed = False
+
+            def fake_adb(*args: str) -> str:
+                nonlocal installed
+                if args[:2] == ("install", "-r"):
+                    installed = True
+                    return "Success"
+                raise AssertionError(f"Unexpected qa.adb call: {args!r}")
+
+            def fake_runner(serial: str | None, args: list[str] | tuple[str, ...]) -> str:
+                targs = tuple(args)
+                if targs == ("devices",):
+                    return "List of devices attached\nemulator-5554\tdevice"
+                if targs == ("shell", "pm", "list", "packages", "-U"):
+                    return "package:app.distortion.music.beta.dev uid:10231" if installed else ""
+                raise AssertionError(f"Unexpected runner call: {targs!r}")
+
+            out: dict[str, object] = {}
+            pt.SERIAL = "emulator-5554"
+            with mock.patch.object(dt, "_find_aapt2", return_value=None), \
+                 mock.patch.object(qa, "adb", side_effect=fake_adb), \
+                 mock.patch.object(dt, "default_adb_runner", side_effect=fake_runner):
+                ok = qa.step_build(out, apk_path=apk, expected_package=None)
+            self.assertTrue(ok)
+            self.assertEqual("ok, installed", out["build"])
+            self.assertEqual("app.distortion.music.beta.dev", qa.PKG)
+            self.assertIsNotNone(pt.TARGET)
+            self.assertEqual("10231", pt.TARGET.uid)
 
 
 if __name__ == "__main__":

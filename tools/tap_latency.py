@@ -75,7 +75,7 @@ PLAT = """window.__mspPlat = () => { const host = document.getElementById('main'
 def broadcast(**es):
     """Runs the debug test receiver; returns the phone clock right before the command."""
     cmd_name = es.pop("cmd")
-    target = t.TARGET or dt.DeviceTarget(serial=t.SERIAL or "", package=PKG, uid="")
+    target = t.TARGET or dt.DeviceTarget(serial=t.SERIAL or "", package=dt.validate_nonprod_package(PKG), uid="")
     b_args = dt.receiver_broadcast_args(target, cmd_name, **es)[1:]  # drop leading "shell"
     quoted = " ".join(shlex.quote(arg) for arg in b_args)
     cmd = f"date +%s%3N; {quoted}"

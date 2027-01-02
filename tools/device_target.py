@@ -305,8 +305,10 @@ def resolve_target(
 
 def _uid_matches(ps_uid: str, expected_uid: str) -> bool:
     """Matches Android UID formats like 'u0_a231' or numeric '10231' against expected numeric UID."""
-    if not expected_uid or not ps_uid:
+    if not expected_uid:
         return True
+    if not ps_uid:
+        return False
     if ps_uid == expected_uid:
         return True
     m = re.match(r"^u(\d+)_a(\d+)$", ps_uid)
@@ -340,6 +342,7 @@ def find_engine_pid(
     """Finds the exact WebView DevTools engine PID for [target], ignoring unrelated processes."""
     ps = adb_runner(target.serial, ["shell", "ps", "-A", "-o", "UID,PID,NAME"])
     unix = adb_runner(target.serial, ["shell", "cat", "/proc/net/unix"])
+    devtools_pids = set(re.findall(r"webview_devtools_remote_(\d+)(?:\s|$)", unix))
     matches: list[str] = []
     for line in ps.splitlines()[1:]:
         parts = line.split()
@@ -350,7 +353,7 @@ def find_engine_pid(
             continue
         if not _uid_matches(ps_uid, target.uid):
             continue
-        if f"webview_devtools_remote_{pid}" in unix:
+        if pid in devtools_pids:
             matches.append(pid)
     if not matches:
         raise DeviceTargetError(

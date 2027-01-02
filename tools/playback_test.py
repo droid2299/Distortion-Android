@@ -38,7 +38,7 @@ SERIAL = None
 TARGET = None
 
 
-def configure_target(serial=None, package=None, apk_path=None, *, require_installed=True, adb_runner=dt.default_adb_runner):
+def configure_target(serial=None, package=None, apk_path=None, *, require_installed=True, adb_runner=None):
     """Resolves and pins (serial, non-prod package, uid) before any device side effects."""
     global SERIAL, PKG, TARGET
     target = dt.resolve_target(
@@ -46,7 +46,7 @@ def configure_target(serial=None, package=None, apk_path=None, *, require_instal
         package=package,
         apk_path=apk_path,
         require_installed=require_installed,
-        adb_runner=adb_runner,
+        adb_runner=adb_runner or dt.default_adb_runner,
     )
     SERIAL = target.serial
     PKG = target.package
