@@ -280,6 +280,7 @@ object LocalPlaylists {
         val playlistId: String,
         val itemKey: String,
         val expectedUri: String? = null,
+        val duplicateKind: DuplicateMatchKind? = null,
     )
 
     data class BatchRemovalOutcome(
@@ -331,7 +332,10 @@ object LocalPlaylists {
      * Rechecks each occurrence's presence and optional URI identity under lock; skips absent or
      * changed rows without rewriting disk if nothing is eligible.
      */
-    internal fun removeBatchVerified(requests: List<RemovalRequest>): BatchRemovalOutcome {
+    internal fun removeBatchVerified(
+        requests: List<RemovalRequest>,
+        verifiedMetadataUris: Set<String> = emptySet(),
+    ): BatchRemovalOutcome {
         if (requests.isEmpty()) return BatchRemovalOutcome()
         val unreadable = synchronized(lock) {
             ensureLoaded()
@@ -341,26 +345,28 @@ object LocalPlaylists {
 
         return try {
             commitDurable(allowOverwriteAfterReadError = false, bypassFence = false) { pl, _ ->
-                val seen = HashSet<Pair<String, String>>(requests.size)
                 val keysToRemoveByPlaylist = LinkedHashMap<String, MutableSet<String>>()
                 var committed = 0
-                var skipped = 0
-
-                for (req in requests) {
-                    val pair = req.playlistId to req.itemKey
-                    if (!seen.add(pair)) {
-                        skipped++
-                        continue
+                for ((id, group) in requests.groupBy { it.playlistId }) {
+                    val playlist = pl[id] ?: continue
+                    val byKey = group.associateBy { it.itemKey }
+                    val retained = if (group.any { it.duplicateKind != null }) {
+                        LibraryHygieneEngine.DuplicateIndex()
+                    } else null
+                    for (item in playlist.items) {
+                        val request = byKey[item.key]
+                        if (request != null &&
+                            (request.expectedUri == null || item.uri.trim() == request.expectedUri.trim()) &&
+                            (request.duplicateKind == null || retained?.match(item) == request.duplicateKind)
+                        ) {
+                            keysToRemoveByPlaylist.getOrPut(id) { HashSet() }.add(item.key)
+                            committed++
+                        } else {
+                            retained?.keep(item, item.uri in verifiedMetadataUris)
+                        }
                     }
-                    val playlist = pl[req.playlistId]
-                    val item = playlist?.items?.firstOrNull { it.key == req.itemKey }
-                    if (item == null || (!req.expectedUri.isNullOrBlank() && item.uri.trim() != req.expectedUri.trim())) {
-                        skipped++
-                        continue
-                    }
-                    keysToRemoveByPlaylist.getOrPut(req.playlistId) { HashSet() }.add(req.itemKey)
-                    committed++
                 }
+                val skipped = requests.size - committed
 
                 if (committed == 0) {
                     throw NoOpBatchException(skipped)

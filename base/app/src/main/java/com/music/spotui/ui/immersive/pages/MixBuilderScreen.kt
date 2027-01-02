@@ -101,8 +101,81 @@ internal fun MixBuilderScreen(nav: NavController) {
     var result by remember(account) { mutableStateOf(emptyList<SongsModel>()) }
     var running by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Int?>(null) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var title by remember { mutableStateOf(context.getString(R.string.app_mix_title)) }
-    var draft by remember { mutableStateOf(SpotifyPlaylistDraft()) }
+    val sessionGen = remember(account) { com.music.spotui.di.SessionActions.generation }
+    var draft by remember(account, sessionGen) { mutableStateOf(SpotifyPlaylistDraft(session = sessionGen, accountId = account)) }
+    var pendingReconcileName by remember(account, sessionGen) { mutableStateOf<String?>(null) }
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                running = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun launchMixSave(name: String) {
+        if (running || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+        running = true
+        error = null
+        scope.launch {
+            var navigated = false
+            try {
+                when (val outcome = draft.saveDetailed(name, result.map { it.spotifyTrackId })) {
+                    is SpotifyPlaylistDraft.SaveOutcome.Saved -> {
+                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                            navigated = true
+                            nav.navigate(playlistRoute(outcome.uri.substringAfterLast(':'), name))
+                        }
+                    }
+                    SpotifyPlaylistDraft.SaveOutcome.AlreadyInFlight -> Unit
+                    is SpotifyPlaylistDraft.SaveOutcome.RetryableFailure -> {
+                        error = R.string.ai_mix_save_retry_known
+                    }
+                    is SpotifyPlaylistDraft.SaveOutcome.AmbiguousCreateOutcome -> {
+                        pendingReconcileName = name
+                    }
+                    SpotifyPlaylistDraft.SaveOutcome.SessionChanged -> {
+                        error = R.string.ai_mix_save_session_changed
+                    }
+                    is SpotifyPlaylistDraft.SaveOutcome.PreconditionFailure -> {
+                        error = R.string.app_discovery_save_failed
+                    }
+                }
+            } finally {
+                if (!navigated) running = false
+            }
+        }
+    }
+
+    pendingReconcileName?.let { pendingName ->
+        val scheme = androidx.compose.material3.MaterialTheme.colorScheme
+        com.music.spotui.ui.immersive.sheets.ImmersiveAlertDialog(
+            onDismissRequest = { pendingReconcileName = null },
+            title = { Text(stringResource(R.string.ai_mix_reconcile_title), color = scheme.onSurface) },
+            text = { Text(stringResource(R.string.ai_mix_reconcile_body, pendingName), color = scheme.onSurfaceVariant) },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingReconcileName = null }) {
+                    Text(stringResource(R.string.ai_mix_reconcile_cancel), color = scheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    pendingReconcileName = null
+                    if (draft.acknowledgeAmbiguousCreateAndAllowNew()) {
+                        launchMixSave(pendingName)
+                    } else {
+                        error = R.string.ai_mix_save_session_changed
+                    }
+                }) {
+                    Text(stringResource(R.string.ai_mix_reconcile_create_new), color = scheme.primary)
+                }
+            },
+        )
+    }
     val candidates by produceState<List<MixSeed>?>(emptyList(), query) {
         value = emptyList()
         if (query.trim().length < 2) return@produceState
@@ -113,7 +186,7 @@ internal fun MixBuilderScreen(nav: NavController) {
     fun resetPreview() {
         result = emptyList()
         error = null
-        draft = SpotifyPlaylistDraft()
+        draft = SpotifyPlaylistDraft(session = com.music.spotui.di.SessionActions.generation, accountId = com.music.spotui.data.api.ProfileCache.id)
     }
 
     androidx.activity.compose.BackHandler(enabled = adaptive) { adaptive = false }
@@ -204,18 +277,7 @@ internal fun MixBuilderScreen(nav: NavController) {
             }
             immersiveBlock("save") {
                 Button(enabled = !running && title.isNotBlank(), onClick = {
-                    running = true
-                    error = null
-                    val name = title.trim()
-                    scope.launch {
-                        try {
-                            val uri = recover { draft.save(name, result.map { it.spotifyTrackId }) }
-                            if (uri == null) error = R.string.app_discovery_save_failed
-                            else nav.navigate(playlistRoute(uri.substringAfterLast(':'), name))
-                        } finally {
-                            running = false
-                        }
-                    }
+                    launchMixSave(title.trim())
                 }) { Text(stringResource(R.string.app_discovery_save_playlist)) }
             }
             items(result, key = { "result:${it.spotifyTrackId}" }) { song ->
