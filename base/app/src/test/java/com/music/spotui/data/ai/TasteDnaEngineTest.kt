@@ -232,11 +232,42 @@ class TasteDnaEngineTest {
         assertTrue(exact1401.length > TasteDnaEngine.MAX_CODE_LENGTH)
         assertNull("Over-limit code (>1400 chars) must be rejected", TasteDnaEngine.decode(exact1401))
         assertNull("1401-char input must be rejected", TasteDnaEngine.decode(exact1400 + "A"))
+        // Exact 1401-char input whose inner Base64 payload is valid (1392 chars after prefix+space):
+        // directly proves the 1400 vs 1401 length bound cannot be off-by-one.
+        val validB64At1401 = TasteDnaEngine.CODE_PREFIX + " " + exact1400.removePrefix(TasteDnaEngine.CODE_PREFIX)
+        assertEquals(1401, validB64At1401.length)
+        assertNull("Exact 1401-char code with valid inner Base64 must be rejected", TasteDnaEngine.decode(validB64At1401))
 
         // 4. Malformed UTF-8 bytes inside valid Base64 must be rejected (no U+FFFD replacement).
         val badUtf8 = byteArrayOf('{'.code.toByte(), '"'.code.toByte(), 'n'.code.toByte(), '"'.code.toByte(), ':'.code.toByte(), '"'.code.toByte(), 0xC3.toByte(), 0x28.toByte(), '"'.code.toByte(), '}'.code.toByte())
         val badUtf8Code = TasteDnaEngine.CODE_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(badUtf8)
         assertNull("Invalid UTF-8 payload must be rejected", TasteDnaEngine.decode(badUtf8Code))
+
+        // 4b. Trailing whitespace at code-point boundary & lone-surrogate-shielded whitespace must round-trip identically.
+        val trailingSpaceProfile = TasteDnaProfile(
+            nickname = "Midnight Electronic Mix Set", // index 23 is ' '
+            topArtists = listOf(TasteArtistWeight("Daft Punk", 100)),
+            clockQuadrants = listOf(25, 25, 25, 25),
+            explorerScore = 50,
+            avgBpm = null,
+            totalListens = 4,
+            archetype = "Atmospheric Nocturnal Explorer  Extra", // index 31 is ' '
+        )
+        val trailingSpaceExport = TasteDnaEngine.encodeDetailed(trailingSpaceProfile)
+        assertEquals("Midnight Electronic Mix", trailingSpaceExport.exportedProfile.nickname)
+        assertEquals("Atmospheric Nocturnal Explorer", trailingSpaceExport.exportedProfile.archetype)
+        assertEquals(
+            "exportedProfile must match decode(code) even when cap lands on whitespace",
+            trailingSpaceExport.exportedProfile,
+            TasteDnaEngine.decode(trailingSpaceExport.code),
+        )
+        val surrogateShieldedJson = """{"n":"\uD83D hello \uDC00","a":[["Daft Punk",100]],"c":[25,25,25,25],"e":50,"t":3,"k":"\uD83D Night \uDC00"}"""
+        val surrogateShieldedCode = TasteDnaEngine.CODE_PREFIX +
+            Base64.getUrlEncoder().withoutPadding().encodeToString(surrogateShieldedJson.toByteArray(StandardCharsets.UTF_8))
+        val surrogateDecoded = TasteDnaEngine.decode(surrogateShieldedCode)
+        assertNotNull(surrogateDecoded)
+        assertEquals("hello", surrogateDecoded!!.nickname)
+        assertEquals("Night", surrogateDecoded.archetype)
 
         // 5. Valid legacy DSTDNA1 example must still be accepted.
         val legacyJson = JSONObject()

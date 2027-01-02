@@ -156,6 +156,14 @@ object TasteDnaEngine {
     /** Safe whole-codepoint cap for nickname text input. */
     fun limitNickname(raw: String): String = truncateByCodePoints(raw, MAX_NICKNAME_CODE_POINTS)
 
+    /**
+     * Strips lone surrogates, trims leading/trailing whitespace, caps to [maxCodePoints] whole
+     * Unicode scalar values, and trims any trailing whitespace exposed at the truncation boundary
+     * so `encodeDetailed().exportedProfile` and `decode()` agree identically (BUG-027).
+     */
+    private fun cleanBoundedText(raw: String, maxCodePoints: Int, fallback: String): String =
+        truncateByCodePoints(sanitizeUnicode(raw).trim(), maxCodePoints).trimEnd().ifBlank { fallback }
+
     fun computeForSession(
         isGuest: Boolean,
         nickname: String = "",
@@ -179,7 +187,7 @@ object TasteDnaEngine {
             LocalAudioFeatureIndex.lookup(trackKey = key, spotifyTrackId = spotifyId)
         },
     ): TasteDnaProfile {
-        val cleanName = truncateByCodePoints(nickname.trim(), MAX_NICKNAME_CODE_POINTS).ifBlank { "Listener" }
+        val cleanName = cleanBoundedText(nickname, MAX_NICKNAME_CODE_POINTS, "Listener")
         if (listens.isEmpty()) {
             return TasteDnaProfile(
                 nickname = cleanName,
@@ -292,11 +300,11 @@ object TasteDnaEngine {
      */
     fun encodeDetailed(profile: TasteDnaProfile): TasteDnaExport {
         val rawNickname = sanitizeUnicode(profile.nickname).trim()
-        val initialNickname = truncateByCodePoints(rawNickname, MAX_NICKNAME_CODE_POINTS).ifBlank { "Friend" }
+        val initialNickname = cleanBoundedText(rawNickname, MAX_NICKNAME_CODE_POINTS, "Friend")
         val initialNickTrimmed = rawNickname.isNotEmpty() && initialNickname != rawNickname
 
         val rawArchetype = sanitizeUnicode(profile.archetype).trim()
-        val initialArchetype = truncateByCodePoints(rawArchetype, MAX_ARCHETYPE_CODE_POINTS).ifBlank { "Music Lover" }
+        val initialArchetype = cleanBoundedText(rawArchetype, MAX_ARCHETYPE_CODE_POINTS, "Music Lover")
         val initialArchTrimmed = rawArchetype.isNotEmpty() && initialArchetype != rawArchetype
 
         val clock = if (profile.clockQuadrants.size == 4) {
@@ -447,7 +455,7 @@ object TasteDnaEngine {
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
             val jsonText = utf8Decoder.decode(ByteBuffer.wrap(bytes)).toString()
             val o = JSONObject(jsonText)
-            val name = truncateByCodePoints(o.optString("n").trim(), MAX_NICKNAME_CODE_POINTS).ifBlank { "Friend" }
+            val name = cleanBoundedText(o.optString("n"), MAX_NICKNAME_CODE_POINTS, "Friend")
             val aArr = o.optJSONArray("a") ?: JSONArray()
             val artists = buildList {
                 for (i in 0 until min(aArr.length(), MAX_ARTISTS)) {
@@ -470,7 +478,7 @@ object TasteDnaEngine {
                 null
             }
             val listens = o.optInt("t", 0).coerceAtLeast(0)
-            val archetype = truncateByCodePoints(o.optString("k").trim(), MAX_ARCHETYPE_CODE_POINTS).ifBlank { "Music Lover" }
+            val archetype = cleanBoundedText(o.optString("k"), MAX_ARCHETYPE_CODE_POINTS, "Music Lover")
 
             TasteDnaProfile(
                 nickname = name,
@@ -559,7 +567,8 @@ object TasteDnaEngine {
             .getString("nickname", "").orEmpty()
 
     fun saveNickname(context: Context, name: String) {
+        val cleaned = truncateByCodePoints(sanitizeUnicode(name).trim(), MAX_NICKNAME_CODE_POINTS).trimEnd()
         context.getSharedPreferences("taste_dna_prefs", Context.MODE_PRIVATE)
-            .edit().putString("nickname", truncateByCodePoints(name.trim(), MAX_NICKNAME_CODE_POINTS)).apply()
+            .edit().putString("nickname", cleaned).apply()
     }
 }

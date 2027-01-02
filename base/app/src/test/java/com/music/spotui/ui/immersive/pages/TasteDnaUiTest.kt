@@ -111,7 +111,28 @@ class TasteDnaUiTest {
             com.music.spotui.ui.components.TasteDnaShareCard.renderQrBitmap(export.code + "A".repeat(1401), 256),
         )
 
-        val disclosure = "Compact share code: ${export.omittedArtistCount} lower-ranked artist omitted so the QR stays scannable."
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val disclosure = requireNotNull(formatExportDisclosure(ctx, export))
+        org.junit.Assert.assertTrue(
+            "Disclosure should mention omitted artist: $disclosure",
+            disclosure.contains("1 lower-ranked artist omitted"),
+        )
+
+        // Verify combined artist + text disclosure formatting when both are reduced.
+        val combinedExport = export.copy(trimmedNickname = true)
+        val combinedDisclosure = requireNotNull(formatExportDisclosure(ctx, combinedExport))
+        org.junit.Assert.assertTrue(
+            "Combined disclosure must mention both omitted artist and shortened label: $combinedDisclosure",
+            combinedDisclosure.contains("1 lower-ranked artist omitted") && combinedDisclosure.contains("shortened"),
+        )
+        val multiCombinedDisclosure = requireNotNull(formatExportDisclosure(ctx, export.copy(omittedArtistCount = 2, trimmedArchetype = true)))
+        org.junit.Assert.assertTrue(
+            multiCombinedDisclosure.contains("2 lower-ranked artists omitted") && multiCombinedDisclosure.contains("shortened"),
+        )
+        org.junit.Assert.assertNull(
+            formatExportDisclosure(ctx, export.copy(omittedArtistCount = 0, trimmedNickname = false, trimmedArchetype = false)),
+        )
+
         rule.setContent {
             MaterialTheme {
                 ImmersiveTasteDnaContent(

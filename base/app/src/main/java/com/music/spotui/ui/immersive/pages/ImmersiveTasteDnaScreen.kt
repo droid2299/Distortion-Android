@@ -69,6 +69,26 @@ import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.expressivePress
 import kotlinx.coroutines.launch
 
+internal fun formatExportDisclosure(
+    context: Context,
+    export: com.music.spotui.data.ai.TasteDnaExport,
+): String? {
+    val textTrimmed = export.trimmedNickname || export.trimmedArchetype
+    return when {
+        export.omittedArtistCount == 1 && textTrimmed ->
+            context.getString(R.string.taste_dna_export_reduced_artist_one_and_text)
+        export.omittedArtistCount > 1 && textTrimmed ->
+            context.getString(R.string.taste_dna_export_reduced_artists_and_text, export.omittedArtistCount)
+        export.omittedArtistCount == 1 ->
+            context.getString(R.string.taste_dna_export_reduced_artist_one)
+        export.omittedArtistCount > 1 ->
+            context.getString(R.string.taste_dna_export_reduced_artists, export.omittedArtistCount)
+        textTrimmed ->
+            context.getString(R.string.taste_dna_export_reduced_text)
+        else -> null
+    }
+}
+
 @Composable
 fun ImmersiveTasteDnaScreen(
     navController: NavController,
@@ -88,15 +108,7 @@ fun ImmersiveTasteDnaScreen(
 
     val export = remember(profile) { TasteDnaEngine.encodeDetailed(profile) }
     val myCode = export.code
-    val exportDisclosure = when {
-        export.omittedArtistCount == 1 ->
-            stringResource(R.string.taste_dna_export_reduced_artist_one)
-        export.omittedArtistCount > 1 ->
-            stringResource(R.string.taste_dna_export_reduced_artists, export.omittedArtistCount)
-        export.trimmedNickname || export.trimmedArchetype ->
-            stringResource(R.string.taste_dna_export_reduced_text)
-        else -> null
-    }
+    val exportDisclosure = remember(export) { formatExportDisclosure(ctx, export) }
 
     fun compareCode(raw: String) {
         val decoded = TasteDnaEngine.decode(raw)
