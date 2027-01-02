@@ -369,4 +369,87 @@ class TasteDnaUiTest {
             compExec.shutdownNow()
         }
     }
+
+    @Test
+    fun tcBug032_uiDisplaysPlayWeightedLocalBpmAndClearsAfterPermissionRevocation() {
+        TasteDnaEngine.clearSessionCache()
+        val ioExec = Executors.newSingleThreadExecutor { r -> Thread(r, "ui-dna-032-io") }
+        val compExec = Executors.newSingleThreadExecutor { r -> Thread(r, "ui-dna-032-comp") }
+        try {
+            val base = Instant.parse("2026-12-10T20:00:00Z").toEpochMilli()
+            val t120 = com.music.spotui.data.local.LocalTrack(
+                301L,
+                android.net.Uri.parse("content://media/external/audio/media/301"),
+                "Fast FLAC",
+                "Artist",
+                "Album",
+                180_000L,
+                android.net.Uri.EMPTY,
+                mediaStoreId = 301L,
+            )
+            val t90 = com.music.spotui.data.local.LocalTrack(
+                302L,
+                android.net.Uri.parse("content://media/external/audio/media/302"),
+                "Chill FLAC",
+                "Artist",
+                "Album",
+                180_000L,
+                android.net.Uri.EMPTY,
+                mediaStoreId = 302L,
+            )
+            val listens = listOf(
+                ListenHistory.Listen(base, "local:ms:301", "Fast FLAC", "Artist", "Album", "", 180_000L, ListenHistory.Source.LOCAL, listOf("Artist"), mediaUri = t120.uri.toString(), mediaStoreId = 301L),
+                ListenHistory.Listen(base + 60_000L, "local:ms:301", "Fast FLAC", "Artist", "Album", "", 180_000L, ListenHistory.Source.LOCAL, listOf("Artist"), mediaUri = t120.uri.toString(), mediaStoreId = 301L),
+                ListenHistory.Listen(base + 120_000L, "local:ms:302", "Chill FLAC", "Artist", "Album", "", 180_000L, ListenHistory.Source.LOCAL, listOf("Artist"), mediaUri = t90.uri.toString(), mediaStoreId = 302L),
+            )
+            var hasPerm by mutableStateOf(true)
+
+            rule.setContent {
+                MaterialTheme {
+                    ImmersiveTasteDnaScreenHost(
+                        onBack = {},
+                        isGuest = true,
+                        sessionGenerationOverride = 1L,
+                        historyRevisionOverride = 1L,
+                        ownerKeyOverride = "guest",
+                        hasAudioPermissionOverride = hasPerm,
+                        ioDispatcher = ioExec.asCoroutineDispatcher(),
+                        computeDispatcher = compExec.asCoroutineDispatcher(),
+                        historyLoader = { listens },
+                        resolutionContextLoader = { _, perm ->
+                            com.music.spotui.data.local.TrackIdentity.ResolutionContext(
+                                localTracks = listOf(t120, t90),
+                                hasAudioPermission = perm,
+                            )
+                        },
+                        resolvedFeatureLookup = { _, resolved ->
+                            when (resolved?.id) {
+                                301L -> com.music.spotui.data.ai.AudioProfile(120.0, 0, -10.0, 0.5f, 0.5f, 0.5f, true)
+                                302L -> com.music.spotui.data.ai.AudioProfile(90.0, 0, -10.0, 0.5f, 0.5f, 0.5f, true)
+                                else -> null
+                            }
+                        },
+                        renderQr = { Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888) },
+                    )
+                }
+            }
+
+            // 2x120 + 1x90 -> 110 BPM displayed
+            rule.waitUntil(timeoutMillis = 5_000L) {
+                rule.onAllNodesWithText("110 BPM", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithText("110 BPM", substring = true).assertIsDisplayed()
+
+            // Revoke audio permission -> BPM disappears with no invented value
+            rule.runOnUiThread { hasPerm = false }
+            rule.waitUntil(timeoutMillis = 5_000L) {
+                rule.onAllNodesWithText("BPM", substring = true).fetchSemanticsNodes().isEmpty()
+            }
+            assertTrue(rule.onAllNodesWithText("BPM", substring = true).fetchSemanticsNodes().isEmpty())
+        } finally {
+            TasteDnaEngine.clearSessionCache()
+            ioExec.shutdownNow()
+            compExec.shutdownNow()
+        }
+    }
 }

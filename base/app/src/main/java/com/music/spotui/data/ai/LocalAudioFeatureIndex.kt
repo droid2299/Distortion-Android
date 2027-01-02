@@ -23,6 +23,8 @@ data class AudioProfile(
     /** Mean vocal presence across bars, 0..1. */
     val vocalDensity: Float,
     val steady: Boolean,
+    /** Proven measured BPM in 40..240 from acoustic analysis, or null when unsupported/unmeasured (BUG-032). */
+    val measuredBpm: Double? = bpm.takeIf { it.isFinite() && it in 40.0..240.0 },
 ) {
     val isMajor: Boolean get() = key in 0..11
     val isMinor: Boolean get() = key in 12..23
@@ -56,14 +58,16 @@ data class AudioProfile(
             val vocalMean = a.barVocalRisk.meanOr(0.5f).coerceIn(0f, 1f)
             val bassNorm = ((lowMean + 36f) / 30f).coerceIn(0f, 1f)
             val brightNorm = ((highMean + 42f) / 30f).coerceIn(0f, 1f)
+            val validBpm = a.bpm.takeIf { it.isFinite() && it in 40.0..240.0 }
             return AudioProfile(
-                bpm = a.bpm.takeIf { it.isFinite() && it in 40.0..240.0 } ?: 110.0,
+                bpm = validBpm ?: 110.0,
                 key = a.key,
                 loudnessDb = a.loudnessDb.takeIf { it.isFinite() } ?: -12.0,
                 bassEnergy = bassNorm,
                 brightness = brightNorm,
                 vocalDensity = vocalMean,
                 steady = a.steady,
+                measuredBpm = validBpm,
             )
         }
 
@@ -126,9 +130,6 @@ object LocalAudioFeatureIndex {
         localTrack: LocalTrack? = null,
         analysisLookup: (Uri) -> TrackAnalysis?,
     ): AudioProfile? {
-        synchronized(cache) {
-            cache[trackKey]?.let { return it }
-        }
         val uris = buildList<Uri> {
             if (localTrack != null) add(localTrack.uri)
             if (spotifyTrackId.isNotBlank()) {
@@ -139,16 +140,24 @@ object LocalAudioFeatureIndex {
                 }
             }
         }
+        if (uris.isEmpty()) return null
+        synchronized(cache) {
+            for (uri in uris) {
+                cache[uri.toString()]?.let { return it }
+            }
+        }
         var found: AudioProfile? = null
+        var matchedUri: Uri? = null
         for (uri in uris) {
             val analysis = runCatching { analysisLookup(uri) }.getOrNull()
             if (analysis != null) {
                 found = AudioProfile.fromAnalysis(analysis)
+                matchedUri = uri
                 break
             }
         }
-        if (found != null) {
-            synchronized(cache) { cache[trackKey] = found }
+        if (found != null && matchedUri != null) {
+            synchronized(cache) { cache[matchedUri.toString()] = found }
         }
         return found
     }

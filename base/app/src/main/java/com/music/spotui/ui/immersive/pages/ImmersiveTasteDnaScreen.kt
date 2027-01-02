@@ -74,6 +74,7 @@ import com.music.spotui.data.ai.TasteDnaSessionKey
 import com.music.spotui.data.ai.TasteMatchResult
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.local.ListenHistory
+import com.music.spotui.data.local.LocalMusic
 import com.music.spotui.di.SessionActions
 import com.music.spotui.ui.components.TasteDnaShareCard
 import com.music.spotui.ui.immersive.Immersive
@@ -122,17 +123,32 @@ internal fun ImmersiveTasteDnaScreenHost(
     sessionGenerationOverride: Long? = null,
     historyRevisionOverride: Long? = null,
     ownerKeyOverride: String? = null,
+    hasAudioPermissionOverride: Boolean? = null,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     historyLoader: suspend (Boolean) -> List<ListenHistory.Listen> = { guest ->
         runCatching { if (guest) ListenHistory.allGuest() else ListenHistory.all() }.getOrDefault(emptyList())
     },
+    resolutionContextLoader: (suspend (Boolean, Boolean) -> com.music.spotui.data.local.TrackIdentity.ResolutionContext)? = null,
+    resolvedFeatureLookup: ((ListenHistory.Listen, com.music.spotui.data.local.LocalTrack?) -> com.music.spotui.data.ai.AudioProfile?)? = null,
     renderQr: suspend (String) -> Bitmap? = { code ->
         TasteDnaShareCard.renderQrBitmapAsync(code, 512, dispatcher = computeDispatcher)
     },
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var liveHasAudioPermission by remember { mutableStateOf(LocalMusic.hasPermission(ctx)) }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, ctx) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                liveHasAudioPermission = LocalMusic.hasPermission(ctx)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val hasAudioPermission = hasAudioPermissionOverride ?: liveHasAudioPermission
     val liveRevision by ListenHistory.revision.collectAsState()
     val liveSessionGen by SessionActions.generationState.collectAsState()
     val sessionGen = sessionGenerationOverride ?: liveSessionGen
@@ -153,6 +169,7 @@ internal fun ImmersiveTasteDnaScreenHost(
     val loadKey = TasteDnaLoadKey(
         sessionKey = sessionKey,
         historyRevision = historyRev,
+        hasAudioPermission = hasAudioPermission,
     )
 
     var nickname by rememberSaveable(sessionKey.isGuest, sessionKey.ownerKey, sessionKey.sessionGeneration) {
@@ -180,14 +197,18 @@ internal fun ImmersiveTasteDnaScreenHost(
         }
     }
 
-    // Load listen history once per (sessionKey, historyRevision) on IO and aggregate on Default.
-    // Never re-runs on nickname keystrokes (BUG-028).
+    // Load listen history & local canonical-ID map once per (sessionKey, historyRevision, hasAudioPermission)
+    // on IO and aggregate on Default. Never re-runs on nickname keystrokes (BUG-028, BUG-032).
     LaunchedEffect(loadKey) {
         val loaded = TasteDnaEngine.loadForSession(
             key = loadKey,
+            context = ctx,
             ioDispatcher = ioDispatcher,
             computeDispatcher = computeDispatcher,
             historyLoader = historyLoader,
+            resolutionContextLoader = resolutionContextLoader
+                ?: { guest, hasPerm -> TasteDnaEngine.buildResolutionContext(ctx, guest, hasPerm) },
+            resolvedFeatureLookup = resolvedFeatureLookup,
         )
         if (isActive) {
             baseProfile = loaded

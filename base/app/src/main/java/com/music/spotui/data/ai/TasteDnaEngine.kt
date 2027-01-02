@@ -1,7 +1,13 @@
 package com.music.spotui.data.ai
 
 import android.content.Context
+import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.ListenHistory
+import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.LocalPlaylists
+import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.local.TrackIdentity
+import com.music.spotui.data.offline.OfflineStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -40,6 +46,8 @@ data class TasteDnaProfile(
     val avgBpm: Int?,
     val totalListens: Int,
     val archetype: String,
+    /** Number of listens that contributed a real measured tempo from cached acoustic analysis (BUG-032). */
+    val measuredBpmListens: Int = 0,
 )
 
 /**
@@ -92,6 +100,7 @@ data class TasteDnaSessionKey(
 data class TasteDnaLoadKey(
     val sessionKey: TasteDnaSessionKey,
     val historyRevision: Long,
+    val hasAudioPermission: Boolean = true,
 )
 
 object TasteDnaEngine {
@@ -130,29 +139,63 @@ object TasteDnaEngine {
     }
 
     /**
-     * Loads listen history once per [key] on [ioDispatcher] and aggregates Taste DNA on
-     * [computeDispatcher] so neither disk I/O nor aggregation ever runs on the main thread (BUG-028).
+     * Builds the canonical ID -> accessible [LocalTrack] resolution context ONCE on IO (BUG-032).
+     * Respects current audio permission so revoked `content://` tracks never leak cached BPM.
+     */
+    internal suspend fun buildResolutionContext(
+        context: Context,
+        isGuest: Boolean,
+        hasAudioPermission: Boolean = LocalMusic.hasPermission(context),
+    ): TrackIdentity.ResolutionContext {
+        runCatching { LocalPlaylists.init(context) }
+        val locals = buildList {
+            if (hasAudioPermission) {
+                runCatching { addAll(LocalMusic.tracks(context)) }
+            }
+            if (isGuest) addAll(GuestListening.recent.value)
+            runCatching { addAll(OfflineStore.list().map(OfflineStore::toLocalTrack)) }
+        }
+        return TrackIdentity.ResolutionContext(
+            localTracks = locals,
+            playlistItems = runCatching {
+                LocalPlaylists.allItemsSnapshot(includeAdditions = !isGuest)
+            }.getOrDefault(emptyList()),
+            hasAudioPermission = hasAudioPermission,
+        )
+    }
+
+    /**
+     * Loads listen history and builds the local canonical-ID map once per [key] on [ioDispatcher],
+     * then aggregates Taste DNA on [computeDispatcher] so neither disk I/O nor aggregation ever runs
+     * on the main thread (BUG-028, BUG-032).
      */
     suspend fun loadForSession(
         key: TasteDnaLoadKey,
+        context: Context? = null,
         zoneId: ZoneId = ZoneId.systemDefault(),
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
         historyLoader: suspend (Boolean) -> List<ListenHistory.Listen> = { guest ->
             runCatching { if (guest) ListenHistory.allGuest() else ListenHistory.all() }.getOrDefault(emptyList())
         },
-        featureLookup: (String, String) -> AudioProfile? = { trackKey, spotifyId ->
-            LocalAudioFeatureIndex.lookup(trackKey = trackKey, spotifyTrackId = spotifyId)
-        },
+        resolutionContextLoader: (suspend (Boolean, Boolean) -> TrackIdentity.ResolutionContext)? =
+            context?.let { ctx ->
+                { guest, hasPerm -> buildResolutionContext(ctx, guest, hasPerm) }
+            },
+        featureLookup: ((String, String) -> AudioProfile?)? = null,
+        resolvedFeatureLookup: ((ListenHistory.Listen, LocalTrack?) -> AudioProfile?)? = null,
     ): TasteDnaProfile {
         val startEpoch = synchronized(cacheLock) {
             if (cachedLoadKey == key) cachedBaseProfile?.let { return it }
             cacheEpoch
         }
         currentCoroutineContext().ensureActive()
-        val listens = withContext(ioDispatcher) {
+        val (listens, resolutionCtx) = withContext(ioDispatcher) {
             currentCoroutineContext().ensureActive()
-            historyLoader(key.sessionKey.isGuest)
+            val loadedListens = historyLoader(key.sessionKey.isGuest)
+            currentCoroutineContext().ensureActive()
+            val ctxMap = resolutionContextLoader?.invoke(key.sessionKey.isGuest, key.hasAudioPermission)
+            loadedListens to ctxMap
         }
         currentCoroutineContext().ensureActive()
         val defaultName = if (key.sessionKey.isGuest) "Guest Listener" else "Distortion Listener"
@@ -162,7 +205,11 @@ object TasteDnaEngine {
                 listens = listens,
                 nickname = defaultName,
                 zoneId = zoneId,
-                featureLookup = featureLookup,
+                featureLookup = featureLookup ?: { trackKey, spotifyId ->
+                    LocalAudioFeatureIndex.lookup(trackKey = trackKey, spotifyTrackId = spotifyId)
+                },
+                resolutionContext = resolutionCtx,
+                resolvedFeatureLookup = resolvedFeatureLookup,
             )
         }
         currentCoroutineContext().ensureActive()
@@ -285,6 +332,8 @@ object TasteDnaEngine {
         featureLookup: (String, String) -> AudioProfile? = { key, spotifyId ->
             LocalAudioFeatureIndex.lookup(trackKey = key, spotifyTrackId = spotifyId)
         },
+        resolutionContext: TrackIdentity.ResolutionContext? = null,
+        resolvedFeatureLookup: ((ListenHistory.Listen, LocalTrack?) -> AudioProfile?)? = null,
     ): TasteDnaProfile {
         val cleanName = cleanBoundedText(nickname, MAX_NICKNAME_CODE_POINTS, "Listener")
         if (listens.isEmpty()) {
@@ -346,12 +395,49 @@ object TasteDnaEngine {
         val uniqueTracks = listens.map { "${it.artist.lowercase()}::${it.title.lowercase()}" }.toSet().size
         val explorerScore = ((uniqueTracks.toFloat() / total) * 100f).roundToInt().coerceIn(5, 100)
 
-        // 4) Real average BPM from on-device AutoMix acoustic analysis (null if none analyzed).
+        // 4) Real play-weighted average BPM from on-device AutoMix cached analysis (BUG-032).
+        // Resolves local URIs through canonical TrackIdentity once per key, excludes ambiguous
+        // legacy hashes and unsupported BPM values, and never invents BPM after permission revocation.
         var bpmSum = 0.0
         var bpmCount = 0
+        val resolvedTrackCache = if (resolutionContext != null) HashMap<String, LocalTrack?>() else null
         for (listen in listens) {
-            val measured = runCatching { featureLookup(listen.key, listen.spotifyTrackId) }.getOrNull()
-            val bpm = measured?.bpm
+            val measured: AudioProfile? = if (resolutionContext != null) {
+                val norm = TrackIdentity.normalizeListen(listen, resolutionContext)
+                if (norm.ambiguousLegacyHash) {
+                    null
+                } else {
+                    val resolvedTrack = resolvedTrackCache!!.getOrPut(
+                        "${listen.key}\u0000${listen.mediaUri}\u0000${listen.mediaStoreId ?: ""}\u0000${norm.spotifyTrackId}",
+                    ) {
+                        TrackIdentity.resolveLocalTrack(
+                            key = listen.key,
+                            mediaUri = listen.mediaUri,
+                            mediaStoreId = listen.mediaStoreId,
+                            spotifyTrackId = norm.spotifyTrackId,
+                            ctx = resolutionContext,
+                        )
+                    }
+                    if (resolvedTrack == null && norm.spotifyTrackId.isBlank()) {
+                        null
+                    } else if (resolvedFeatureLookup != null) {
+                        runCatching { resolvedFeatureLookup(listen, resolvedTrack) }.getOrNull()
+                    } else {
+                        runCatching {
+                            LocalAudioFeatureIndex.lookup(
+                                trackKey = norm.canonicalKey,
+                                spotifyTrackId = norm.spotifyTrackId,
+                                localTrack = resolvedTrack,
+                            )
+                        }.getOrNull()
+                    }
+                }
+            } else if (resolvedFeatureLookup != null) {
+                runCatching { resolvedFeatureLookup(listen, null) }.getOrNull()
+            } else {
+                runCatching { featureLookup(listen.key, listen.spotifyTrackId) }.getOrNull()
+            }
+            val bpm = measured?.measuredBpm
             if (bpm != null && bpm.isFinite() && bpm in 40.0..240.0) {
                 bpmSum += bpm
                 bpmCount++
@@ -370,6 +456,7 @@ object TasteDnaEngine {
             avgBpm = avgBpm,
             totalListens = listens.size,
             archetype = archetype,
+            measuredBpmListens = bpmCount,
         )
     }
 
