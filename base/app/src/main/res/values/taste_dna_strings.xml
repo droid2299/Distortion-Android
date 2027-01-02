@@ -16,6 +16,9 @@
     <string name="taste_dna_export_reduced_text">Compact share code: card label shortened slightly so the QR stays scannable.</string>
     <string name="taste_dna_copy_code">Copy code</string>
     <string name="taste_dna_share_card">Share card</string>
+    <string name="taste_dna_share_failed_write">Couldn’t save share image. Please try again.</string>
+    <string name="taste_dna_share_failed_launch">No compatible app available to share this image.</string>
+    <string name="taste_dna_share_failed_generic">Couldn’t open share sheet. Please try again.</string>
     <string name="taste_dna_copied_toast">Taste DNA code copied</string>
     <string name="taste_dna_match_prompt">Compare with a friend offline</string>
     <string name="taste_dna_scan_qr">Scan friend’s QR code</string>

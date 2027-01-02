@@ -1,5 +1,7 @@
 package com.music.spotui.ui.components
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -10,15 +12,22 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.net.Uri
 import androidx.core.content.FileProvider
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.music.spotui.data.ai.TasteDnaProfile
 import com.music.spotui.data.ai.TasteMatchResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.OutputStream
+import java.util.UUID
 
 /**
  * Generates crisp offline ZXing QR bitmaps and 1080×1920 share posters for Taste DNA & Friend Match.
@@ -26,6 +35,20 @@ import java.io.File
 object TasteDnaShareCard {
     private const val W = 1080
     private const val H = 1920
+    internal const val STALE_FILE_MAX_AGE_MS = 15L * 60L * 1000L
+
+    enum class ShareFailureReason {
+        RENDER_FAILED,
+        WRITE_FAILED,
+        PROVIDER_FAILED,
+        LAUNCH_FAILED,
+    }
+
+    sealed interface ShareOutcome {
+        /** System share chooser launched cleanly (does not claim the user completed sharing). */
+        data object Launched : ShareOutcome
+        data class Failed(val reason: ShareFailureReason, val cause: Throwable? = null) : ShareOutcome
+    }
 
     fun renderQrBitmap(
         content: String,
@@ -65,51 +88,163 @@ object TasteDnaShareCard {
         profile: TasteDnaProfile,
         code: String,
         chooserTitle: String,
-    ): Boolean = shareBitmap(context, "distortion_taste_dna.png", chooserTitle) {
-        renderDnaPoster(profile, code)
-    }
+    ): Boolean = shareDnaDetailed(context, profile, code, chooserTitle) is ShareOutcome.Launched
+
+    suspend fun shareDnaDetailed(
+        context: Context,
+        profile: TasteDnaProfile,
+        code: String,
+        chooserTitle: String,
+    ): ShareOutcome = shareBitmapDetailed(
+        context = context,
+        filePrefix = "distortion_taste_dna",
+        chooserTitle = chooserTitle,
+        render = { renderDnaPoster(profile, code) },
+    )
 
     suspend fun shareMatch(
         context: Context,
         mine: TasteDnaProfile,
         match: TasteMatchResult,
         chooserTitle: String,
-    ): Boolean = shareBitmap(context, "distortion_friend_match.png", chooserTitle) {
-        renderMatchPoster(mine, match)
+    ): Boolean = shareMatchDetailed(context, mine, match, chooserTitle) is ShareOutcome.Launched
+
+    suspend fun shareMatchDetailed(
+        context: Context,
+        mine: TasteDnaProfile,
+        match: TasteMatchResult,
+        chooserTitle: String,
+    ): ShareOutcome = shareBitmapDetailed(
+        context = context,
+        filePrefix = "distortion_friend_match",
+        chooserTitle = chooserTitle,
+        render = { renderMatchPoster(mine, match) },
+    )
+
+    /** Removes stale PNG posters older than [maxAgeMs] from the shared cache directory without touching [keepFile]. */
+    internal fun cleanupStaleFiles(
+        dir: File,
+        nowMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = STALE_FILE_MAX_AGE_MS,
+        keepFile: File? = null,
+    ) {
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            if (!child.isFile) continue
+            if (keepFile != null && child.name == keepFile.name) continue
+            if (!child.name.endsWith(".png", ignoreCase = true)) continue
+            val age = nowMs - child.lastModified()
+            if (age >= maxAgeMs) {
+                runCatching { child.delete() }
+            }
+        }
     }
 
-    private suspend fun shareBitmap(
+    internal suspend fun shareBitmapDetailed(
         context: Context,
-        fileName: String,
+        filePrefix: String,
         chooserTitle: String,
         render: () -> Bitmap,
-    ): Boolean {
-        val file = withContext(Dispatchers.IO) {
-            runCatching {
-                val bmp = render()
-                try {
-                    val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-                    File(dir, fileName).also { f ->
-                        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
-                    }
-                } finally {
-                    bmp.recycle()
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        cacheDirProvider: () -> File = { context.cacheDir },
+        compressPng: (Bitmap, OutputStream) -> Boolean = { bmp, out ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+        },
+        uriForFile: (File) -> Uri = { f ->
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+        },
+        launchChooser: (Intent) -> Unit = { chooser -> context.startActivity(chooser) },
+        clockMs: () -> Long = { System.currentTimeMillis() },
+        uniqueSuffix: () -> String = { UUID.randomUUID().toString().substring(0, 8) },
+    ): ShareOutcome {
+        currentCoroutineContext().ensureActive()
+        val written = withContext(ioDispatcher) {
+            currentCoroutineContext().ensureActive()
+            val bmp = try {
+                render()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                return@withContext Result.failure<File>(ShareStageException(ShareFailureReason.RENDER_FAILED, t))
+            }
+            var targetFile: File? = null
+            try {
+                currentCoroutineContext().ensureActive()
+                val dir = File(cacheDirProvider(), "shared")
+                if (!dir.exists() && !dir.mkdirs()) {
+                    return@withContext Result.failure<File>(
+                        ShareStageException(ShareFailureReason.WRITE_FAILED, IllegalStateException("Cannot create cache dir")),
+                    )
                 }
-            }.getOrNull()
-        } ?: return false
+                val now = clockMs()
+                cleanupStaleFiles(dir, nowMs = now)
+                val file = File(dir, "${filePrefix}_${now}_${uniqueSuffix()}.png")
+                targetFile = file
+                val compressed = file.outputStream().use { out ->
+                    compressPng(bmp, out).also { out.flush() }
+                }
+                if (!compressed || !file.exists() || file.length() <= 0L) {
+                    runCatching { file.delete() }
+                    return@withContext Result.failure<File>(
+                        ShareStageException(ShareFailureReason.WRITE_FAILED, IllegalStateException("PNG compression failed")),
+                    )
+                }
+                Result.success(file)
+            } catch (ce: CancellationException) {
+                targetFile?.let { runCatching { it.delete() } }
+                throw ce
+            } catch (t: Throwable) {
+                targetFile?.let { runCatching { it.delete() } }
+                Result.failure(ShareStageException(ShareFailureReason.WRITE_FAILED, t))
+            } finally {
+                bmp.recycle()
+            }
+        }
 
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val file = written.getOrElse { err ->
+            val stage = (err as? ShareStageException)?.reason ?: ShareFailureReason.WRITE_FAILED
+            return ShareOutcome.Failed(stage, err.cause ?: err)
+        }
+
+        currentCoroutineContext().ensureActive()
+        val uri = try {
+            uriForFile(file)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { file.delete() }
+            return ShareOutcome.Failed(ShareFailureReason.PROVIDER_FAILED, t)
+        }
+
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri("image/png", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(send, chooserTitle).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(chooser)
-        return true
+
+        currentCoroutineContext().ensureActive()
+        return try {
+            launchChooser(chooser)
+            ShareOutcome.Launched
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: ActivityNotFoundException) {
+            ShareOutcome.Failed(ShareFailureReason.LAUNCH_FAILED, e)
+        } catch (e: SecurityException) {
+            ShareOutcome.Failed(ShareFailureReason.LAUNCH_FAILED, e)
+        } catch (e: IllegalArgumentException) {
+            ShareOutcome.Failed(ShareFailureReason.LAUNCH_FAILED, e)
+        } catch (e: RuntimeException) {
+            ShareOutcome.Failed(ShareFailureReason.LAUNCH_FAILED, e)
+        }
     }
+
+    private class ShareStageException(val reason: ShareFailureReason, cause: Throwable) : Exception(cause)
 
     private fun renderDnaPoster(profile: TasteDnaProfile, code: String): Bitmap {
         val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
