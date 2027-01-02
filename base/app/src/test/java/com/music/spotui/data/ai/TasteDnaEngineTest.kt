@@ -315,4 +315,112 @@ class TasteDnaEngineTest {
         assertEquals(0, match.artistOverlapPercent)
         assertEquals(listOf(artistB), match.discoveriesFromFriend)
     }
+
+    private fun rawCode(json: String): String =
+        TasteDnaEngine.CODE_PREFIX +
+            Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray(StandardCharsets.UTF_8))
+
+    @Test
+    fun tcBug030A_rejectsEmptyPayloadMissingFieldsBadTypesClockSumDuplicatesAndUnsupportedVersion() {
+        // Exact spec reproduction: DSTDNA1:e30 is base64url("{}")
+        assertNull("Empty JSON object DSTDNA1:e30 must be rejected", TasteDnaEngine.decode("DSTDNA1:e30"))
+
+        // Missing required fields
+        assertNull(TasteDnaEngine.decode(rawCode("""{"a":[],"c":[25,25,25,25],"e":50,"t":5,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","c":[25,25,25,25],"e":50,"t":5,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"e":50,"t":5,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[25,25,25,25],"t":5,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[25,25,25,25],"e":50,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[25,25,25,25],"e":50,"t":5}""")))
+
+        // Unsupported version / bad version type
+        assertNull(TasteDnaEngine.decode(rawCode("""{"v":2,"n":"Sam","a":[],"c":[25,25,25,25],"e":50,"t":5,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"v":"1","n":"Sam","a":[],"c":[25,25,25,25],"e":50,"t":5,"k":"Daylight Nomad"}""")))
+
+        // Clock shares not totaling 100 or wrong length / type
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[25,25,25,24],"e":50,"t":5,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[30,30,30,30],"e":50,"t":5,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[50,50],"e":50,"t":5,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[25,25,25,"25"],"e":50,"t":5,"k":"Daylight Nomad"}""")))
+
+        // Wrong primitive types & out-of-range integers
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":123,"a":[],"c":[25,25,25,25],"e":50,"t":5,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[25,25,25,25],"e":"50","t":5,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[25,25,25,25],"e":101,"t":5,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[25,25,25,25],"e":50,"t":-1,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[25,25,25,25],"e":50,"t":5,"b":300,"k":"Daylight Nomad"}""")))
+        assertNull(TasteDnaEngine.decode(rawCode("""{"n":"Sam","a":[],"c":[25,25,25,25],"e":50,"t":5,"b":120,"bm":"yes","k":"Daylight Nomad"}""")))
+
+        // Duplicate artists (case-insensitive) & invalid artist entries
+        assertNull(
+            TasteDnaEngine.decode(
+                rawCode("""{"n":"Sam","a":[["Daft Punk",100],["daft punk",80]],"c":[25,25,25,25],"e":50,"t":5,"k":"Daylight Nomad"}"""),
+            ),
+        )
+        assertNull(
+            TasteDnaEngine.decode(
+                rawCode("""{"n":"Sam","a":[["",100]],"c":[25,25,25,25],"e":50,"t":5,"k":"Daylight Nomad"}"""),
+            ),
+        )
+        assertNull(
+            TasteDnaEngine.decode(
+                rawCode("""{"n":"Sam","a":[["Daft Punk",0]],"c":[25,25,25,25],"e":50,"t":5,"k":"Daylight Nomad"}"""),
+            ),
+        )
+    }
+
+    @Test
+    fun tcBug030B_zeroHistoryReturnsInsufficientHistoryAndUnprovenLegacyBpmExcludedFromComparison() {
+        // 1. Valid zero-history profile decodes cleanly, but compareDnaOrReason rejects scoring as InsufficientHistory.
+        val zeroProfile = TasteDnaEngine.computeDna(
+            listens = emptyList(),
+            nickname = "Fresh",
+            zoneId = ZoneOffset.UTC,
+            featureLookup = { _, _ -> null },
+        )
+        val zeroCode = TasteDnaEngine.encode(zeroProfile)
+        val decodedZero = TasteDnaEngine.decode(zeroCode)
+        assertNotNull("Valid zero-history profile must decode cleanly", decodedZero)
+        assertEquals(0, decodedZero!!.totalListens)
+
+        val activeProfile = TasteDnaEngine.computeDna(
+            listens = sampleListens(listOf("Daft Punk", "Justice"), hourUtc = 21),
+            nickname = "Active",
+            zoneId = ZoneOffset.UTC,
+            featureLookup = { _, _ -> AudioProfile(120.0, 0, -10.0, 0.5f, 0.5f, 0.5f, true) },
+        )
+        assertEquals(
+            TasteMatchOutcome.InsufficientHistory(mineEmpty = false, friendEmpty = true),
+            TasteDnaEngine.compareDnaOrReason(activeProfile, decodedZero),
+        )
+        assertEquals(
+            TasteMatchOutcome.InsufficientHistory(mineEmpty = true, friendEmpty = false),
+            TasteDnaEngine.compareDnaOrReason(decodedZero, activeProfile),
+        )
+
+        // 2. Legacy code with estimated BPM (no "bm":true) decodes, but unproven tempo is excluded from comparison.
+        val legacyUnprovenBpmCode = rawCode(
+            """{"n":"Legacy","a":[["Daft Punk",100],["Justice",100]],"c":[0,0,100,0],"e":100,"b":180,"t":2,"k":"Golden Hour Voyager"}""",
+        )
+        val decodedLegacy = requireNotNull(TasteDnaEngine.decode(legacyUnprovenBpmCode))
+        assertEquals(180, decodedLegacy.avgBpm)
+        assertFalse("Legacy BPM without bm=true must be flagged unproven", decodedLegacy.bpmMeasured)
+
+        val noBpmFriend = decodedLegacy.copy(avgBpm = null, bpmMeasured = false)
+        val provenBpmFriend = decodedLegacy.copy(avgBpm = 180, bpmMeasured = true)
+
+        val scoreVsLegacy = TasteDnaEngine.compareDna(activeProfile, decodedLegacy).scorePercent
+        val scoreVsNoBpm = TasteDnaEngine.compareDna(activeProfile, noBpmFriend).scorePercent
+        val scoreVsProvenDiffBpm = TasteDnaEngine.compareDna(activeProfile, provenBpmFriend).scorePercent
+
+        assertEquals(
+            "Unproven legacy BPM must be excluded from match scoring just like missing BPM",
+            scoreVsNoBpm,
+            scoreVsLegacy,
+        )
+        assertTrue(
+            "Proven divergent BPM (120 vs 180) should lower score compared to excluded tempo ($scoreVsProvenDiffBpm vs $scoreVsNoBpm)",
+            scoreVsProvenDiffBpm < scoreVsNoBpm,
+        )
+    }
 }

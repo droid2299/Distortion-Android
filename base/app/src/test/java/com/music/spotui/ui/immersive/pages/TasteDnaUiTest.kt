@@ -1,6 +1,9 @@
 package com.music.spotui.ui.immersive.pages
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
@@ -10,10 +13,12 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import com.music.spotui.data.ai.MatchHeadline
 import com.music.spotui.data.ai.TasteArtistWeight
 import com.music.spotui.data.ai.TasteDnaEngine
 import com.music.spotui.data.ai.TasteDnaProfile
+import com.music.spotui.data.ai.TasteMatchOutcome
 import com.music.spotui.data.ai.TasteMatchResult
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -157,5 +162,87 @@ class TasteDnaUiTest {
 
         rule.onNode(hasScrollAction()).performScrollToNode(hasText(disclosure))
         rule.onNodeWithText(disclosure).assertIsDisplayed()
+    }
+
+    @Test
+    fun tcBug030_emptyPayloadRejectedZeroHistoryShowsInsufficientDataAndEditClearsPriorMatch() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val activeProfile = TasteDnaProfile(
+            nickname = "Darryl",
+            topArtists = listOf(TasteArtistWeight("Daft Punk", 100)),
+            clockQuadrants = listOf(10, 20, 30, 40),
+            explorerScore = 72,
+            avgBpm = null,
+            totalListens = 12,
+            archetype = "Midnight Explorer",
+        )
+        val validFriendCode = TasteDnaEngine.encode(activeProfile.copy(nickname = "Sam"))
+        val zeroFriendCode = TasteDnaEngine.encode(
+            activeProfile.copy(nickname = "Newbie", topArtists = emptyList(), totalListens = 0),
+        )
+
+        var friendInput by mutableStateOf("")
+        var matchResult by mutableStateOf<TasteMatchResult?>(null)
+        var errorMessage by mutableStateOf<String?>(null)
+
+        rule.setContent {
+            MaterialTheme {
+                ImmersiveTasteDnaContent(
+                    profile = activeProfile,
+                    myCode = TasteDnaEngine.encode(activeProfile),
+                    nickname = "Darryl",
+                    friendCodeInput = friendInput,
+                    matchResult = matchResult,
+                    errorMessage = errorMessage,
+                    onBack = {},
+                    onNicknameChange = {},
+                    onCopyCode = {},
+                    onShareDna = {},
+                    onFriendCodeChange = {
+                        friendInput = it
+                        matchResult = null
+                        errorMessage = null
+                    },
+                    onCompareFriendCode = {
+                        val decoded = TasteDnaEngine.decode(friendInput)
+                        if (decoded == null) {
+                            errorMessage = ctx.getString(app.myspoti.engine.R.string.taste_dna_invalid_code)
+                            matchResult = null
+                        } else when (val outcome = TasteDnaEngine.compareDnaOrReason(activeProfile, decoded)) {
+                            is TasteMatchOutcome.Matched -> {
+                                errorMessage = null
+                                matchResult = outcome.result
+                            }
+                            is TasteMatchOutcome.InsufficientHistory -> {
+                                errorMessage = ctx.getString(app.myspoti.engine.R.string.taste_dna_insufficient_history)
+                                matchResult = null
+                            }
+                        }
+                    },
+                    onScanFriendQr = {},
+                    onShareMatch = {},
+                )
+            }
+        }
+
+        rule.onNodeWithText("Friend Match").performClick()
+
+        // 1. Empty payload DSTDNA1:e30 shows invalid code and NO match score.
+        rule.onNodeWithText("Or paste a DSTDNA1 code").performTextReplacement("DSTDNA1:e30")
+        rule.onNodeWithText("Compute Sonic Match").performClick()
+        rule.onNodeWithText(ctx.getString(app.myspoti.engine.R.string.taste_dna_invalid_code)).assertIsDisplayed()
+        org.junit.Assert.assertNull(matchResult)
+
+        // 2. Valid friend code computes match, then editing clears previous match cleanly.
+        rule.onNodeWithText("Or paste a DSTDNA1 code").performTextReplacement(validFriendCode)
+        rule.onNodeWithText("Compute Sonic Match").performClick()
+        org.junit.Assert.assertNotNull(matchResult)
+        rule.onNodeWithText("Or paste a DSTDNA1 code").performTextReplacement(zeroFriendCode)
+        org.junit.Assert.assertNull("Editing friend code must clear previous match", matchResult)
+
+        // 3. Valid zero-history code shows insufficient-history error and NO match score.
+        rule.onNodeWithText("Compute Sonic Match").performClick()
+        rule.onNodeWithText(ctx.getString(app.myspoti.engine.R.string.taste_dna_insufficient_history)).assertIsDisplayed()
+        org.junit.Assert.assertNull(matchResult)
     }
 }
