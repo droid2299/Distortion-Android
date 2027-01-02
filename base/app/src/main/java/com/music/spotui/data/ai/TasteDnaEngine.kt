@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Base64
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -35,7 +36,14 @@ data class TasteDnaProfile(
     val avgBpm: Int?,
     val totalListens: Int,
     val archetype: String,
+    /** True only when [avgBpm] is backed by proven acoustic measurements (false for legacy unproven BPM). */
+    val bpmMeasured: Boolean = avgBpm != null,
 )
+
+sealed interface TasteMatchOutcome {
+    data class Matched(val result: TasteMatchResult) : TasteMatchOutcome
+    data class InsufficientHistory(val mineEmpty: Boolean, val friendEmpty: Boolean) : TasteMatchOutcome
+}
 
 /**
  * Result of encoding a [TasteDnaProfile] into a bounded `DSTDNA1:` offline share payload (BUG-027).
@@ -307,24 +315,43 @@ object TasteDnaEngine {
         val initialArchetype = cleanBoundedText(rawArchetype, MAX_ARCHETYPE_CODE_POINTS, "Music Lover")
         val initialArchTrimmed = rawArchetype.isNotEmpty() && initialArchetype != rawArchetype
 
-        val clock = if (profile.clockQuadrants.size == 4) {
-            profile.clockQuadrants.map { it.coerceIn(0, 100) }
+        val rawClock = if (profile.clockQuadrants.size == 4) {
+            profile.clockQuadrants.map { it.coerceIn(0, 100) }.toMutableList()
         } else {
-            listOf(25, 25, 25, 25)
+            mutableListOf(25, 25, 25, 25)
         }
+        val clockSum = rawClock.sum()
+        if (clockSum != 100) {
+            if (clockSum <= 0) {
+                rawClock[0] = 25; rawClock[1] = 25; rawClock[2] = 25; rawClock[3] = 25
+            } else {
+                val maxIdx = rawClock.indices.maxByOrNull { rawClock[it] } ?: 0
+                rawClock[maxIdx] = (rawClock[maxIdx] + (100 - clockSum)).coerceIn(0, 100)
+                val diff = 100 - rawClock.sum()
+                if (diff != 0) {
+                    for (i in rawClock.indices) {
+                        val rem = 100 - rawClock.sum()
+                        if (rem == 0) break
+                        rawClock[i] = (rawClock[i] + rem).coerceIn(0, 100)
+                    }
+                }
+            }
+        }
+        val clock = rawClock.toList()
         val explorer = profile.explorerScore.coerceIn(0, 100)
         val totalListens = profile.totalListens.coerceAtLeast(0)
-        val bpm = profile.avgBpm?.coerceIn(40, 240)
+        val bpm = if (profile.bpmMeasured) profile.avgBpm?.coerceIn(40, 240) else null
+        val bpmMeasured = bpm != null
 
-        // Never silently truncate artist identities; sanitize lone surrogates and keep up to MAX_ARTISTS.
-        val allCandidateArtists = profile.topArtists
+        // Never silently truncate artist identities; sanitize lone surrogates, keep unique artists up to MAX_ARTISTS.
+        val distinctArtists = profile.topArtists
             .mapNotNull { artist ->
                 val clean = sanitizeUnicode(artist.name).trim()
                 if (clean.isEmpty()) null else TasteArtistWeight(clean, artist.weight.coerceIn(1, 100))
             }
-            .take(MAX_ARTISTS)
-        val overflowArtists = (profile.topArtists.count { sanitizeUnicode(it.name).trim().isNotEmpty() } - allCandidateArtists.size)
-            .coerceAtLeast(0)
+            .distinctBy { it.name.lowercase(Locale.ROOT) }
+        val allCandidateArtists = distinctArtists.take(MAX_ARTISTS)
+        val overflowArtists = (distinctArtists.size - allCandidateArtists.size).coerceAtLeast(0)
 
         fun serialize(nick: String, arch: String, artists: List<TasteArtistWeight>): String {
             val artistsArr = JSONArray()
@@ -334,13 +361,17 @@ object TasteDnaEngine {
             val clockArr = JSONArray()
             clock.forEach { clockArr.put(it) }
             val jsonObj = JSONObject()
+                .put("v", 1)
                 .put("n", nick)
                 .put("a", artistsArr)
                 .put("c", clockArr)
                 .put("e", explorer)
                 .put("t", totalListens)
                 .put("k", arch)
-            bpm?.let { jsonObj.put("b", it) }
+            if (bpm != null && bpmMeasured) {
+                jsonObj.put("b", bpm)
+                jsonObj.put("bm", true)
+            }
             val encoded = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(jsonObj.toString().toByteArray(StandardCharsets.UTF_8))
             return "$CODE_PREFIX$encoded"
@@ -441,7 +472,21 @@ object TasteDnaEngine {
         )
     }
 
-    /** Decodes a friend's offline `DSTDNA1:...` code safely, returning null on invalid input. */
+    private fun strictIntOrNull(raw: Any?): Int? = when (raw) {
+        is Int -> raw
+        is Long -> raw.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
+        else -> null
+    }
+
+    private fun strictIntInRange(raw: Any?, range: IntRange): Int? =
+        strictIntOrNull(raw)?.takeIf { it in range }
+
+    /**
+     * Decodes and strictly validates a friend's offline `DSTDNA1:...` code (BUG-030).
+     * Rejects empty objects (`DSTDNA1:e30`), missing required fields, wrong JSON types,
+     * unsupported versions, non-100 clock sums, duplicate/blank artists, out-of-range numbers,
+     * and oversized payloads (`> 1400` chars).
+     */
     fun decode(raw: String): TasteDnaProfile? {
         val trimmed = raw.trim()
         if (!trimmed.startsWith(CODE_PREFIX) || trimmed.length > MAX_CODE_LENGTH) return null
@@ -455,30 +500,71 @@ object TasteDnaEngine {
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
             val jsonText = utf8Decoder.decode(ByteBuffer.wrap(bytes)).toString()
             val o = JSONObject(jsonText)
-            val name = cleanBoundedText(o.optString("n"), MAX_NICKNAME_CODE_POINTS, "Friend")
-            val aArr = o.optJSONArray("a") ?: JSONArray()
+
+            // Optional explicit version field: when present, must be supported integer 1.
+            if (o.has("v") && !o.isNull("v")) {
+                val version = strictIntOrNull(o.opt("v")) ?: return@runCatching null
+                if (version != 1) return@runCatching null
+            }
+
+            // Required non-blank string fields: n (nickname), k (archetype).
+            if (!o.has("n") || o.isNull("n")) return@runCatching null
+            val rawNick = o.opt("n") as? String ?: return@runCatching null
+            val name = truncateByCodePoints(sanitizeUnicode(rawNick).trim(), MAX_NICKNAME_CODE_POINTS).trimEnd()
+            if (name.isEmpty()) return@runCatching null
+
+            if (!o.has("k") || o.isNull("k")) return@runCatching null
+            val rawArch = o.opt("k") as? String ?: return@runCatching null
+            val archetype = truncateByCodePoints(sanitizeUnicode(rawArch).trim(), MAX_ARCHETYPE_CODE_POINTS).trimEnd()
+            if (archetype.isEmpty()) return@runCatching null
+
+            // Required artists array: up to MAX_ARTISTS unique [String name, Int weight in 1..100] pairs.
+            if (!o.has("a") || o.isNull("a")) return@runCatching null
+            val aArr = o.opt("a") as? JSONArray ?: return@runCatching null
+            if (aArr.length() > MAX_ARTISTS) return@runCatching null
+            val seenArtists = HashSet<String>(aArr.length())
             val artists = buildList {
-                for (i in 0 until min(aArr.length(), MAX_ARTISTS)) {
-                    val pair = aArr.optJSONArray(i) ?: continue
-                    val aName = sanitizeUnicode(pair.optString(0)).trim()
-                    val weight = pair.optInt(1, 50).coerceIn(1, 100)
-                    if (aName.isNotEmpty()) add(TasteArtistWeight(aName, weight))
+                for (i in 0 until aArr.length()) {
+                    val pair = aArr.opt(i) as? JSONArray ?: return@runCatching null
+                    if (pair.length() != 2) return@runCatching null
+                    val rawArtist = pair.opt(0) as? String ?: return@runCatching null
+                    val aName = sanitizeUnicode(rawArtist).trim()
+                    if (aName.isEmpty()) return@runCatching null
+                    val artistKey = aName.lowercase(Locale.ROOT)
+                    if (!seenArtists.add(artistKey)) return@runCatching null
+                    val weight = strictIntInRange(pair.opt(1), 1..100) ?: return@runCatching null
+                    add(TasteArtistWeight(aName, weight))
                 }
             }
-            val cArr = o.optJSONArray("c")
-            val clock = if (cArr != null && cArr.length() == 4) {
-                List(4) { i -> cArr.optInt(i, 25).coerceIn(0, 100) }
-            } else {
-                listOf(25, 25, 25, 25)
+
+            // Required 4-quadrant clock array: 4 integers in 0..100 summing to exactly 100.
+            if (!o.has("c") || o.isNull("c")) return@runCatching null
+            val cArr = o.opt("c") as? JSONArray ?: return@runCatching null
+            if (cArr.length() != 4) return@runCatching null
+            val clock = List(4) { i ->
+                strictIntInRange(cArr.opt(i), 0..100) ?: return@runCatching null
             }
-            val explorer = o.optInt("e", 50).coerceIn(0, 100)
+            if (clock.sum() != 100) return@runCatching null
+
+            // Required explorer score (0..100) and total listens (>= 0).
+            if (!o.has("e") || o.isNull("e")) return@runCatching null
+            val explorer = strictIntInRange(o.opt("e"), 0..100) ?: return@runCatching null
+
+            if (!o.has("t") || o.isNull("t")) return@runCatching null
+            val listens = strictIntInRange(o.opt("t"), 0..Int.MAX_VALUE) ?: return@runCatching null
+
+            // Optional BPM (40..240) and optional measured provenance flag ("bm").
             val bpm = if (o.has("b") && !o.isNull("b")) {
-                o.optInt("b", 0).takeIf { it in 40..240 }
+                strictIntInRange(o.opt("b"), 40..240) ?: return@runCatching null
             } else {
                 null
             }
-            val listens = o.optInt("t", 0).coerceAtLeast(0)
-            val archetype = cleanBoundedText(o.optString("k"), MAX_ARCHETYPE_CODE_POINTS, "Music Lover")
+            val bpmMeasuredFlag = if (o.has("bm") && !o.isNull("bm")) {
+                o.opt("bm") as? Boolean ?: return@runCatching null
+            } else {
+                false
+            }
+            val bpmMeasured = bpm != null && bpmMeasuredFlag
 
             TasteDnaProfile(
                 nickname = name,
@@ -488,8 +574,22 @@ object TasteDnaEngine {
                 avgBpm = bpm,
                 totalListens = listens,
                 archetype = archetype,
+                bpmMeasured = bpmMeasured,
             )
         }.getOrNull()
+    }
+
+    /**
+     * Evaluates compatibility between [mine] and [friend], requiring positive listening history on
+     * both profiles before returning a score (BUG-030).
+     */
+    fun compareDnaOrReason(mine: TasteDnaProfile, friend: TasteDnaProfile): TasteMatchOutcome {
+        val mineEmpty = mine.totalListens <= 0
+        val friendEmpty = friend.totalListens <= 0
+        if (mineEmpty || friendEmpty) {
+            return TasteMatchOutcome.InsufficientHistory(mineEmpty = mineEmpty, friendEmpty = friendEmpty)
+        }
+        return TasteMatchOutcome.Matched(compareDna(mine, friend))
     }
 
     /** Computes an offline compatibility score (`0..100%`) between two Taste DNA profiles. */
@@ -530,9 +630,9 @@ object TasteDnaEngine {
         }
         val clockSim = if (n1 > 0 && n2 > 0) (dot / (sqrt(n1) * sqrt(n2))).toFloat().coerceIn(0f, 1f) else 0.5f
 
-        // Explorer + measured Tempo alignment (only include tempo when both profiles have real BPM data)
+        // Explorer + measured Tempo alignment (exclude missing or legacy unproven BPM from comparison)
         val explorerSim = 1f - (abs(mine.explorerScore - friend.explorerScore) / 100f).coerceIn(0f, 1f)
-        val styleSim = if (mine.avgBpm != null && friend.avgBpm != null) {
+        val styleSim = if (mine.avgBpm != null && mine.bpmMeasured && friend.avgBpm != null && friend.bpmMeasured) {
             val bpmSim = 1f - (abs(mine.avgBpm - friend.avgBpm) / 60f).coerceIn(0f, 1f)
             explorerSim * 0.6f + bpmSim * 0.4f
         } else {

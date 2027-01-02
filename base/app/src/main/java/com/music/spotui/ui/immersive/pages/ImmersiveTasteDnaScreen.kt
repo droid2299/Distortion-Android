@@ -63,6 +63,7 @@ import app.myspoti.engine.R
 import com.music.spotui.data.ai.MatchHeadline
 import com.music.spotui.data.ai.TasteDnaEngine
 import com.music.spotui.data.ai.TasteDnaProfile
+import com.music.spotui.data.ai.TasteMatchOutcome
 import com.music.spotui.data.ai.TasteMatchResult
 import com.music.spotui.ui.components.TasteDnaShareCard
 import com.music.spotui.ui.immersive.Immersive
@@ -115,9 +116,17 @@ fun ImmersiveTasteDnaScreen(
         if (decoded == null) {
             errorMessage = ctx.getString(R.string.taste_dna_invalid_code)
             matchResult = null
-        } else {
-            errorMessage = null
-            matchResult = TasteDnaEngine.compareDna(profile, decoded)
+            return
+        }
+        when (val outcome = TasteDnaEngine.compareDnaOrReason(profile, decoded)) {
+            is TasteMatchOutcome.Matched -> {
+                errorMessage = null
+                matchResult = outcome.result
+            }
+            is TasteMatchOutcome.InsufficientHistory -> {
+                errorMessage = ctx.getString(R.string.taste_dna_insufficient_history)
+                matchResult = null
+            }
         }
     }
 
@@ -144,7 +153,11 @@ fun ImmersiveTasteDnaScreen(
                 TasteDnaShareCard.shareDna(ctx, export.exportedProfile, myCode, ctx.getString(R.string.taste_dna_title))
             }
         },
-        onFriendCodeChange = { friendCodeInput = it },
+        onFriendCodeChange = {
+            friendCodeInput = it
+            matchResult = null
+            errorMessage = null
+        },
         onCompareFriendCode = { compareCode(friendCodeInput) },
         onScanFriendQr = {
             runCatching {

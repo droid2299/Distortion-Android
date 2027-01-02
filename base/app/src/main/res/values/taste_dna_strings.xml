@@ -22,6 +22,7 @@
     <string name="taste_dna_paste_label">Or paste a DSTDNA1 code</string>
     <string name="taste_dna_compare_button">Compute Sonic Match</string>
     <string name="taste_dna_invalid_code">That doesn’t look like a valid Distortion Taste DNA code.</string>
+    <string name="taste_dna_insufficient_history">Not enough listening history yet to compute a match.</string>
     <string name="taste_dna_scanner_unavailable">QR scanner unavailable on this device — paste the DSTDNA1 code instead.</string>
     <string name="taste_dna_match_with">SONIC MATCH WITH %1$s</string>
     <string name="taste_dna_match_breakdown">%1$d%% artist overlap · %2$d%% listening clock sync</string>
