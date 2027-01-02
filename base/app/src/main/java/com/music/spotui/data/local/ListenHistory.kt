@@ -315,37 +315,64 @@ object ListenHistory {
                     }
                 }
             }
+            fun upsertLoaded(current: List<Listen>?, item: Listen): List<Listen>? = current?.let { list ->
+                if (item.occurrenceId.isBlank()) list + item
+                else {
+                    var firstIdx = -1
+                    var merged = item
+                    val out = ArrayList<Listen>(list.size + 1)
+                    for (entry in list) {
+                        if (entry.occurrenceId == item.occurrenceId) {
+                            merged = mergeOccurrenceCheckpoint(entry, merged)
+                            if (firstIdx < 0) {
+                                firstIdx = out.size
+                                out.add(merged)
+                            } else {
+                                out[firstIdx] = merged
+                            }
+                        } else {
+                            out.add(entry)
+                        }
+                    }
+                    if (firstIdx < 0) out.add(merged)
+                    out
+                }
+            }
             val occ = listen.occurrenceId
             if (occ.isNotBlank() && f.isFile) {
                 val existingLines = runCatching { f.readLines() }.getOrNull()
                 if (existingLines != null) {
-                    var matchedIdx = -1
-                    var existingListen: Listen? = null
-                    for (i in existingLines.lastIndex downTo 0) {
-                        val parsed = parseLine(existingLines[i]) ?: continue
-                        if (parsed.occurrenceId == occ) {
-                            matchedIdx = i
-                            existingListen = parsed
-                            break
+                    var firstMatchIdx = -1
+                    var matchCount = 0
+                    var mergedExisting: Listen? = null
+                    val updatedLines = ArrayList<String>(existingLines.size)
+                    for (rawLine in existingLines) {
+                        if (rawLine.isBlank()) continue
+                        val parsed = parseLine(rawLine)
+                        if (parsed != null && parsed.occurrenceId == occ) {
+                            matchCount++
+                            val base = mergedExisting
+                            mergedExisting = if (base == null) parsed else mergeOccurrenceCheckpoint(base, parsed)
+                            if (firstMatchIdx < 0) {
+                                firstMatchIdx = updatedLines.size
+                                updatedLines.add(rawLine)
+                            }
+                        } else {
+                            updatedLines.add(rawLine)
                         }
                     }
-                    if (matchedIdx >= 0 && existingListen != null) {
-                        val merged = mergeOccurrenceCheckpoint(existingListen, listen)
-                        if (merged == existingListen) return
-                        val updatedLines = existingLines.toMutableList()
-                        updatedLines[matchedIdx] = serialize(merged)
-                        val payload = updatedLines.filter { it.isNotBlank() }.joinToString("\n", postfix = "\n")
+                    if (firstMatchIdx >= 0 && mergedExisting != null) {
+                        val merged = mergeOccurrenceCheckpoint(mergedExisting, listen)
+                        if (matchCount == 1 && merged == mergedExisting) return
+                        updatedLines[firstMatchIdx] = serialize(merged)
+                        val payload = updatedLines.joinToString("\n", postfix = "\n")
                         val replaced = runCatching { writeTextSafely(f, payload, sync = false) }
                         if (replaced.isFailure) {
                             app.myspoti.host.android.Logbook.log("listen history checkpoint not updated: ${replaced.exceptionOrNull()?.message}")
                             return
                         }
                         changed()
-                        fun updateLoaded(current: List<Listen>?): List<Listen>? = current?.let { list ->
-                            val idx = list.indexOfLast { it.occurrenceId == occ }
-                            if (idx >= 0) list.toMutableList().apply { this[idx] = merged } else list + merged
-                        }
-                        if (guest) loadedGuest = updateLoaded(loadedGuest) else loaded = updateLoaded(loaded)
+                        if (guest) loadedGuest = upsertLoaded(loadedGuest, merged) else loaded = upsertLoaded(loaded, merged)
                         val currentSize = if (guest) loadedGuest?.size ?: 0 else loaded?.size ?: 0
                         val needsCompact = f.length() > MAX_BYTES || currentSize > MAX_ENTRIES
                         if (needsCompact) {
@@ -364,8 +391,8 @@ object ListenHistory {
                 return
             }
             changed()
-            if (guest) loadedGuest?.let { loadedGuest = it + listen }
-            else loaded?.let { loaded = it + listen }
+            if (guest) loadedGuest = upsertLoaded(loadedGuest, listen)
+            else loaded = upsertLoaded(loaded, listen)
             val currentSize = if (guest) loadedGuest?.size ?: 0 else loaded?.size ?: 0
             val needsCompact = f.length() > MAX_BYTES || currentSize > MAX_ENTRIES
             if (needsCompact) {
@@ -393,21 +420,23 @@ object ListenHistory {
         if (!target.isFile) return null
         val rawLines = runCatching { target.readLines() }.getOrNull() ?: return null
         if (rawLines.size <= maxEntries && target.length() <= maxBytes) return null
-        val keptPairs = ArrayList<Pair<Listen, String>>(minOf(rawLines.size, maxEntries))
+        val parsedAll = rawLines.mapNotNull(::parseLine)
+        val folded = foldByOccurrence(parsedAll)
+        val keptPairs = ArrayList<Pair<Listen, String>>(minOf(folded.size, maxEntries))
         var bytes = 0L
-        for (i in rawLines.lastIndex downTo 0) {
+        for (i in folded.lastIndex downTo 0) {
             if (keptPairs.size >= maxEntries) break
-            val line = rawLines[i]
-            val parsed = parseLine(line) ?: continue
-            val lineBytes = line.toByteArray(Charsets.UTF_8).size + 1L
+            val item = folded[i]
+            val serialized = serialize(item)
+            val lineBytes = serialized.toByteArray(Charsets.UTF_8).size + 1L
             if (keptPairs.isNotEmpty() && bytes + lineBytes > maxBytes) break
-            keptPairs.add(parsed to line)
+            keptPairs.add(item to serialized)
             bytes += lineBytes
         }
         keptPairs.reverse()
         val payload = if (keptPairs.isEmpty()) "" else keptPairs.joinToString("\n", postfix = "\n") { it.second }
         runCatching { writeTextSafely(target, payload, sync = false) }
-        if (rawLines.size > keptPairs.size) {
+        if (folded.size > keptPairs.size) {
             runCatching { writeTextSafely(compactedMarker(target), "1", sync = false) }
         }
         return keptPairs.map { it.first }
@@ -838,22 +867,28 @@ object ListenHistory {
                 if (!seenRaw.add(line)) continue
                 val parsed = parseLine(line)
                 if (parsed != null) {
-                    if (parsed.occurrenceId.isNotBlank()) {
-                        val existingIdx = occIndex[parsed.occurrenceId]
+                    val occ = parsed.occurrenceId
+                    if (occ.isNotBlank()) {
+                        val existingIdx = occIndex[occ]
                         if (existingIdx != null) {
-                            val prev = occParsed[parsed.occurrenceId]!!
+                            val prev = occParsed[occ]!!
                             val updated = mergeOccurrenceCheckpoint(prev, parsed)
-                            occParsed[parsed.occurrenceId] = updated
+                            occParsed[occ] = updated
                             merged[existingIdx] = serialize(updated)
                             continue
                         }
-                        occIndex[parsed.occurrenceId] = merged.size
-                        occParsed[parsed.occurrenceId] = parsed
                     }
                     val eventKey = "${parsed.atMs}|${parsed.key}"
                     if (!seenEventKeys.add(eventKey)) continue
+                    val newIdx = merged.size
+                    merged += line
+                    if (occ.isNotBlank()) {
+                        occIndex[occ] = newIdx
+                        occParsed[occ] = parsed
+                    }
+                } else {
+                    merged += line
                 }
-                merged += line
             }
         }
         appendUnique(existingLines)

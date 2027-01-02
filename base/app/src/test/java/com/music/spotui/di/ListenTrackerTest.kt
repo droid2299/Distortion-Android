@@ -346,4 +346,45 @@ class ListenTrackerTest {
             assertEquals(0, recorded.size)
         }
     }
+
+    @Test
+    fun startsPausedCapturesFirstPlayTimestampAndMidSongBufferingPreservesOccurrence() {
+        var elapsed = 1_000L
+        var wall = 1_750_000_000_000L
+        val recorded = mutableListOf<ListenHistory.Listen>()
+        val tracker = ListenTracker(
+            elapsedRealtime = { elapsed },
+            currentTimeMillis = { wall },
+            onRecord = { listen, _ -> recorded += listen },
+        )
+        val track = song(33, "Buffered Song")
+
+        // Loaded paused for 60s before user presses Play -> paused time ignored and startedAtMs not set yet.
+        tracker.update("spotify:track:33", track, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = true)
+        elapsed += 60_000L
+        wall += 60_000L
+        val playStartWall = wall
+
+        // User presses Play -> plays 35s, then mid-song buffering sets isPlaying = false for 12s.
+        tracker.update("spotify:track:33", track, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = true)
+        elapsed += 35_000L
+        wall += 35_000L
+        tracker.update("spotify:track:33", track, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = true)
+        assertEquals(1, recorded.size)
+        assertEquals(35_000L, recorded[0].playedMs)
+        assertEquals(playStartWall, recorded[0].atMs)
+
+        // Buffering lasts 12s (must not count), then playback resumes for 25s and finishes on track change.
+        elapsed += 12_000L
+        wall += 12_000L
+        tracker.update("spotify:track:33", track, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = true)
+        elapsed += 25_000L
+        wall += 25_000L
+        tracker.update("spotify:track:34", song(34, "Next"), ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = true)
+
+        assertEquals(2, recorded.size)
+        assertEquals(recorded[0].occurrenceId, recorded[1].occurrenceId)
+        assertEquals(playStartWall, recorded[1].atMs)
+        assertEquals(60_000L, recorded[1].playedMs)
+    }
 }

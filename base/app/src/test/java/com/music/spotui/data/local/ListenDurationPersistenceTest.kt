@@ -48,7 +48,7 @@ class ListenDurationPersistenceTest {
     )
 
     private fun flushListenQueue() {
-        // Enqueue a no-op barrier on BackupWriteFence's single-threaded listen executor via drain.
+        // Barrier confirming all listen writes submitted through BackupWriteFence have completed.
         val done = java.util.concurrent.CountDownLatch(1)
         BackupWriteFence.submitListen { done.countDown() }
         assertTrue("Listen write queue should drain cleanly", done.await(5, java.util.concurrent.TimeUnit.SECONDS))
@@ -245,6 +245,125 @@ class ListenDurationPersistenceTest {
             assertEquals(originalWall, acctListens.single().atMs)
         } finally {
             ListenHistory.clear()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun tcBug016B_mergeHistoryBytesSafelyFoldsOccurrenceCheckpointsAndHandlesEventKeyCollision() {
+        val (ctx, dir) = isolatedContext("tc16b_merge_bytes")
+        try {
+            ListenHistory.init(ctx)
+            ListenHistory.clear()
+            ListenHistory.allowFastRenameForTest = false
+            assertTrue(ListenHistory.claim("acct-merge"))
+
+            val baseAt = 1_780_000_000_000L
+            // Pre-seed parked history with:
+            // (a) legacy row (blank occ) at (baseAt, spotify:track:collide)
+            // (b) checkpoint 1 of occ-shared (35000ms)
+            // (c) an unrelated listen that must never be overwritten!
+            val parkedDir = File(dir, "listen-history").apply { mkdirs() }
+            val parkedFile = File(parkedDir, "acct-merge.jsonl")
+            val legacyCollide = ListenHistory.Listen(baseAt, "spotify:track:collide", "Legacy Row", "A", "", "", 40_000L, ListenHistory.Source.SPOTIFY)
+            val occPart1 = ListenHistory.Listen(baseAt + 1_000L, "spotify:track:shared", "Shared Song", "B", "", "", 35_000L, ListenHistory.Source.SPOTIFY, occurrenceId = "occ-shared")
+            val unrelated = ListenHistory.Listen(baseAt + 2_000L, "spotify:track:keep", "Keep Me Safe", "C", "", "", 90_000L, ListenHistory.Source.SPOTIFY)
+            parkedFile.writeText(
+                listOf(legacyCollide, occPart1, unrelated).joinToString("\n", postfix = "\n", transform = ListenHistory::serialize),
+            )
+
+            // Active file for acct-merge has:
+            // (d) colliding (baseAt, spotify:track:collide) with occ = "occ-collide" (skipped by seenEventKeys!)
+            // (e) another row with occ = "occ-collide" (previously triggered IndexOutOfBoundsException / overwrite!)
+            // (f) checkpoint 2 of occ-shared (110000ms)
+            val activeFile = File(dir, "listen_history.jsonl")
+            val collideWithOcc1 = legacyCollide.copy(playedMs = 45_000L, occurrenceId = "occ-collide")
+            val collideWithOcc2 = legacyCollide.copy(atMs = baseAt + 500L, playedMs = 55_000L, occurrenceId = "occ-collide")
+            val occPart2 = occPart1.copy(playedMs = 110_000L)
+            activeFile.writeText(
+                listOf(collideWithOcc1, collideWithOcc2, occPart2).joinToString("\n", postfix = "\n", transform = ListenHistory::serialize),
+            )
+
+            // Park triggers moveInto -> mergeHistoryBytes (with allowFastRenameForTest = false).
+            ListenHistory.park("acct-merge")
+            assertTrue(ListenHistory.claim("acct-merge"))
+
+            val merged = ListenHistory.all()
+            assertTrue("Unrelated listen must survive merge intact", merged.any { it.key == "spotify:track:keep" && it.playedMs == 90_000L })
+            val sharedRows = merged.filter { it.occurrenceId == "occ-shared" }
+            assertEquals("Shared occurrence checkpoints must fold into 1 record", 1, sharedRows.size)
+            assertEquals(110_000L, sharedRows.single().playedMs)
+            assertEquals(baseAt + 1_000L, sharedRows.single().atMs)
+        } finally {
+            ListenHistory.allowFastRenameForTest = true
+            ListenHistory.clear()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun tcBug016B_compactionFoldsDuplicateOccurrenceLinesBeforeTrimming() {
+        val (ctx, dir) = isolatedContext("tc16b_compact")
+        try {
+            ListenHistory.init(ctx)
+            val target = File(dir, "guest_listen_history.jsonl")
+            val t0 = 1_785_000_000_000L
+            val older = ListenHistory.Listen(t0, "spotify:track:old", "Older Valid", "Art", "", "", 60_000L, ListenHistory.Source.SPOTIFY, occurrenceId = "occ-old")
+            val cp1 = ListenHistory.Listen(t0 + 10_000L, "spotify:track:dup", "Checkpointed", "Art", "", "", 35_000L, ListenHistory.Source.SPOTIFY, occurrenceId = "occ-dup")
+            val cp2 = cp1.copy(playedMs = 80_000L)
+            val cp3 = cp1.copy(playedMs = 120_000L)
+            // 4 raw lines > maxEntries(2), but only 2 distinct folded occurrences!
+            target.writeText(
+                listOf(older, cp1, cp2, cp3).joinToString("\n", postfix = "\n", transform = ListenHistory::serialize),
+            )
+
+            val kept = ListenHistory.compactIfNeeded(target, maxEntries = 2, maxBytes = 1024 * 1024L)
+            assertEquals(2, kept?.size)
+            assertEquals("Older Valid", kept!![0].title)
+            assertEquals("Checkpointed", kept[1].title)
+            assertEquals(120_000L, kept[1].playedMs)
+            assertEquals(t0 + 10_000L, kept[1].atMs)
+
+            // Verify disk file is folded to 2 lines and NOT falsely marked truncated.
+            assertEquals(2, target.readLines().filter { it.isNotBlank() }.size)
+            val health = ListenHistory.readWithHealth(guest = true)
+            assertEquals(ListenHistory.HistoryReadStatus.OK, health.status)
+            assertEquals(2, health.listens.size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun tcBug016B_backupMergeModeFoldsOlderAndNewerCheckpointsMonotonically() = runBlocking {
+        val (ctx, dir) = isolatedContext("tc16b_backup_merge")
+        try {
+            ListenHistory.init(ctx)
+            LocalPlaylists.init(ctx)
+            val t0 = 1_790_000_000_000L
+            val localMid = ListenHistory.Listen(t0, "spotify:track:m1", "Merged Song", "Band", "", "", 80_000L, ListenHistory.Source.SPOTIFY, occurrenceId = "occ-m1")
+            ListenHistory.importListens(listOf(localMid), guest = true, replace = true)
+
+            // Incoming older checkpoint (35s) must NOT downgrade local 80s.
+            val olderPayload = BackupPayload(
+                isGuestScope = true,
+                guestListens = listOf(ListenHistory.serialize(localMid.copy(playedMs = 35_000L))),
+            )
+            ListeningBackup.restoreSnapshot(ctx, olderPayload, isGuest = true, mode = BackupRestoreMode.MERGE)
+            assertEquals(1, ListenHistory.allGuest().size)
+            assertEquals(80_000L, ListenHistory.allGuest().single().playedMs)
+
+            // Incoming newer checkpoint (150s) MUST upgrade local 80s while keeping single record & original atMs.
+            val newerPayload = BackupPayload(
+                isGuestScope = true,
+                guestListens = listOf(ListenHistory.serialize(localMid.copy(playedMs = 150_000L))),
+            )
+            ListeningBackup.restoreSnapshot(ctx, newerPayload, isGuest = true, mode = BackupRestoreMode.MERGE)
+            val merged = ListenHistory.allGuest()
+            assertEquals(1, merged.size)
+            assertEquals(150_000L, merged.single().playedMs)
+            assertEquals(t0, merged.single().atMs)
+        } finally {
             dir.deleteRecursively()
         }
     }
