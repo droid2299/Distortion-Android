@@ -716,7 +716,7 @@ object SongPlayer {
             )
             if (token != null) main.post {
                 if (GeneratedPlaybackEngine.currentRequest(token)) {
-                    GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)
+                    GeneratedPlaybackEngine.onNativeQueueEnded(Graph.app)
                 }
             }
         }
@@ -1449,7 +1449,7 @@ object SongPlayer {
     private var fallbackFailures = 0
 
     private fun fallbackFailed(id: String, title: String) {
-        if (GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)) return
+        if (GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1, automatic = true)) return
         val rest = fallbackRest?.takeIf { it.first == id }
         val songs = rest?.second?.filter { it.spotifyTrackId.isNotBlank() && it.spotifyTrackId != id }.orEmpty()
         val next = songs.firstOrNull()

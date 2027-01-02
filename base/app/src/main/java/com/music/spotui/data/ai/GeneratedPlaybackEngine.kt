@@ -233,7 +233,11 @@ object GeneratedSessionTracker {
 
     private var runStart = -1
 
-    fun onLocalTransition(offset: Int, track: LocalTrack) {
+    fun onLocalTransition(
+        offset: Int,
+        track: LocalTrack,
+        spotifyId: (LocalTrack) -> String = { LocalPlayer.spotifyIdOf(it) },
+    ) {
         val plan = activeMixedPlan ?: return
         val index = runStart + offset
         if (offset < 0 || index > activeMixedRunEnd) return
@@ -241,7 +245,7 @@ object GeneratedSessionTracker {
             is MixedQueueEntry.Local -> if (entry.track.uri == track.uri) activeMixedIndex = index
             // Extension fallback can resume halfway through the native run at offset zero.
             // Spotify IDs are unique within this run, so use identity instead of the offset.
-            is MixedQueueEntry.Spotify -> onSpotifyTransition("spotify:track:" + LocalPlayer.spotifyIdOf(track))
+            is MixedQueueEntry.Spotify -> onSpotifyTransition("spotify:track:" + spotifyId(track))
             null -> return
         }
     }
@@ -295,9 +299,16 @@ object GeneratedPlaybackEngine {
     private val dispatchSeq = AtomicLong(0L)
     @Volatile private var activeToken: Long? = null
 
-    internal fun beginRun(token: Long) {
+    // Manual selection can suspend for library lookup. Native queue transitions
+    // must invalidate old callbacks without superseding that pending selection.
+    private var runSequence = 0L
+
+    internal fun beginRun(request: Long): Long? {
+        if (dispatchSeq.get() != request) return null
+        val token = ++runSequence
         activeToken = token
         confirmedSpotifyUri = null
+        return token
     }
 
     internal fun sessionToken(): Long? = activeToken
@@ -339,6 +350,10 @@ object GeneratedPlaybackEngine {
 
     internal fun cancelSession() {
         dispatchSeq.incrementAndGet()
+        endRun()
+    }
+
+    internal fun endRun() {
         activeToken = null
         confirmedSpotifyUri = null
         GeneratedSessionTracker.clear()
@@ -377,7 +392,7 @@ object GeneratedPlaybackEngine {
                 }
             },
         )
-        if (result is PlaybackStartResult.TimedOut && currentRequest(token)) cancelSession()
+        if (result is PlaybackStartResult.TimedOut && currentRequest(token)) endRun()
         result
     }
     private val mixedScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -427,35 +442,42 @@ object GeneratedPlaybackEngine {
      * Runtime hook called by [SongPlayer.next]/[SongPlayer.previous] and [LocalPlayer.next]/[LocalPlayer.previous]
      * to traverse across Local <-> Spotify boundaries in exact mixed-set order (BUG-010).
      */
-    fun tryHandleMixedStep(context: Context, delta: Int): Boolean {
+    fun tryHandleMixedStep(context: Context, delta: Int, automatic: Boolean = false): Boolean {
         val plan = GeneratedSessionTracker.activeMixedPlan ?: return false
-        if (sessionToken() == null) return false
+        val previousRun = sessionToken() ?: return false
         val currentIdx = GeneratedSessionTracker.activeMixedIndex
         if (currentIdx !in plan.entries.indices) return false
         val target = (if (delta > 0) plan.nextIndex(currentIdx) else plan.previousIndex(currentIdx))
             ?: if (SongPlayer.repeatMode.value == com.music.spotui.di.LocalRepeat.ALL) {
                 if (delta > 0) 0 else plan.entries.lastIndex
             } else return false
+        return stepTo(context, plan, previousRun, target, automatic)
+    }
+
+    private fun stepTo(
+        context: Context,
+        plan: GeneratedPlaybackPlan.MixedQueue,
+        previousRun: Long,
+        target: Int,
+        automatic: Boolean,
+    ): Boolean {
+        val request = if (automatic) dispatchSeq.get() else nextRequest()
         mixedScope.launch {
-            dispatchMixedEntry(context, plan, target)
+            if (currentRequest(previousRun)) dispatchMixedEntry(context, plan, target, request)
         }
         return true
     }
 
     /**
-     * Runtime hook called by [LocalPlayer] when a contiguous local run reaches [Player.STATE_ENDED]:
-     * seamlessly hands off to the next Spotify entry in the active [GeneratedPlaybackPlan.MixedQueue].
+     * Advance after a native run ends without cancelling a newer, still resolving user pick.
      */
-    fun onLocalQueueEnded(context: Context): Boolean {
+    fun onNativeQueueEnded(context: Context): Boolean {
         val plan = GeneratedSessionTracker.activeMixedPlan ?: return false
-        if (sessionToken() == null) return false
+        val completed = sessionToken() ?: return false
         val runEnd = GeneratedSessionTracker.activeMixedRunEnd
         val nextIdx = plan.nextIndex(runEnd)
             ?: if (SongPlayer.repeatMode.value == com.music.spotui.di.LocalRepeat.ALL) 0 else return false
-        mixedScope.launch {
-            dispatchMixedEntry(context, plan, nextIdx)
-        }
-        return true
+        return stepTo(context, plan, completed, nextIdx, automatic = true)
     }
 
     private const val PLAYBACK_START_TIMEOUT_MS = 8_000L
@@ -688,16 +710,16 @@ object GeneratedPlaybackEngine {
 
             is GeneratedPlaybackPlan.LocalQueue -> startRun(
                 token, plan.mixTitle, plan.sessionRevision, "local", local = plan.tracks[plan.startIndex],
-            ) {
-                LocalPlayer.play(plan.tracks, plan.startIndex, context = plan.mixTitle, generatedToken = token)
+            ) { runToken ->
+                LocalPlayer.play(plan.tracks, plan.startIndex, context = plan.mixTitle, generatedToken = runToken)
             }
             is GeneratedPlaybackPlan.SpotifyQueue -> startRun(
                 token, plan.mixTitle, plan.sessionRevision, "spotify", spotifyUri = plan.selected.url,
-            ) {
+            ) { runToken ->
                 SongPlayer.registerContextName(plan.contextUri, plan.mixTitle)
                 SongPlayer.playSong(
                     plan.selected.url, context, plan.contextUri, plan.order,
-                    songs = plan.songs, generatedToken = token,
+                    songs = plan.songs, generatedToken = runToken,
                 )
             }
             is GeneratedPlaybackPlan.MixedQueue -> dispatchMixedEntry(context, plan, plan.startIndex, token)
@@ -705,7 +727,7 @@ object GeneratedPlaybackEngine {
     }
 
     private suspend fun startRun(
-        token: Long,
+        request: Long,
         title: String,
         revision: String,
         engine: String,
@@ -714,18 +736,17 @@ object GeneratedPlaybackEngine {
         mixed: GeneratedPlaybackPlan.MixedQueue? = null,
         index: Int = -1,
         end: Int = index,
-        launch: () -> Unit,
+        launch: (Long) -> Unit,
     ): PlaybackStartResult = withContext(Dispatchers.Main.immediate) {
-        if (dispatchSeq.get() != token) return@withContext PlaybackStartResult.Cancelled
-        beginRun(token)
+        val token = beginRun(request) ?: return@withContext PlaybackStartResult.Cancelled
         GeneratedSessionTracker.markStarted(title, revision, mixed, index, end)
         try {
-            launch()
+            launch(token)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            if (currentRequest(token)) cancelSession()
+            if (currentRequest(token)) endRun()
             throw cancelled
         } catch (failure: Exception) {
-            if (currentRequest(token)) cancelSession()
+            if (currentRequest(token)) endRun()
             return@withContext PlaybackStartResult.Failed(failure.message ?: "Playback failed")
         }
         confirmStart(token, revision, engine, local, spotifyUri)
@@ -745,19 +766,19 @@ object GeneratedPlaybackEngine {
             is MixedQueueEntry.Local -> startRun(
                 token, plan.mixTitle, plan.sessionRevision, "mixed-local", local = entry.track,
                 mixed = plan, index = index, end = end,
-            ) {
+            ) { runToken ->
                 val tracks = (index..end).map { (plan.entries[it] as MixedQueueEntry.Local).track }
-                LocalPlayer.play(tracks, 0, context = plan.mixTitle, generatedToken = token)
+                LocalPlayer.play(tracks, 0, context = plan.mixTitle, generatedToken = runToken)
             }
             is MixedQueueEntry.Spotify -> startRun(
                 token, plan.mixTitle, plan.sessionRevision, "mixed-spotify", spotifyUri = entry.song.url,
                 mixed = plan, index = index, end = end,
-            ) {
+            ) { runToken ->
                 val songs = (index..end).map { (plan.entries[it] as MixedQueueEntry.Spotify).song }
                 SongPlayer.registerContextName(entry.song.url, plan.mixTitle)
                 SongPlayer.playSong(
                     entry.song.url, context, entry.song.url, songs.map { it.url },
-                    songs = songs, generatedToken = token,
+                    songs = songs, generatedToken = runToken,
                 )
             }
         }

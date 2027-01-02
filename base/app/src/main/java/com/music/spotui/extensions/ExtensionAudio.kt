@@ -310,7 +310,12 @@ object ExtensionAudio {
         val tracks = withContext(Dispatchers.Default) { list.map(::localTrack) }
         return withContext(Dispatchers.Main) {
             isLatest().also {
-                if (it) LocalPlayer.play(tracks, at, shuffle = shuffle, context = context, contextUri = contextUri, startMs = startMs, continues = generatedToken == null && !com.music.spotui.data.GuestSession.active, generatedToken = generatedToken)
+                if (it) LocalPlayer.play(
+                    tracks, at, shuffle = shuffle, context = context, contextUri = contextUri,
+                    startMs = startMs,
+                    continues = generatedToken == null && !com.music.spotui.data.GuestSession.active,
+                    generatedToken = generatedToken,
+                )
                 else app.myspoti.host.android.Logbook.log("audio: ${picked.title} answered after a newer pick, not played")
             }
         }

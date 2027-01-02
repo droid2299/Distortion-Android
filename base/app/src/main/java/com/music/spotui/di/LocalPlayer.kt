@@ -179,7 +179,7 @@ object LocalPlayer {
             val station = current()?.takeIf { it.isRadio }
             if (state == Player.STATE_ENDED && station != null) { reconnectRadio(p, station); return }
             if (state == Player.STATE_ENDED && !playAgain(p)) {
-                if (exo === p && GeneratedPlaybackEngine.onLocalQueueEnded(Graph.app)) return
+                if (exo === p && GeneratedPlaybackEngine.onNativeQueueEnded(Graph.app)) return
                 AdaptiveSetSession.ended()
                 atEnd(p)
             }

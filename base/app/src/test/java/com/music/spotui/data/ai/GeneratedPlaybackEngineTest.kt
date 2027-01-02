@@ -68,9 +68,9 @@ class GeneratedPlaybackEngineTest {
             assertEquals(listOf(last), engine.remainingSpotifyRun("d")?.map { it.url })
             val pending = engine.nextRequest()
             assertEquals(token, engine.sessionToken())
-            assertFalse(engine.currentRequest(pending))
+            assertTrue(engine.currentRequest(token))
             assertEquals(token, engine.spotifyBoundary(last, "", true, 0, 10000, 10000, false))
-            engine.beginRun(engine.nextRequest())
+            engine.beginRun(pending)
             assertFalse(engine.currentRequest(token))
             engine.cancelSession()
             assertNull(engine.sessionToken())
@@ -78,6 +78,27 @@ class GeneratedPlaybackEngineTest {
             engine.cancelSession()
             assertNull(tracker.activeMixedPlan)
             assertFalse(engine.currentRequest(token))
+        } finally {
+            engine.cancelSession()
+        }
+    }
+
+    @Test
+    fun automaticTransitionAndTimeoutPreservePendingSelectionButLogoutCancelsIt() {
+        val engine = GeneratedPlaybackEngine
+        try {
+            val first = engine.nextRequest()
+            val playing = requireNotNull(engine.beginRun(first))
+            val pending = engine.nextRequest()
+            assertNull(engine.beginRun(first))
+            val continuation = requireNotNull(engine.beginRun(pending))
+            assertFalse(engine.currentRequest(playing))
+            assertTrue(engine.currentRequest(continuation))
+            engine.endRun()
+            assertNull(engine.sessionToken())
+            assertTrue(engine.beginRun(pending) != null)
+            engine.cancelSession()
+            assertNull(engine.beginRun(pending))
         } finally {
             engine.cancelSession()
         }
@@ -94,7 +115,7 @@ class GeneratedPlaybackEngineTest {
             tracker.markStarted("resume", plan.sessionRevision, plan, 0, 2)
             tracker.onSpotifyTransition("spotify:track:b")
             val songs = requireNotNull(GeneratedPlaybackEngine.remainingSpotifyRun("b"))
-            tracker.onLocalTransition(1, com.music.spotui.extensions.ExtensionAudio.localTrack(songs.last()))
+            tracker.onLocalTransition(1, local(99)) { songs.last().spotifyTrackId }
             assertEquals(2, tracker.activeMixedIndex)
         } finally {
             tracker.clear()
