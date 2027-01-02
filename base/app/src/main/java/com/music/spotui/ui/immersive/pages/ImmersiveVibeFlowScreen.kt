@@ -71,16 +71,18 @@ import androidx.navigation.NavController
 import app.myspoti.engine.R
 import com.music.spotui.data.GuestSession
 import com.music.spotui.data.ai.FlowArc
+import com.music.spotui.data.ai.GeneratedPlaybackEngine
+import com.music.spotui.data.ai.GeneratedPlaybackPlan
+import com.music.spotui.data.ai.PlaybackStartResult
 import com.music.spotui.data.ai.SkipAwareShuffler
 import com.music.spotui.data.ai.VibeFlowEngine
 import com.music.spotui.data.ai.VibeFlowPlan
 import com.music.spotui.data.ai.VibeTrack
+import com.music.spotui.data.ai.toGeneratedItem
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.data.local.LocalPlaylists
+import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.di.Graph
-import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.extensions.ExtensionAudio
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.ImmersiveCover
 import com.music.spotui.ui.immersive.components.ImmersiveMessageState
@@ -129,15 +131,19 @@ internal fun ImmersiveVibeFlowScreen(
                 val ordered = if (shuffle && skipAware) shuffler.rankUpcoming(tracks.shuffled())
                 else if (shuffle) tracks.shuffled()
                 else tracks
-                val ok = playVibeTracks(context, title, ordered, if (shuffle) 0 else index, isGuest)
-                if (!ok) {
-                    Toast.makeText(context, R.string.vibe_flow_play_failed, Toast.LENGTH_SHORT).show()
+                val result = playVibeTracks(context, title, ordered, if (shuffle) 0 else index, isGuest)
+                when (result) {
+                    is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
+                    PlaybackStartResult.BlockedDataSaver ->
+                        Toast.makeText(context, R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
+                    is PlaybackStartResult.Unavailable, is PlaybackStartResult.TimedOut, is PlaybackStartResult.Failed ->
+                        Toast.makeText(context, R.string.vibe_flow_play_failed, Toast.LENGTH_SHORT).show()
                 }
             }
         },
         onSaveLocal = { title, tracks ->
             scope.launch {
-                val id = saveVibeTracksAsLocalPlaylist(title, tracks)
+                val id = saveVibeTracksAsLocalPlaylist(context, title, tracks)
                 if (id != null) {
                     Toast.makeText(context, R.string.vibe_flow_saved_local, Toast.LENGTH_SHORT).show()
                     navController.navigate(localPlaylistRoute(id))
@@ -520,54 +526,41 @@ private fun vibeTrackToSong(track: VibeTrack, index: Int): SongsModel = SongsMod
     spotifyTrackId = track.spotifyTrackId,
 )
 
+internal fun vibePlaybackPlan(
+    title: String,
+    tracks: List<VibeTrack>,
+    index: Int,
+    resolvedLocals: List<LocalTrack?> = tracks.map { it.localTrack },
+    isGuest: Boolean = false,
+): GeneratedPlaybackPlan = GeneratedPlaybackEngine.plan(
+    mixTitle = title,
+    tracks = tracks.map { it.toGeneratedItem() },
+    selectedIndex = index,
+    resolvedLocals = resolvedLocals,
+    isGuest = isGuest,
+)
+
 private suspend fun playVibeTracks(
     context: android.content.Context,
     title: String,
     tracks: List<VibeTrack>,
     index: Int,
     isGuest: Boolean,
-): Boolean {
-    if (tracks.isEmpty()) return false
-    val safeIndex = index.coerceIn(tracks.indices)
-    val picked = tracks[safeIndex]
-    val localPlayable = tracks.mapNotNull { it.localTrack }.filter { it.uri.scheme != ExtensionAudio.SCHEME }
-    if (picked.localTrack != null && picked.localTrack.uri.scheme != ExtensionAudio.SCHEME) {
-        val localIdx = localPlayable.indexOfFirst { it.id == picked.localTrack.id }.coerceAtLeast(0)
-        withContext(Dispatchers.Main) { LocalPlayer.play(localPlayable, localIdx, context = title) }
-        return true
-    }
-    if (!isGuest && picked.spotifyTrackId.isNotBlank()) {
-        val songs = tracks.mapIndexedNotNull { i, t -> t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { vibeTrackToSong(t, i) } }
-        val start = songs.firstOrNull { it.spotifyTrackId == picked.spotifyTrackId } ?: return false
-        val uris = songs.map { it.url }
-        withContext(Dispatchers.Main) {
-            SongPlayer.registerContext(uris, "distortion:vibeflow:${title.hashCode()}")
-            SongPlayer.playSong(start.url, context, order = uris, songs = songs)
-        }
-        return true
-    }
-    if (picked.spotifyTrackId.isNotBlank()) {
-        val songs = tracks.mapIndexedNotNull { i, t -> t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { vibeTrackToSong(t, i) } }
-        val start = songs.firstOrNull { it.spotifyTrackId == picked.spotifyTrackId } ?: return false
-        return ExtensionAudio.playList(songs, start, title, false)
-    }
-    if (localPlayable.isNotEmpty()) {
-        withContext(Dispatchers.Main) { LocalPlayer.play(localPlayable, 0, context = title) }
-        return true
-    }
-    return false
-}
+): PlaybackStartResult = GeneratedPlaybackEngine.play(
+    context = context,
+    mixTitle = title,
+    tracks = tracks.map { it.toGeneratedItem() },
+    startIndex = index,
+    shuffle = false,
+    isGuest = isGuest,
+)
 
-private suspend fun saveVibeTracksAsLocalPlaylist(title: String, tracks: List<VibeTrack>): String? {
-    val locals = tracks.mapIndexedNotNull { i, t ->
-        t.localTrack ?: t.spotifyTrackId.takeIf { it.isNotBlank() }?.let {
-            ExtensionAudio.localTrack(vibeTrackToSong(t, i))
-        }
-    }
-    if (locals.isEmpty()) return null
-    return withContext(Dispatchers.Main) {
-        val created = LocalPlaylists.create(title)
-        locals.forEach { LocalPlaylists.add(created.id, it) }
-        created.id
-    }
-}
+private suspend fun saveVibeTracksAsLocalPlaylist(
+    context: android.content.Context,
+    title: String,
+    tracks: List<VibeTrack>,
+): String? = GeneratedPlaybackEngine.saveAsLocalPlaylistResult(
+    context = context,
+    name = title,
+    tracks = tracks.map { it.toGeneratedItem() },
+).getOrNull()

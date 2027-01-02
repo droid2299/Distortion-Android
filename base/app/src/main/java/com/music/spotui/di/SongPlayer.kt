@@ -54,12 +54,6 @@ object SongPlayer {
     /** A transport command that has not answered by then is given up (the next one runs). */
     private const val TRANSPORT_TIMEOUT_MS = 15_000L
     /**
-     * A transport command still running this long when a newer one comes is stuck (a dead
-     * connection, a page that does not answer): it is given up at once rather than holding the
-     * newer one for the rest of [TRANSPORT_TIMEOUT_MS]. A skip normally answers well within it.
-     */
-    private const val TRANSPORT_STUCK_MS = 3_000L
-    /**
      * The longest a skip is shown ahead of the page: its burst gap, its turn behind a stuck command
      * and its own timeout. Once it is answered, the page has [SKIP_ANSWERED_MS] (see [skipDone]).
      */
@@ -1046,6 +1040,7 @@ object SongPlayer {
         pullBack: Boolean = true,
         waitReady: Boolean = true,
         checkAfter: Boolean = false,
+        preempt: Boolean = false,
         done: ((ok: Boolean) -> Unit)? = null,
         block: suspend (isLatest: () -> Boolean) -> Unit,
     ) {
@@ -1053,8 +1048,8 @@ object SongPlayer {
         val session = sessionGen.get()
         runningTransport?.let { job ->
             val held = SystemClock.elapsedRealtime() - runningSince
-            if (job.isActive && held >= TRANSPORT_STUCK_MS) {
-                Log.w(TAG, "transport stuck for $held ms: given up for the newer one")
+            if (PlaybackTransportPolicy.shouldCancelInFlight(preempt, job.isActive, held)) {
+                Log.w(TAG, if (preempt) "transport preempted after $held ms by newer pick" else "transport stuck for $held ms: given up for the newer one")
                 job.cancel()
             }
         }
@@ -1083,7 +1078,14 @@ object SongPlayer {
                     if (gen != transportGen.get()) return@withLock
                     // A Connect mirror just ended: the page is heard again before this command reaches it.
                     ConnectMirror.awaitEnded()
-                    val checkLater = pullBack && checkAfter && _activeDevice.value == null
+                    val checkLater = PlaybackTakeBackPolicy.shouldDeferTakeBackCheck(
+                        pullBack = pullBack,
+                        checkAfter = checkAfter,
+                        activeRemote = _activeDevice.value != null,
+                        playsElsewhere = MyspotiRuntime.spotify.player.playsElsewhere.value,
+                        adPlaying = MyspotiRuntime.spotify.player.adPlaying.value,
+                        devicesPrimed = devicesFreshUntil > 0L,
+                    )
                     if (pullBack && !checkLater && api.ready.value) takeBackPlayback()
                     // Both may wait (a mirror's end, a device check): the session may have ended meanwhile.
                     if (session != sessionGen.get()) return@withLock
@@ -1123,7 +1125,7 @@ object SongPlayer {
     /** Transports started and not over yet: [reconcile] leaves the screen to them meanwhile. */
     private val transportsInFlight = java.util.concurrent.atomic.AtomicInteger()
 
-    /** The transport holding [transportLock], and since when (see [TRANSPORT_STUCK_MS]). */
+    /** The transport holding [transportLock], and since when (see [PlaybackTransportPolicy.TRANSPORT_STUCK_MS]). */
     @Volatile private var runningTransport: kotlinx.coroutines.Job? = null
     @Volatile private var runningSince = 0L
 
@@ -1132,13 +1134,18 @@ object SongPlayer {
      * (busy, reloading) is sent once more instead of leaving the old song playing.
      */
     private suspend fun playChecked(itemUri: String, isLatest: () -> Boolean, play: suspend () -> Unit) {
+        if (!isLatest()) return
         play()
         repeat(2) { attempt ->
             val moved = kotlinx.coroutines.withTimeoutOrNull(PLAY_CHECK_MS) {
                 Graph.playback.state.first { it?.item?.uri == itemUri || !isLatest() }
             }
             if (moved != null || !isLatest()) return
-            if (attempt == 0) { Log.w(TAG, "play of $itemUri not taken: sent again"); play() }
+            if (!PlaybackTransportPolicy.shouldRetryPlayCheck(attempt, isLatest(), MyspotiRuntime.host.online.value)) {
+                return
+            }
+            Log.w(TAG, "play of $itemUri not taken: sent again")
+            play()
         }
     }
 
@@ -1222,6 +1229,9 @@ object SongPlayer {
         songs: List<SongsModel>? = null, askExtensions: Boolean = true, alone: Boolean = false,
     ) {
         userActed()
+        if (!com.music.spotui.data.ai.GeneratedPlaybackEngine.isDispatchingGenerated()) {
+            com.music.spotui.data.ai.GeneratedSessionTracker.clear()
+        }
         // Data saver on mobile data: Spotify can't stream, only downloads and Local Files play.
         if (com.music.spotui.data.DataSaver.active) {
             main.post {
@@ -1256,8 +1266,19 @@ object SongPlayer {
             else if (sent != null) smartPlayed = ctx
         }
         playedByHand = itemUri
-        markPending(if (episodeId != null) "" else trackId, itemUri)
-        transport { isLatest ->
+        markPending(
+            trackId = if (episodeId != null) "" else trackId,
+            itemUri = itemUri,
+            holdMs = PlaybackTransportPolicy.pendingHoldMs(PENDING_MS, transportInFlight = true),
+        )
+        val deferDeviceCheck = PlaybackTransportPolicy.shouldDeferPlaySongDeviceCheck(
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            devicesFreshUntilMs = devicesFreshUntil,
+            activeRemote = _activeDevice.value != null,
+            playsElsewhere = MyspotiRuntime.spotify.player.playsElsewhere.value,
+            adPlaying = MyspotiRuntime.spotify.player.adPlaying.value,
+        )
+        transport(checkAfter = deferDeviceCheck, preempt = true) { isLatest ->
             playChecked(itemUri, isLatest) {
                 Log.d(TAG, "playing $itemUri in ${ctx ?: "no context"}: ${queueTag()}")
                 if (ctx != null) {
@@ -1837,6 +1858,7 @@ object SongPlayer {
         app.myspoti.host.android.Logbook.log("next asked by $by")
         userActed()
         Haptics.click()
+        if (com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)) return
         if (LocalPlayer.active.value) { LocalPlayer.next(); return }
         cancelRepeatOnce("next")
         com.music.spotui.extensions.Extensions.skipAsked("forward")
@@ -2043,6 +2065,7 @@ object SongPlayer {
         app.myspoti.host.android.Logbook.log("previous asked by $by")
         userActed()
         Haptics.click()
+        if (getCurrentPosition() <= 3_000 && com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, -1)) return
         if (LocalPlayer.active.value) { LocalPlayer.previous(); return }
         cancelRepeatOnce("previous")
         if (getCurrentPosition() <= 3_000) com.music.spotui.extensions.Extensions.skipAsked("backward")
@@ -2637,11 +2660,16 @@ object SongPlayer {
         // in the log because the day it becomes slow, that line says so.
         devicesFreshUntil = 0L
         val started = System.currentTimeMillis()
-        kotlinx.coroutines.withTimeoutOrNull(DEVICES_WAIT_MS) { runCatching { api.devices.refresh() } }
+        val refreshed = kotlinx.coroutines.withTimeoutOrNull(DEVICES_WAIT_MS) { runCatching { api.devices.refresh() } }
         Log.i(TAG, "device list read in ${System.currentTimeMillis() - started} ms")
         val active = api.devices.devices.value.firstOrNull { it.active }
         _activeDevice.value = active?.takeIf { !it.local }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
-        val remote = _activeDevice.value ?: return
+        val remote = _activeDevice.value ?: run {
+            if (PlaybackTransportPolicy.shouldMarkDevicesFresh(refreshSucceeded = refreshed?.isSuccess == true, hasRemoteActive = false)) {
+                devicesFreshUntil = SystemClock.elapsedRealtime() + DEVICES_FRESH_MS
+            }
+            return
+        }
         if (remote.id == chosenRemote) return
         // A Jam joined here: the music plays on the host's device and the commands go to it (Connect,
         // to the session's device): pulling it back took the host's playback away and broke the Jam.
@@ -2684,6 +2712,24 @@ object SongPlayer {
                 Log.i(TAG, "playback came back at $at ms (item ${now.item?.uri})")
             }
         }
+    }
+
+    /**
+     * Manual "Restart the player" recovery (Issue #115): clears trapped ad/pick state, invalidates
+     * stale remote/device caches, and reloads the Web Player host cleanly.
+     */
+    fun restartPlayer() {
+        app.myspoti.host.android.Logbook.log("restartPlayer: resetting trapped ad/device state and reloading host")
+        MyspotiRuntime.spotify.player.resetForManualRestart()
+        devicesFreshUntil = 0L
+        _activeDevice.value = null
+        chosenRemote = null
+        bufferingState.value = false
+        adState.value = false
+        pendingTrackId = null
+        pendingItemUri = null
+        pendingUntil = 0L
+        MyspotiRuntime.host.reload()
     }
 
     /** Move playback to [device] (Spotify Connect transfer). */

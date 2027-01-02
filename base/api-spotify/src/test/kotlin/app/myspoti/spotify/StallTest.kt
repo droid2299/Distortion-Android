@@ -25,6 +25,21 @@ class StallTest {
     @Test fun `paused mid-song`() = assertNull(SpotifyPlayer.stallOf(state(50_000, 0, paused = true), 60_000, false))
     @Test fun `buffering for long`() = assertEquals("buffering", SpotifyPlayer.stallOf(state(0, 0, buffering = true), 20_000, false))
     @Test fun `buffering a moment`() = assertNull(SpotifyPlayer.stallOf(state(0, 0, buffering = true), 5_000, false))
+    @Test fun `buffering after network restore recovers quickly instead of waiting 25s`() {
+        // Still buffering 4s after network returned -> fast reconnect recovery triggers
+        assertEquals(
+            SpotifyPlayer.RECONNECT_BUFFERING,
+            SpotifyPlayer.stallOf(state(30_000, 1_000, buffering = true), now = 9_000, userPaused = false, networkRestoredAt = 5_000),
+        )
+        // Only 2s after network returned -> brief grace before triggering
+        assertNull(
+            SpotifyPlayer.stallOf(state(30_000, 1_000, buffering = true), now = 7_000, userPaused = false, networkRestoredAt = 5_000),
+        )
+        // Old networkRestoredAt outside RECONNECT_WINDOW_MS -> falls back to normal buffering threshold
+        assertNull(
+            SpotifyPlayer.stallOf(state(30_000, 45_000, buffering = true), now = 50_000, userPaused = false, networkRestoredAt = 5_000),
+        )
+    }
 
     // Reported (2.3.0): a silent song got "attempt 1" every 8 s for minutes, its count reset in between.
     @Test fun `a silent song repaired once keeps its attempt while its element stands`() {

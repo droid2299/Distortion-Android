@@ -1056,7 +1056,7 @@ private fun AppPage(navController: NavController, back: () -> Unit) {
                 ImmersiveGroupRow(
                     stringResource(R.string.restart_player_title), detail = stringResource(R.string.restart_player_detail),
                     onClick = {
-                        app.myspoti.host.android.MyspotiRuntime.host.reload()
+                        com.music.spotui.di.SongPlayer.restartPlayer()
                         android.widget.Toast.makeText(ctx, ctx.getString(R.string.restart_player_done), android.widget.Toast.LENGTH_SHORT).show()
                     },
                 )
