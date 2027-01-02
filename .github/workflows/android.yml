@@ -40,6 +40,12 @@ jobs:
       - name: Discord release script tests
         run: python3 -m unittest discover -s ../tools -p test_discord_release.py
 
+      - name: Device harness target resolution tests (BUG-040)
+        run: python3 -m unittest discover -s ../tools -p test_device_target.py
+
+      - name: Emulator E2E harness tests
+        run: python3 -m unittest discover -s ../tools -p test_emulator_e2e.py
+
       - uses: actions/setup-node@v7
         with:
           node-version: "24"

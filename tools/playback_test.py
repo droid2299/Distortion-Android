@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Playback scenarios on a phone (debug build app.myspoti.dev, signed in).
+"""Playback scenarios on a phone (non-production build app.distortion.music.beta.dev / lab, signed in).
 
-usage: tools/playback_test.py [--serial S] [--only name,name] [--skip name,name] [--playlist URI]
+usage: tools/playback_test.py [--serial S] [--package PKG] [--apk PATH] [--only name,name] [--skip name,name] [--playlist URI]
 
 Drives the app as a user would: media keys (notification, headset path) and the debug-only
 test receiver (TestControlReceiver: the app's own play / seek commands). Reads the page through
@@ -17,10 +17,11 @@ import argparse, json, os, re, shlex, subprocess, sys, threading, time, urllib.r
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cdp  # noqa: E402
+import device_target as dt  # noqa: E402
 
-ADB = cdp.ADB
-PKG = "app.myspoti.dev"
-OTHERS = ["app.myspoti", "com.spotify.music"]
+ADB = dt.ADB
+PKG = dt.DEFAULT_DEBUG_PACKAGE
+OTHERS = ["com.spotify.music"]
 PLAYLIST = "spotify:playlist:5G7gcsU1CbvqYJYFawDRZa"
 BAD = [
     (re.compile(r"timeout after \d+ ms"), "call timeout"),
@@ -34,6 +35,23 @@ BAD = [
 ]
 
 SERIAL = None
+TARGET = None
+
+
+def configure_target(serial=None, package=None, apk_path=None, *, require_installed=True, adb_runner=None):
+    """Resolves and pins (serial, non-prod package, uid) before any device side effects."""
+    global SERIAL, PKG, TARGET
+    target = dt.resolve_target(
+        serial=serial,
+        package=package,
+        apk_path=apk_path,
+        require_installed=require_installed,
+        adb_runner=adb_runner or dt.default_adb_runner,
+    )
+    SERIAL = target.serial
+    PKG = target.package
+    TARGET = target
+    return target
 # PT_SAFE=1 (unattended runs on the user's own phone): no HOME/sleep/wake key (they light the screen),
 # no force-stop of other apps, no pull_back scenario (launches the Spotify app, transfers playback to
 # another device). The screen stays as the user left it.
@@ -58,12 +76,8 @@ def adb(*args, check=True, timeout=60):
 # ── page (CDP) ────────────────────────────────────────────────────────────────
 
 def page_socket():
-    ps = adb("shell", "ps", "-A", "-o", "PID,NAME")
-    unix = adb("shell", "cat", "/proc/net/unix")
-    pid = next((l.split()[0] for l in ps.splitlines()[1:] if l.split()[-1] == PKG
-                and f"webview_devtools_remote_{l.split()[0]}" in unix), "")
-    if not pid:
-        raise RuntimeError("app not running")
+    target = TARGET or dt.DeviceTarget(serial=SERIAL or "", package=dt.validate_nonprod_package(PKG), uid="")
+    pid = dt.find_engine_pid(target, adb_runner=lambda _s, a: adb(*a))
     adb("forward", f"tcp:{cdp.PORT}", f"localabstract:webview_devtools_remote_{pid}")
     pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{cdp.PORT}/json", timeout=5))
     cands = [p for p in pages if p.get("type") == "page" and "open.spotify.com" in p.get("url", "")]
@@ -153,11 +167,12 @@ class Log:
     def __init__(self):
         adb("logcat", "-c")
         self.lines = []
-        # This app's lines only: the other Myspoti builds on the phone (beta, stable, side builds)
-        # log under the same tags, and a frozen one in the background failed every scenario here.
-        uid = re.search(r"uid:(\d+)", adb("shell", "pm", "list", "packages", "-U", PKG, check=False))
+        # This app's lines only: other builds on the phone log under the same tags.
+        uid_val = TARGET.uid if TARGET and TARGET.uid else dt.list_installed_packages_with_uid(
+            SERIAL or "", adb_runner=lambda _s, a: adb(*a, check=False)
+        ).get(PKG, "")
         cmd = [ADB] + (["-s", SERIAL] if SERIAL else []) + ["logcat", "-v", "time"] + \
-              ([f"--uid={uid.group(1)}"] if uid else []) + ["-s", "Myspoti:*", "MspPlayer:*", "AndroidRuntime:E"]
+              ([f"--uid={uid_val}"] if uid_val else []) + ["-s", "Myspoti:*", "MspPlayer:*", "AndroidRuntime:E"]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors="replace")
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -299,9 +314,10 @@ def key(code):
 
 
 def test(cmd, **extras):
-    args = ["shell", "am", "broadcast", "-a", "app.myspoti.TEST", "-p", PKG, "--es", "cmd", cmd]
+    target = TARGET or dt.DeviceTarget(serial=SERIAL or "", package=dt.validate_nonprod_package(PKG), uid="")
+    args = ["shell", "am", "broadcast", "-a", target.receiver_action, "-p", target.package, "--es", "cmd", cmd]
     for k, v in extras.items():
-        args += (["--el", k, str(v)] if isinstance(v, int) else ["--es", k, shlex.quote(v)])
+        args += (["--el", k, str(v)] if isinstance(v, int) and not isinstance(v, bool) else ["--es", k, shlex.quote(str(v))])
     adb(*args)
 
 
@@ -646,20 +662,24 @@ SCENARIOS = [
 
 
 def main():
-    global SERIAL
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial")
+    ap.add_argument("--package", default=None, help="Non-production Distortion package ID")
+    ap.add_argument("--apk", default=None, help="Tested non-production APK artifact to derive package ID from")
     ap.add_argument("--only", default="")
     ap.add_argument("--skip", default="")
     ap.add_argument("--playlist", default=PLAYLIST)
     a = ap.parse_args()
-    SERIAL = a.serial
+    try:
+        target = configure_target(serial=a.serial, package=a.package, apk_path=a.apk)
+    except dt.DeviceTargetError as exc:
+        raise SystemExit(str(exc)) from exc
     if not SAFE:
         for p in OTHERS:
             adb("shell", "am", "force-stop", p, check=False)
         adb("shell", "input", "keyevent", str(WAKE))
     log = Log()
-    if not adb("shell", "pidof", PKG, check=False):
+    if not dt.find_app_pids(target, adb_runner=lambda _s, args: adb(*args, check=False)):
         launch()
     wait_ready()
     only = set(filter(None, a.only.split(",")))
