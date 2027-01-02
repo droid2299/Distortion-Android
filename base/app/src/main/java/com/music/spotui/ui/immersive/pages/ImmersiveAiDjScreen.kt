@@ -82,15 +82,17 @@ import app.myspoti.engine.R
 import com.music.spotui.data.GuestSession
 import com.music.spotui.data.ai.DjCandidate
 import com.music.spotui.data.ai.DjPlaylistResult
+import com.music.spotui.data.ai.GeneratedPlaybackEngine
+import com.music.spotui.data.ai.GeneratedPlaybackPlan
 import com.music.spotui.data.ai.OnDeviceAiCapability
 import com.music.spotui.data.ai.OnDeviceAiStatus
+import com.music.spotui.data.ai.PlaybackStartResult
 import com.music.spotui.data.ai.PromptDjEngine
+import com.music.spotui.data.ai.toGeneratedItem
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.data.local.LocalPlaylists
+import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.di.Graph
-import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.extensions.ExtensionAudio
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.ImmersiveCover
 import com.music.spotui.ui.immersive.components.ImmersiveMessageState
@@ -156,24 +158,34 @@ internal fun ImmersiveAiDjScreen(
         onPlay = { title, tracks, index, shuffle ->
             scope.launch {
                 val ordered = if (shuffle) tracks.shuffled() else tracks
-                val ok = playDjTracks(context, title, ordered, if (shuffle) 0 else index, isGuest)
-                if (!ok) {
-                    Toast.makeText(context, R.string.ai_dj_play_failed, Toast.LENGTH_SHORT).show()
+                val result = playDjTracks(context, title, ordered, if (shuffle) 0 else index, isGuest)
+                when (result) {
+                    is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
+                    PlaybackStartResult.BlockedDataSaver ->
+                        Toast.makeText(context, R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
+                    is PlaybackStartResult.Unavailable, is PlaybackStartResult.TimedOut, is PlaybackStartResult.Failed ->
+                        Toast.makeText(context, R.string.ai_dj_play_failed, Toast.LENGTH_SHORT).show()
                 }
             }
         },
         onSaveLocal = { title, tracks ->
-            val localTracks = tracks.mapNotNull { it.localTrack }
-            if (localTracks.isEmpty()) {
-                Toast.makeText(context, R.string.ai_dj_save_no_local, Toast.LENGTH_SHORT).show()
-            } else {
-                val created = LocalPlaylists.create(title)
-                localTracks.forEach { LocalPlaylists.add(created.id, it) }
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.ai_dj_saved_local, created.name),
-                    Toast.LENGTH_SHORT,
-                ).show()
+            scope.launch {
+                val saved = GeneratedPlaybackEngine.saveAsLocalPlaylistResult(
+                    context = context,
+                    name = title,
+                    tracks = tracks.map { it.toGeneratedItem() },
+                )
+                if (saved.isSuccess) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.ai_dj_saved_local, title),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    val hasSaveable = tracks.any { it.localTrack != null || it.spotifyTrackId.isNotBlank() }
+                    val errorRes = if (hasSaveable) R.string.ai_mix_save_failed else R.string.ai_dj_save_no_local
+                    Toast.makeText(context, errorRes, Toast.LENGTH_SHORT).show()
+                }
             }
         },
     )
@@ -450,7 +462,9 @@ internal fun ImmersiveAiDjContent(
                     val remixInteraction = remember { MutableInteractionSource() }
                     val saveInteraction = remember { MutableInteractionSource() }
                     val candidateList = remember(result) { result.tracks.map { it.candidate } }
-                    val hasLocal = remember(candidateList) { candidateList.any { it.localTrack != null } }
+                    val canSaveLocal = remember(candidateList) {
+                        candidateList.any { it.localTrack != null || it.spotifyTrackId.isNotBlank() }
+                    }
                     val artCovers = remember(candidateList) {
                         candidateList.map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(3)
                     }
@@ -574,7 +588,7 @@ internal fun ImmersiveAiDjContent(
                                 ) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.ai_dj_remix_set))
                                 }
-                                if (hasLocal) {
+                                if (canSaveLocal) {
                                     FilledTonalIconButton(
                                         onClick = { onSaveLocal(result.title, candidateList) },
                                         shape = RoundedCornerShape(18.dp),
@@ -689,44 +703,31 @@ private fun djCandidateToSong(track: DjCandidate, index: Int): SongsModel = Song
     spotifyTrackId = track.spotifyTrackId,
 )
 
+internal fun djPlaybackPlan(
+    title: String,
+    tracks: List<DjCandidate>,
+    index: Int,
+    resolvedLocals: List<LocalTrack?> = tracks.map { it.localTrack },
+    isGuest: Boolean = false,
+): GeneratedPlaybackPlan = GeneratedPlaybackEngine.plan(
+    mixTitle = title,
+    tracks = tracks.map { it.toGeneratedItem() },
+    selectedIndex = index,
+    resolvedLocals = resolvedLocals,
+    isGuest = isGuest,
+)
+
 private suspend fun playDjTracks(
     context: android.content.Context,
     title: String,
     tracks: List<DjCandidate>,
     index: Int,
     isGuest: Boolean,
-): Boolean {
-    if (tracks.isEmpty()) return false
-    val safeIndex = index.coerceIn(tracks.indices)
-    val picked = tracks[safeIndex]
-    val localPlayable = tracks.mapNotNull { it.localTrack }.filter { it.uri.scheme != ExtensionAudio.SCHEME }
-    if (picked.localTrack != null && picked.localTrack.uri.scheme != ExtensionAudio.SCHEME) {
-        val localIdx = localPlayable.indexOfFirst { it.id == picked.localTrack.id }.coerceAtLeast(0)
-        withContext(Dispatchers.Main) { LocalPlayer.play(localPlayable, localIdx, context = title) }
-        return true
-    }
-    if (!isGuest && picked.spotifyTrackId.isNotBlank()) {
-        val songs = tracks.mapIndexedNotNull { i, t ->
-            t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { djCandidateToSong(t, i) }
-        }
-        val start = songs.firstOrNull { it.spotifyTrackId == picked.spotifyTrackId } ?: return false
-        val uris = songs.map { it.url }
-        withContext(Dispatchers.Main) {
-            SongPlayer.registerContext(uris, "distortion:ai-dj:${title.hashCode()}")
-            SongPlayer.playSong(start.url, context, order = uris, songs = songs)
-        }
-        return true
-    }
-    if (picked.spotifyTrackId.isNotBlank()) {
-        val songs = tracks.mapIndexedNotNull { i, t ->
-            t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { djCandidateToSong(t, i) }
-        }
-        val start = songs.firstOrNull { it.spotifyTrackId == picked.spotifyTrackId } ?: return false
-        return ExtensionAudio.playList(songs, start, title, false)
-    }
-    if (localPlayable.isNotEmpty()) {
-        withContext(Dispatchers.Main) { LocalPlayer.play(localPlayable, 0, context = title) }
-        return true
-    }
-    return false
-}
+): PlaybackStartResult = GeneratedPlaybackEngine.play(
+    context = context,
+    mixTitle = title,
+    tracks = tracks.map { it.toGeneratedItem() },
+    startIndex = index,
+    shuffle = false,
+    isGuest = isGuest,
+)

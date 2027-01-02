@@ -1229,6 +1229,9 @@ object SongPlayer {
         songs: List<SongsModel>? = null, askExtensions: Boolean = true, alone: Boolean = false,
     ) {
         userActed()
+        if (!com.music.spotui.data.ai.GeneratedPlaybackEngine.isDispatchingGenerated()) {
+            com.music.spotui.data.ai.GeneratedSessionTracker.clear()
+        }
         // Data saver on mobile data: Spotify can't stream, only downloads and Local Files play.
         if (com.music.spotui.data.DataSaver.active) {
             main.post {
@@ -1844,6 +1847,7 @@ object SongPlayer {
         app.myspoti.host.android.Logbook.log("next asked by $by")
         userActed()
         Haptics.click()
+        if (com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)) return
         if (LocalPlayer.active.value) { LocalPlayer.next(); return }
         cancelRepeatOnce("next")
         com.music.spotui.extensions.Extensions.skipAsked("forward")
@@ -2050,6 +2054,7 @@ object SongPlayer {
         app.myspoti.host.android.Logbook.log("previous asked by $by")
         userActed()
         Haptics.click()
+        if (getCurrentPosition() <= 3_000 && com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, -1)) return
         if (LocalPlayer.active.value) { LocalPlayer.previous(); return }
         cancelRepeatOnce("previous")
         if (getCurrentPosition() <= 3_000) com.music.spotui.extensions.Extensions.skipAsked("backward")

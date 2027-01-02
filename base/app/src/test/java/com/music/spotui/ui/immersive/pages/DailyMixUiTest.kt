@@ -15,8 +15,11 @@ import com.music.spotui.data.ai.DailyMixSnapshot
 import com.music.spotui.data.ai.DailyMixTrack
 import com.music.spotui.data.ai.DaySlot
 import com.music.spotui.data.ai.GeneratedMix
+import com.music.spotui.data.ai.GeneratedSessionTracker
 import com.music.spotui.data.local.ListenHistory
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -122,5 +125,40 @@ class DailyMixUiTest {
         }
         rule.onNodeWithText(ctx.getString(R.string.notif_action_pause)).performClick()
         rule.runOnIdle { assertEquals(1, pauses); assertEquals(0, starts) }
+    }
+
+    @Test fun bug013_sameTitleDifferentOrderRevisionShowsPlayInsteadOfResume() {
+        val original = sampleMix()
+        val reordered = original.copy(tracks = original.tracks.reversed())
+        GeneratedSessionTracker.clear()
+        try {
+            val origRev = GeneratedSessionTracker.computeRevision(original.title, original.tracks.map { it.key })
+            GeneratedSessionTracker.markStarted(original.title, origRev)
+
+            assertTrue(
+                GeneratedSessionTracker.isRevisionActive(
+                    mixTitle = original.title,
+                    orderedKeys = original.tracks.map { it.key },
+                    isLocalActive = true,
+                    localContextName = original.title,
+                    nowPlayingContextUri = "",
+                    nowPlayingContextName = "",
+                    knownContextName = { "" },
+                ),
+            )
+            assertFalse(
+                GeneratedSessionTracker.isRevisionActive(
+                    mixTitle = reordered.title,
+                    orderedKeys = reordered.tracks.map { it.key },
+                    isLocalActive = true,
+                    localContextName = original.title,
+                    nowPlayingContextUri = "",
+                    nowPlayingContextName = "",
+                    knownContextName = { "" },
+                ),
+            )
+        } finally {
+            GeneratedSessionTracker.clear()
+        }
     }
 }
