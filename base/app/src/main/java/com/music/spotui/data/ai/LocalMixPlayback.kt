@@ -42,6 +42,38 @@ object LocalMixPlayback {
     )
 
     /**
+     * Exact row-identity matcher for Daily Mix list highlighting (REG-003).
+     * Prefers volume-scoped media URIs when [currentMediaUri] is known so tracks on distinct
+     * storage volumes with colliding MediaStore IDs never falsely highlight each other.
+     */
+    internal fun isTrackCurrent(
+        track: DailyMixTrack,
+        currentUri: String,
+        currentMediaUri: String = "",
+    ): Boolean {
+        val trimmedUri = currentUri.trim()
+        if (trimmedUri.isEmpty()) return false
+        val normCurrentMedia = com.music.spotui.data.local.TrackIdentity.normalizeMediaUri(currentMediaUri)
+        val normTrackMedia = com.music.spotui.data.local.TrackIdentity.normalizeMediaUri(track.mediaUri)
+            .ifBlank { track.localTrack?.let(com.music.spotui.data.local.TrackIdentity::mediaUriOf).orEmpty() }
+            .ifBlank {
+                if (track.key.startsWith("local:uri:")) {
+                    com.music.spotui.data.local.TrackIdentity.normalizeMediaUri(track.key.removePrefix("local:uri:"))
+                } else ""
+            }
+        if (normCurrentMedia.isNotEmpty() && normTrackMedia.isNotEmpty()) {
+            return normCurrentMedia == normTrackMedia
+        }
+        val songUrl = if (track.spotifyTrackId.isNotBlank()) "spotify:track:${track.spotifyTrackId}" else track.key
+        if (trimmedUri == songUrl || trimmedUri == track.key) return true
+        if (track.spotifyTrackId.isNotBlank() && trimmedUri == "spotify:track:${track.spotifyTrackId}") return true
+        if (track.localTrack != null && trimmedUri == "local:${track.localTrack.id}") return true
+        if (track.mediaStoreId != null && trimmedUri == "local:${track.mediaStoreId}") return true
+        if (track.key.startsWith("local:ms:") && trimmedUri == "local:${track.key.removePrefix("local:ms:")}") return true
+        return false
+    }
+
+    /**
      * Plays [tracks] starting at [startIndex] (or shuffled) using [GeneratedPlaybackEngine].
      * Returns `true` if playback started cleanly.
      */
