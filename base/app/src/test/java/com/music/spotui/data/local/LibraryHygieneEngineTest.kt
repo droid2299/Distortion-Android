@@ -1016,6 +1016,17 @@ class LibraryHygieneEngineTest {
     }
 
     @Test
+    fun metadataMatchesDoNotChainAcrossDurationTolerance() {
+        val items = listOf(180000L, 183000L, 186000L).map {
+            LocalItem("$it", "file:///$it", "Title", "Artist", "", it, "")
+        }
+        val report = LibraryHygieneEngine.audit(
+            listOf(LocalPlaylist("id", "test", items, 0)), emptyList(), emptyList(), emptyList(), true,
+        )
+        assertEquals("183000", report.duplicatePlaylistTracks.single().itemKey)
+    }
+
+    @Test
     fun duplicateCleanupRequiresSurvivingAnchor() = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val file = File(ctx.cacheDir, "duplicates_${System.nanoTime()}.json")
@@ -1028,12 +1039,16 @@ class LibraryHygieneEngineTest {
                 listOf(list), emptyList(), emptyList(), emptyList(), isGuest = true,
             ).duplicatePlaylistTracks
             assertEquals(2, selected.size)
+            val uncertain = LibraryHygieneEngine.cleanDuplicatePlaylistEntries(
+                selected.take(1), uriPresence = { UriPresence.UNKNOWN },
+            )
+            assertEquals(0, uncertain.committed)
             LocalPlaylists.remove(list.id, list.items.first().key)
-            val result = LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selected.reversed())
+            val result = LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selected.reversed(), uriPresence = { UriPresence.EXISTS })
             assertEquals(1, result.committed)
             assertEquals(1, result.skipped)
             assertEquals(list.items[1], LocalPlaylists.playlists.getValue(list.id).items.single())
-            assertEquals(0, LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selected).committed)
+            assertEquals(0, LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selected, uriPresence = { UriPresence.EXISTS }).committed)
         } finally {
             file.delete()
         }

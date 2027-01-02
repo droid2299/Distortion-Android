@@ -332,7 +332,10 @@ object LocalPlaylists {
      * Rechecks each occurrence's presence and optional URI identity under lock; skips absent or
      * changed rows without rewriting disk if nothing is eligible.
      */
-    internal fun removeBatchVerified(requests: List<RemovalRequest>): BatchRemovalOutcome {
+    internal fun removeBatchVerified(
+        requests: List<RemovalRequest>,
+        verifiedMetadataUris: Set<String> = emptySet(),
+    ): BatchRemovalOutcome {
         if (requests.isEmpty()) return BatchRemovalOutcome()
         val unreadable = synchronized(lock) {
             ensureLoaded()
@@ -359,7 +362,7 @@ object LocalPlaylists {
                             keysToRemoveByPlaylist.getOrPut(id) { HashSet() }.add(item.key)
                             committed++
                         } else {
-                            retained?.keep(item)
+                            retained?.keep(item, item.uri in verifiedMetadataUris)
                         }
                     }
                 }

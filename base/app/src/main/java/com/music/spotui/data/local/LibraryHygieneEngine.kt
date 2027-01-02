@@ -348,17 +348,22 @@ object LibraryHygieneEngine {
         fun match(item: LocalItem): DuplicateMatchKind? {
             if (canonicalUri(item.uri) in uris) return DuplicateMatchKind.EXACT_URI
             val candidates = durations[fingerprint(item.title, item.artist)] ?: return null
-            return if (candidates.any { previous ->
-                item.durationMs <= 0L || previous <= 0L ||
-                    abs(item.durationMs - previous) <= DUPLICATE_DURATION_TOLERANCE_MS
-            }) DuplicateMatchKind.POSSIBLE_METADATA else null
+            return if (candidates.any { matchesDuration(item.durationMs, it) }) {
+                DuplicateMatchKind.POSSIBLE_METADATA
+            } else null
         }
 
-        fun keep(item: LocalItem) {
+        private fun matchesDuration(a: Long, b: Long) =
+            a <= 0 || b <= 0 || abs(a - b) <= DUPLICATE_DURATION_TOLERANCE_MS
+
+        fun keep(item: LocalItem, allowMetadata: Boolean = true) {
             val uri = canonicalUri(item.uri)
             if (uri.isNotEmpty() && !uris.add(uri)) return
+            if (!allowMetadata) return
             val key = fingerprint(item.title, item.artist)
-            if (key != "::") durations.getOrPut(key) { mutableListOf() }.add(item.durationMs)
+            if (key == "::") return
+            val previous = durations.getOrPut(key) { mutableListOf() }
+            if (previous.none { matchesDuration(item.durationMs, it) }) previous.add(item.durationMs)
         }
     }
 
@@ -652,10 +657,17 @@ object LibraryHygieneEngine {
      */
     suspend fun cleanDuplicatePlaylistEntries(
         entries: List<DuplicatePlaylistEntry>,
+        uriPresence: (String) -> UriPresence = { checkUriPresence(com.music.spotui.di.Graph.app, it) },
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ): CleanupOutcome = withContext(Dispatchers.IO) {
         if (entries.isEmpty()) return@withContext CleanupOutcome()
         onProgress?.invoke(0, entries.size)
+        // Provider reads stay outside the store lock. New or changed anchors fail closed.
+        val metadataLists = entries.filter { it.matchKind == DuplicateMatchKind.POSSIBLE_METADATA }
+            .mapTo(HashSet()) { it.playlistId }
+        val verified = if (metadataLists.isEmpty()) emptySet() else LocalPlaylists.list()
+            .filter { it.id in metadataLists }.flatMap { it.items }.map { it.uri }.distinct()
+            .filterTo(HashSet()) { uriPresence(it) == UriPresence.EXISTS }
         val requests = entries.map {
             LocalPlaylists.RemovalRequest(
                 playlistId = it.playlistId,
@@ -664,7 +676,7 @@ object LibraryHygieneEngine {
                 duplicateKind = it.matchKind,
             )
         }
-        val batch = LocalPlaylists.removeBatchVerified(requests)
+        val batch = LocalPlaylists.removeBatchVerified(requests, verified)
         onProgress?.invoke(entries.size, entries.size)
         CleanupOutcome(committed = batch.committed, skipped = batch.skipped, failed = batch.failed)
     }
