@@ -13,9 +13,9 @@
     } catch (e) {}
   </script>
   <title>Distortion — Open Telemetry</title>
-  <meta name="description" content="Live, auditable active-user counts for Distortion for Android. Zero device IDs, zero IP logging, zero third-party analytics SDKs.">
+  <meta name="description" content="Estimated active Android installs from anonymous reports. Counts are approximate.">
   <meta property="og:title" content="Distortion — Open Telemetry">
-  <meta property="og:description" content="Live active-user counts powered by a 100-line open-source Cloudflare Worker with zero tracking, zero IDs, and zero IP logs.">
+  <meta property="og:description" content="Estimated active Android installs from anonymous reports. Counts are approximate.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://droid2299.github.io/Distortion-Android/stats.html">
   <link rel="icon" type="image/png" href="icon.png">
@@ -1350,7 +1350,7 @@
         </p>
         <h1 id="page-title">Distortion, in real time.</h1>
         <p class="masthead-lead">
-          Live daily and monthly active installs reported by Distortion for Android. Deduplication stays on-device with two local UTC dates—no identifiers, no IP logs, and no analytics SDKs.
+          Estimated activity from participating Android installs. Reinstalls and repeated reports can increase counts. Offline use and opting out can lower them. These figures cannot identify individual people.
         </p>
       </div>
 
@@ -1390,7 +1390,7 @@
 
           <div class="kpi-rail">
             <div class="rail-item">
-              <span class="rail-label">Daily Active (UTC Today)</span>
+              <span class="rail-label">Latest day in month</span>
               <span class="rail-value num" id="dauTodayValue">—</span>
               <span class="rail-sub" id="dauTodayDate">—</span>
             </div>
@@ -1400,7 +1400,7 @@
               <span class="rail-sub" id="peakDaySub">Peak day: —</span>
             </div>
             <div class="rail-item">
-              <span class="rail-label">Latest Release Share</span>
+              <span class="rail-label">Newest reported version family</span>
               <span class="rail-value num" id="latestShareValue">—</span>
               <span class="rail-sub" id="latestShareSub">—</span>
             </div>
@@ -1452,7 +1452,7 @@
           </div>
 
           <figcaption class="chart-footnote">
-            <span>Daily keys expire automatically after 90 days in Cloudflare KV.</span>
+            <span>Gaps indicate missing reports. Windows end in the selected UTC month.</span>
             <span class="mono" id="windowSummary">UTC · Edge-cached 60s</span>
           </figcaption>
         </figure>
@@ -1463,8 +1463,8 @@
         <article class="card">
           <div class="card-head">
             <div>
-              <p class="card-kicker">RELEASE ADOPTION</p>
-              <h2 class="card-title" id="versionTitle">Active versions</h2>
+              <p class="card-kicker">FIRST MONTHLY REPORTS</p>
+              <h2 class="card-title" id="versionTitle">Version families</h2>
             </div>
             <span class="mono" style="font-size: 0.75rem; color: var(--muted);" id="versionTotalLabel">—</span>
           </div>
@@ -1482,16 +1482,35 @@
             <span class="mono" style="font-size: 0.75rem; color: var(--muted);" id="monthCountLabel">—</span>
           </div>
 
+          <p class="section-desc" id="growth"></p>
+          <p class="section-desc" id="historicPeak"></p>
           <ul class="month-list" id="monthList"></ul>
         </article>
       </div>
     </section>
 
     <!-- Daily UTC Ledger (Accessible Responsive Table) -->
+    <section class="section" id="releases" aria-labelledby="releases-heading">
+      <div class="section-head">
+        <h2 class="section-title" id="releases-heading">GitHub releases</h2>
+        <p class="section-desc">Stable APK downloads include updates and repeat downloads. They measure file transfers, not installations.</p>
+      </div>
+      <article class="card">
+        <div class="kpi-rail">
+          <div class="rail-item"><span class="rail-label">APK downloads</span><strong class="rail-value num" id="apkCount">—</strong></div>
+          <div class="rail-item"><span class="rail-label">Stars</span><strong class="rail-value num" id="stars">—</strong></div>
+          <div class="rail-item"><span class="rail-label">Forks</span><strong class="rail-value num" id="forks">—</strong></div>
+        </div>
+        <p id="repoStatus" class="section-desc" role="status">Checking GitHub…</p>
+        <ol id="timeline" class="month-list"></ol>
+        <a class="text-link" href="https://github.com/droid2299/Distortion-Android/releases">All releases on GitHub ↗</a>
+      </article>
+    </section>
+
     <section class="section" aria-labelledby="ledger-heading">
       <div class="section-head">
         <h2 class="section-title" id="ledger-heading">Daily UTC ledger</h2>
-        <p class="section-desc">Every recorded UTC day currently retained in Cloudflare KV.</p>
+        <p class="section-desc">All retained days across months. A seven-day average requires seven consecutive reports.</p>
       </div>
 
       <div class="table-card">
@@ -1536,7 +1555,7 @@
     <section class="section" aria-labelledby="audit-heading">
       <div class="section-head">
         <h2 class="section-title" id="audit-heading">Proof, not promises.</h2>
-        <p class="section-desc">Everything transmitted from Distortion fits in 28 bytes and can be inspected inside the app.</p>
+        <p class="section-desc">The counter sends two flags and a major.minor version. Inspect the JSON in the app.</p>
       </div>
 
       <div class="audit-grid">
@@ -1549,7 +1568,7 @@
           <dl class="spec-list">
             <div class="spec-row">
               <dt>Wire payload</dt>
-              <dd class="mono">{"d":true,"m":true,"v":"1.3"} <span style="color:var(--muted)">(~28 B)</span></dd>
+              <dd class="mono">{"d":true,"m":true,"v":"1.3"} <span style="color:var(--muted)">(29 B example)</span></dd>
             </div>
             <div class="spec-row">
               <dt>Deduplication</dt>
@@ -1560,8 +1579,8 @@
               <dd>No <code>ANDROID_ID</code>, no random UUID, no device model, no account state, and no listening history.</dd>
             </div>
             <div class="spec-row">
-              <dt>Edge logging</dt>
-              <dd>Cloudflare Workers Observability is explicitly disabled (<code>observability.enabled = false</code>); IP addresses are never read or stored.</dd>
+              <dt>Storage</dt>
+              <dd>The published Worker uses aggregate counters in a SQLite Durable Object and can include historical KV totals. Hosting logs depend on deployment settings.</dd>
             </div>
             <div class="spec-row">
               <dt>User control</dt>
@@ -1612,6 +1631,6 @@
     </div>
   </footer>
 
-  <script src="stats.js" defer></script>
+  <script type="module" src="stats.js"></script>
 </body>
 </html>

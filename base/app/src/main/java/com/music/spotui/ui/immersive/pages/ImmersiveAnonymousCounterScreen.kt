@@ -31,6 +31,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -370,11 +375,16 @@ internal fun AnonymousCounterHost(
     val enabled = AnonymousActiveCounter.enabled
     val dismissed = AnonymousActiveCounter.noticeDismissed
 
-    // Once the user has seen the one-time notice (and kept it on), send at most 1 ping per UTC day.
-    LaunchedEffect(configured, enabled, dismissed) {
-        if (configured && enabled && dismissed) {
-            kotlinx.coroutines.delay(4_000L)
-            AnonymousActiveCounter.pingIfNeeded(context)
+    // Once the user has seen the one-time notice (and kept it on), check for a new UTC period while visible.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, configured, enabled, dismissed) {
+        if (!configured || !enabled || !dismissed) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            delay(4_000L)
+            while (isActive) {
+                AnonymousActiveCounter.pingIfNeeded(context)
+                delay(AnonymousActiveCounter.nextCheckDelayMs())
+            }
         }
     }
 

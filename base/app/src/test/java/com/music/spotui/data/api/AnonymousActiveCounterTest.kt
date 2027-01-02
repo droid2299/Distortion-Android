@@ -3,6 +3,8 @@ package com.music.spotui.data.api
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -89,6 +91,7 @@ class AnonymousActiveCounterTest {
 
     @Test
     fun pingIfNeededSendsMinimalZeroIdPayloadAndDeduplicatesLocally() = runBlocking {
+        AnonymousActiveCounter.dismissNotice(context)
         val captured = mutableListOf<Pair<Request, String>>()
         val client = fakeHttpClient(code = 204, captured = captured)
         val endpoint = "https://counter.example.invalid/ping"
@@ -149,6 +152,7 @@ class AnonymousActiveCounterTest {
         val failClient = fakeHttpClient(code = 500, captured = captured)
         val clock = Clock.fixed(Instant.parse("2026-06-15T12:00:00Z"), ZoneOffset.UTC)
 
+        AnonymousActiveCounter.dismissNotice(context)
         // Plaintext HTTP rejected in production mode
         assertFalse(
             AnonymousActiveCounter.pingIfNeeded(
@@ -185,6 +189,27 @@ class AnonymousActiveCounterTest {
             ),
         )
         assertEquals(1, captured.size)
+    }
+
+    @Test
+    fun firstNoticeIsRequiredAndConcurrentChecksShareOneSuccess() = runBlocking {
+        val captured = java.util.Collections.synchronizedList(mutableListOf<Pair<Request, String>>())
+        val client = fakeHttpClient(204, captured)
+        val clock = Clock.fixed(Instant.parse("2026-12-31T23:59:57Z"), ZoneOffset.UTC)
+        suspend fun checkDay() = AnonymousActiveCounter.pingIfNeeded(
+            context, "https://counter.example.invalid/ping", clock, client,
+        )
+        assertFalse(checkDay())
+        assertTrue(captured.isEmpty())
+        AnonymousActiveCounter.dismissNotice(context)
+        val results = List(16) { async { checkDay() } }.awaitAll()
+        assertEquals(1, results.count { it })
+        assertEquals(1, captured.size)
+        assertEquals(3_000L, AnonymousActiveCounter.nextCheckDelayMs(clock))
+        val midnight = Clock.offset(clock, java.time.Duration.ofSeconds(3))
+        assertEquals(3_600_000L, AnonymousActiveCounter.nextCheckDelayMs(midnight))
+        assertTrue(AnonymousActiveCounter.pingIfNeeded(context, "https://counter.example.invalid/ping", midnight, client))
+        assertTrue(JSONObject(captured.last().second).getBoolean("m"))
     }
 
     private fun fakeHttpClient(
