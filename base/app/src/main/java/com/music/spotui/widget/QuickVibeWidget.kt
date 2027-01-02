@@ -40,10 +40,10 @@ class QuickVibeWidget : AppWidgetProvider() {
             val greeting = context.getString(WidgetSupport.greetingResForHour(hourOfDay))
             val views = RemoteViews(context.packageName, R.layout.widget_quick_vibe).apply {
                 setTextViewText(R.id.vibe_widget_greeting, greeting)
-                setOnClickPendingIntent(R.id.vibe_tile_aidj, routeIntent(context, Routes.AiDj.route, 101))
-                setOnClickPendingIntent(R.id.vibe_tile_moods, routeIntent(context, Routes.Moods.route, 102))
-                setOnClickPendingIntent(R.id.vibe_tile_wrapped, routeIntent(context, Routes.Wrapped.route, 103))
-                setOnClickPendingIntent(R.id.vibe_tile_eq, routeIntent(context, Routes.Equalizer.route, 104))
+                routeIntent(context, Routes.AiDj.route, 101)?.let { setOnClickPendingIntent(R.id.vibe_tile_aidj, it) }
+                routeIntent(context, Routes.Moods.route, 102)?.let { setOnClickPendingIntent(R.id.vibe_tile_moods, it) }
+                routeIntent(context, Routes.Wrapped.route, 103)?.let { setOnClickPendingIntent(R.id.vibe_tile_wrapped, it) }
+                routeIntent(context, Routes.Equalizer.route, 104)?.let { setOnClickPendingIntent(R.id.vibe_tile_eq, it) }
                 val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
                 if (open != null) {
                     setOnClickPendingIntent(
@@ -60,13 +60,18 @@ class QuickVibeWidget : AppWidgetProvider() {
             manager.updateAppWidget(ids, views)
         }
 
-        private fun routeIntent(context: Context, route: String, requestCode: Int): PendingIntent {
-            val intent = Intent(context, MainActivity::class.java).apply {
-                action = Intent.ACTION_MAIN
-                addCategory(Intent.CATEGORY_LAUNCHER)
+        internal fun buildRouteIntent(context: Context, route: String): Intent? {
+            val safeRoute = WidgetRoutes.sanitize(route) ?: return null
+            return Intent(context, MainActivity::class.java).apply {
+                action = WidgetRoutes.ACTION_WIDGET_NAVIGATE
+                data = WidgetRoutes.intentUri(safeRoute)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra(WidgetRoutes.EXTRA_WIDGET_ROUTE, route)
+                putExtra(WidgetRoutes.EXTRA_WIDGET_ROUTE, safeRoute)
             }
+        }
+
+        internal fun routeIntent(context: Context, route: String, requestCode: Int): PendingIntent? {
+            val intent = buildRouteIntent(context, route) ?: return null
             return PendingIntent.getActivity(
                 context,
                 requestCode,

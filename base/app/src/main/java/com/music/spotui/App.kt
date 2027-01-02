@@ -35,7 +35,7 @@ import com.music.spotui.ui.navigation.navigateSingleTop
 
 @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
 @Composable
-fun App() {
+fun App(widgetNavigationReady: Boolean = true) {
     val navController = rememberNavController()
 
     // Debug and beta builds: `myspoti-cli nav <route>` (see CliReceiver).
@@ -48,14 +48,11 @@ fun App() {
     // "See the extensions" in the dialog a download shows when no download extension is installed.
     LaunchedEffect(Unit) { com.music.spotui.ui.components.DownloadAsk.openRoute.collect { r -> runCatching { navController.navigateSingleTop(r) } } }
 
-    // Home screen Quick Vibe widget deep-link navigation (allowlisted routes only).
-    val widgetRoute by com.music.spotui.widget.WidgetRoutes.pending.collectAsState()
-    LaunchedEffect(widgetRoute) {
-        val target = widgetRoute ?: return@LaunchedEffect
-        com.music.spotui.widget.WidgetRoutes.consume(target)
-        com.music.spotui.ui.navigation.PlayerSheet.close()
-        runCatching { navController.navigateSingleTop(target) }
-    }
+    // Home screen Quick Vibe widget deep-link navigation (allowlisted routes only; acknowledged after navigation succeeds).
+    com.music.spotui.widget.WidgetNavigationEffect(
+        navController = navController,
+        hostReady = widgetNavigationReady,
+    )
 
     // The playlists at the top of the library, fetched ahead on Wi-Fi (see PagePrefetch).
     LaunchedEffect(Unit) { com.music.spotui.data.api.PagePrefetch.start() }

@@ -122,15 +122,15 @@ import com.music.spotui.ui.navigation.TabReselect
 import kotlinx.coroutines.launch
 
 @Composable
-fun GuestScreen(onLogin: () -> Unit) {
+fun GuestScreen(
+    onLogin: () -> Unit,
+    widgetNavigationReady: Boolean = true,
+) {
     val nav = rememberNavController()
-    val widgetRoute by com.music.spotui.widget.WidgetRoutes.pending.collectAsState()
-    LaunchedEffect(widgetRoute) {
-        val target = widgetRoute ?: return@LaunchedEffect
-        com.music.spotui.widget.WidgetRoutes.consume(target)
-        PlayerSheet.close()
-        runCatching { nav.navigate(target) { launchSingleTop = true } }
-    }
+    com.music.spotui.widget.WidgetNavigationEffect(
+        navController = nav,
+        hostReady = widgetNavigationReady,
+    )
     CompositionLocalProvider(
         LocalReduceMotion provides rememberReduceMotion(),
     ) {

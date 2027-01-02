@@ -14,4 +14,5 @@
     <string name="widget_tile_wrapped_sub">Storia d’ascolto</string>
     <string name="widget_tile_eq">Auto-EQ</string>
     <string name="widget_tile_eq_sub">Suono e spaziale</string>
+    <string name="widget_route_unavailable">Impossibile aprire questa scorciatoia del widget</string>
 </resources>
