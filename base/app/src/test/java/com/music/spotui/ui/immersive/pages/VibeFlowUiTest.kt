@@ -7,9 +7,11 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.music.spotui.data.ai.FlowArc
+import com.music.spotui.data.ai.GeneratedPlaybackPlan
 import com.music.spotui.data.ai.VibeAudio
 import com.music.spotui.data.ai.VibeTrack
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -55,5 +57,48 @@ class VibeFlowUiTest {
             assertEquals(FlowArc.PEAK, pickedArc)
             assertEquals(1, played)
         }
+    }
+
+    @Test fun signedInEnergyCurveAndMatchVibeUseRealSpotifyContextAndPreserveOrder() {
+        val tracks = listOf(
+            VibeTrack("sp_c", "High Energy", "Artist C", "Album", "", spotifyTrackId = "sp_c"),
+            VibeTrack("sp_b", "Mid Energy", "Artist B", "Album", "", spotifyTrackId = "sp_b"),
+            VibeTrack("sp_a", "Low Energy", "Artist A", "Album", "", spotifyTrackId = "sp_a"),
+        )
+        // Energy Curve tab (mode 0) picking index 1
+        val arcPlan = vibePlaybackPlan("Vibe Flow · Unwind", tracks, index = 1, isGuest = false)
+            as GeneratedPlaybackPlan.SpotifyQueue
+        assertEquals("spotify:track:sp_b", arcPlan.contextUri)
+        assertFalse(arcPlan.contextUri.startsWith("distortion:"))
+        assertEquals(listOf("spotify:track:sp_c", "spotify:track:sp_b", "spotify:track:sp_a"), arcPlan.order)
+
+        // Match Vibe tab (mode 1) starting at seed index 0
+        var modePlayed = 0
+        rule.setContent {
+            MaterialTheme {
+                ImmersiveVibeFlowContent(
+                    candidates = tracks,
+                    mode = 1,
+                    arc = FlowArc.WAVE,
+                    skipAware = false,
+                    selectedSeedKey = "sp_b",
+                    onBack = {},
+                    onModeChange = {},
+                    onSelectArc = {},
+                    onToggleSkipAware = {},
+                    onSelectSeed = {},
+                    onPlay = { title, list, idx, _ ->
+                        val matchPlan = vibePlaybackPlan(title, list, idx, isGuest = false)
+                            as GeneratedPlaybackPlan.SpotifyQueue
+                        assertFalse(matchPlan.contextUri.startsWith("distortion:"))
+                        assertEquals(list.map { "spotify:track:${it.spotifyTrackId}" }, matchPlan.order)
+                        modePlayed++
+                    },
+                    onSaveLocal = { _, _ -> },
+                )
+            }
+        }
+        rule.onNodeWithText("Play Flow").performClick()
+        rule.runOnIdle { assertEquals(1, modePlayed) }
     }
 }

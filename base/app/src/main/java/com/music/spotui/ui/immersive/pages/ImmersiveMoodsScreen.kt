@@ -66,15 +66,18 @@ import androidx.graphics.shapes.RoundedPolygon
 import androidx.navigation.NavController
 import app.myspoti.engine.R
 import com.music.spotui.data.GuestSession
+import com.music.spotui.data.ai.GeneratedPlaybackEngine
+import com.music.spotui.data.ai.GeneratedPlaybackPlan
 import com.music.spotui.data.ai.MoodSignalSource
 import com.music.spotui.data.ai.MoodTagStore
+import com.music.spotui.data.ai.PlaybackStartResult
 import com.music.spotui.data.ai.TaggedTrack
 import com.music.spotui.data.ai.TrackMood
+import com.music.spotui.data.ai.toGeneratedItem
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.di.Graph
-import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.extensions.ExtensionAudio
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.ImmersiveMessageState
 import com.music.spotui.ui.immersive.components.ImmersiveRowDividerInset
@@ -109,9 +112,13 @@ internal fun ImmersiveMoodsScreen(
         onPlay = { moodLabel, list, index, shuffle ->
             scope.launch {
                 val ordered = if (shuffle) list.shuffled() else list
-                val ok = playMoodTracks(context, moodLabel, ordered, if (shuffle) 0 else index, isGuest)
-                if (!ok) {
-                    Toast.makeText(context, R.string.moods_play_failed, Toast.LENGTH_SHORT).show()
+                val result = playMoodTracks(context, moodLabel, ordered, if (shuffle) 0 else index, isGuest)
+                when (result) {
+                    is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
+                    PlaybackStartResult.BlockedDataSaver ->
+                        Toast.makeText(context, R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
+                    is PlaybackStartResult.Unavailable, is PlaybackStartResult.TimedOut, is PlaybackStartResult.Failed ->
+                        Toast.makeText(context, R.string.moods_play_failed, Toast.LENGTH_SHORT).show()
                 }
             }
         },
@@ -544,40 +551,31 @@ private fun moodTrackToSong(track: TaggedTrack, index: Int): SongsModel = SongsM
     spotifyTrackId = track.spotifyTrackId,
 )
 
+internal fun moodPlaybackPlan(
+    title: String,
+    tracks: List<TaggedTrack>,
+    index: Int,
+    resolvedLocals: List<LocalTrack?> = tracks.map { it.localTrack },
+    isGuest: Boolean = false,
+): GeneratedPlaybackPlan = GeneratedPlaybackEngine.plan(
+    mixTitle = title,
+    tracks = tracks.map { it.toGeneratedItem() },
+    selectedIndex = index,
+    resolvedLocals = resolvedLocals,
+    isGuest = isGuest,
+)
+
 private suspend fun playMoodTracks(
     context: android.content.Context,
     title: String,
     tracks: List<TaggedTrack>,
     index: Int,
     isGuest: Boolean,
-): Boolean {
-    if (tracks.isEmpty()) return false
-    val safeIndex = index.coerceIn(tracks.indices)
-    val picked = tracks[safeIndex]
-    val localPlayable = tracks.mapNotNull { it.localTrack }.filter { it.uri.scheme != ExtensionAudio.SCHEME }
-    if (picked.localTrack != null && picked.localTrack.uri.scheme != ExtensionAudio.SCHEME) {
-        val localIdx = localPlayable.indexOfFirst { it.id == picked.localTrack.id }.coerceAtLeast(0)
-        withContext(Dispatchers.Main) { LocalPlayer.play(localPlayable, localIdx, context = title) }
-        return true
-    }
-    if (!isGuest && picked.spotifyTrackId.isNotBlank()) {
-        val songs = tracks.mapIndexedNotNull { i, t -> t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { moodTrackToSong(t, i) } }
-        val start = songs.firstOrNull { it.spotifyTrackId == picked.spotifyTrackId } ?: return false
-        val uris = songs.map { it.url }
-        withContext(Dispatchers.Main) {
-            SongPlayer.registerContext(uris, "distortion:mood:${title.hashCode()}")
-            SongPlayer.playSong(start.url, context, order = uris, songs = songs)
-        }
-        return true
-    }
-    if (picked.spotifyTrackId.isNotBlank()) {
-        val songs = tracks.mapIndexedNotNull { i, t -> t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { moodTrackToSong(t, i) } }
-        val start = songs.firstOrNull { it.spotifyTrackId == picked.spotifyTrackId } ?: return false
-        return ExtensionAudio.playList(songs, start, title, false)
-    }
-    if (localPlayable.isNotEmpty()) {
-        withContext(Dispatchers.Main) { LocalPlayer.play(localPlayable, 0, context = title) }
-        return true
-    }
-    return false
-}
+): PlaybackStartResult = GeneratedPlaybackEngine.play(
+    context = context,
+    mixTitle = title,
+    tracks = tracks.map { it.toGeneratedItem() },
+    startIndex = index,
+    shuffle = false,
+    isGuest = isGuest,
+)

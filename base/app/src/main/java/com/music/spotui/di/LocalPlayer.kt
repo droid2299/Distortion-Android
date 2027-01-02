@@ -166,6 +166,7 @@ object LocalPlayer {
             val station = current()?.takeIf { it.isRadio }
             if (state == Player.STATE_ENDED && station != null) { reconnectRadio(p, station); return }
             if (state == Player.STATE_ENDED && !playAgain(p)) {
+                if (com.music.spotui.data.ai.GeneratedPlaybackEngine.onLocalQueueEnded(Graph.app)) return
                 AdaptiveSetSession.ended()
                 atEnd(p)
             }
@@ -455,6 +456,9 @@ object LocalPlayer {
      */
     fun play(list: List<LocalTrack>, index: Int, shuffle: Boolean = false, context: String? = null, contextUri: String = "", startMs: Long = 0L, continues: Boolean = false, paused: Boolean = false, adaptiveSet: Boolean = false) {
         if (list.isEmpty()) return
+        if (!com.music.spotui.data.ai.GeneratedPlaybackEngine.isDispatchingGenerated()) {
+            com.music.spotui.data.ai.GeneratedSessionTracker.clear()
+        }
         if (!adaptiveSet) AdaptiveSetSession.stop()
         adaptiveQueue = adaptiveSet
         // Another song picked: repeat once was for the song left.
@@ -1487,6 +1491,10 @@ object LocalPlayer {
     fun setGain(gain: Float) { if (outgoing == null && mix == null) exo?.volume = gain }
     fun pause() { if (CastPlayback.active) CastPlayback.pause() else exo?.pause() }
     fun next() {
+        if (com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)) {
+            com.music.spotui.extensions.Extensions.skipAsked("forward")
+            return
+        }
         if (AdaptiveSetSession.next()) {
             com.music.spotui.extensions.Extensions.skipAsked("forward")
             return
@@ -1514,6 +1522,10 @@ object LocalPlayer {
         }
     }
     fun previous() {
+        if (position() <= 3000 && com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, -1)) {
+            com.music.spotui.extensions.Extensions.skipAsked("backward")
+            return
+        }
         endFade()
         cancelOnce("previous")
         exo?.let {

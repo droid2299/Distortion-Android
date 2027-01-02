@@ -12,9 +12,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import com.music.spotui.data.ai.DjAcousticProfile
 import com.music.spotui.data.ai.DjCandidate
+import com.music.spotui.data.ai.GeneratedPlaybackPlan
 import com.music.spotui.data.ai.OnDeviceAiStatus
 import com.music.spotui.data.ai.PromptDjEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,5 +107,21 @@ class AiDjUiTest {
 
         rule.onNodeWithText("On-Device AI · Offline Engine").assertIsDisplayed()
         rule.onAllNodesWithText("AI DJ").onFirst().assertIsDisplayed()
+    }
+
+    @Test
+    fun bug007_signedInAiDjSetUsesRealSpotifyContextAndPreservesOrder() {
+        val set = listOf(
+            DjCandidate("sp_a", "Track A", "Artist A", "Album", "", spotifyTrackId = "sp_a"),
+            DjCandidate("sp_b", "Track B", "Artist B", "Album", "", spotifyTrackId = "sp_b"),
+            DjCandidate("sp_c", "Track C", "Artist C", "Album", "", spotifyTrackId = "sp_c"),
+        )
+        val plan = djPlaybackPlan("Late-night Rainy Drive", set, index = 1, isGuest = false)
+            as GeneratedPlaybackPlan.SpotifyQueue
+        assertEquals("spotify:track:sp_b", plan.contextUri)
+        assertFalse(plan.contextUri.startsWith("distortion:"))
+        assertEquals("spotify:track:sp_b", plan.selected.url)
+        assertEquals(listOf("spotify:track:sp_a", "spotify:track:sp_b", "spotify:track:sp_c"), plan.order)
+        assertEquals(1, plan.selectedOrderIndex)
     }
 }
