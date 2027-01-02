@@ -33,6 +33,10 @@ data class LocalTrack(
     val trackNo: Int = 0,
     /** A podcast episode or an audiobook (spoken word): AutoMix leaves it whole unless asked. */
     val speech: Boolean = false,
+    /** Playlist occurrence UUID when this track was materialized from a [LocalItem]; empty otherwise. */
+    val occurrenceKey: String = "",
+    /** Real Android MediaStore `_ID` when known (never a synthetic playlist occurrence hash). */
+    val mediaStoreId: Long? = null,
 )
 
 /** The device's music files, read through MediaStore (no file access beyond audio). */
@@ -114,6 +118,7 @@ object LocalMusic {
                     folder = if (iPath >= 0) c.getString(iPath).orEmpty() else "",
                     trackNo = if (iTrack >= 0 && !c.isNull(iTrack)) c.getInt(iTrack).coerceAtLeast(0) else 0,
                     speech = (iPodcast >= 0 && c.getInt(iPodcast) != 0) || (iBook >= 0 && c.getInt(iBook) != 0),
+                    mediaStoreId = id,
                 )
             }
         }

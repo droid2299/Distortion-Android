@@ -24,9 +24,11 @@ data class LocalItem(
     val artUri: String,
 ) {
     fun toTrack() = LocalTrack(
-        id = key.hashCode().toLong() and 0x7fffffffL,
+        id = TrackIdentity.occurrenceHashOf(key),
         uri = Uri.parse(uri), title = title, artist = artist, album = album,
         durationMs = durationMs, artUri = Uri.parse(artUri),
+        occurrenceKey = key,
+        mediaStoreId = TrackIdentity.mediaStoreIdFromUri(uri),
     )
 
     companion object {
@@ -138,6 +140,22 @@ object LocalPlaylists {
     fun list(): List<LocalPlaylist> {
         if (BackupWriteFence.isRecoveryRequired()) return emptyList()
         return playlists.values.sortedByDescending { it.createdAt }
+    }
+
+    /**
+     * Thread-safe snapshot of every [LocalItem] stored across local playlists (and optionally
+     * Spotify-playlist local additions) for read-only legacy occurrence hash proof.
+     */
+    internal fun allItemsSnapshot(includeAdditions: Boolean = true): List<LocalItem> = synchronized(lock) {
+        if (BackupWriteFence.isRecoveryRequired()) return@synchronized emptyList()
+        if (::file.isInitialized) ensureLoaded()
+        if (readFailed) return@synchronized emptyList()
+        buildList {
+            playlists.values.forEach { addAll(it.items) }
+            if (includeAdditions) {
+                additions.values.forEach { addAll(it) }
+            }
+        }
     }
 
     /** Wait for the asynchronous disk read before answering external library browsers. */

@@ -621,7 +621,9 @@ internal fun ImmersiveAiDjContent(
                         }
                     }
                     val song = djCandidateToSong(c, index).copy(singer = subtitle)
-                    val isCurrent = currentUri.isNotBlank() && (currentUri == song.url || currentUri == c.key)
+                    val isCurrent = currentUri.isNotBlank() && (currentUri == song.url || currentUri == c.key ||
+                        c.mediaStoreId?.let { currentUri == "local:$it" } == true ||
+                        c.localTrack?.let { currentUri == "local:${it.id}" } == true)
                     ImmersiveSongRow(
                         song = song,
                         playing = isCurrent && playingNow,

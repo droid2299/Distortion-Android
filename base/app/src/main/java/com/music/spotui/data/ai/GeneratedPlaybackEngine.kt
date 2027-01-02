@@ -8,6 +8,7 @@ import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.LocalMusic
 import com.music.spotui.data.local.LocalPlaylists
 import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.local.TrackIdentity
 import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.di.Graph
 import com.music.spotui.di.LocalPlayer
@@ -37,6 +38,8 @@ data class GeneratedTrackItem(
     val coverUri: String,
     val spotifyTrackId: String = "",
     val localTrack: LocalTrack? = null,
+    val mediaUri: String = "",
+    val mediaStoreId: Long? = null,
 ) {
     fun toSongsModel(index: Int): SongsModel = SongsModel(
         id = key.hashCode().let { if (it == 0) index + 1 else it },
@@ -57,6 +60,8 @@ fun DailyMixTrack.toGeneratedItem(): GeneratedTrackItem = GeneratedTrackItem(
     coverUri = coverUri,
     spotifyTrackId = spotifyTrackId,
     localTrack = localTrack,
+    mediaUri = mediaUri,
+    mediaStoreId = mediaStoreId,
 )
 
 fun VibeTrack.toGeneratedItem(): GeneratedTrackItem = GeneratedTrackItem(
@@ -67,6 +72,8 @@ fun VibeTrack.toGeneratedItem(): GeneratedTrackItem = GeneratedTrackItem(
     coverUri = coverUri,
     spotifyTrackId = spotifyTrackId,
     localTrack = localTrack,
+    mediaUri = localTrack?.let(TrackIdentity::mediaUriOf).orEmpty(),
+    mediaStoreId = localTrack?.let(TrackIdentity::mediaStoreIdOf),
 )
 
 fun TaggedTrack.toGeneratedItem(): GeneratedTrackItem = GeneratedTrackItem(
@@ -77,6 +84,8 @@ fun TaggedTrack.toGeneratedItem(): GeneratedTrackItem = GeneratedTrackItem(
     coverUri = coverUri,
     spotifyTrackId = spotifyTrackId,
     localTrack = localTrack,
+    mediaUri = localTrack?.let(TrackIdentity::mediaUriOf).orEmpty(),
+    mediaStoreId = localTrack?.let(TrackIdentity::mediaStoreIdOf),
 )
 
 fun DjCandidate.toGeneratedItem(): GeneratedTrackItem = GeneratedTrackItem(
@@ -87,6 +96,8 @@ fun DjCandidate.toGeneratedItem(): GeneratedTrackItem = GeneratedTrackItem(
     coverUri = coverUri,
     spotifyTrackId = spotifyTrackId,
     localTrack = localTrack,
+    mediaUri = mediaUri,
+    mediaStoreId = mediaStoreId,
 )
 
 enum class UnavailableReason {
@@ -525,8 +536,8 @@ object GeneratedPlaybackEngine {
         val ordered = if (shuffle && tracks.size > 1) tracks.shuffled() else tracks
         val safeIndex = startIndex.coerceIn(ordered.indices)
 
-        val localIndex = resolveLocalIndex(context)
-        val resolved = withContext(Dispatchers.IO) { ordered.map { resolveLocalTrack(it, localIndex) } }
+        val resolutionCtx = resolveIdentityContext(context, isGuest = isGuest)
+        val resolved = withContext(Dispatchers.IO) { ordered.map { resolveLocalTrack(it, resolutionCtx) } }
         if (dispatchSeq.get() != token) return PlaybackStartResult.Cancelled
 
         val plan = plan(
@@ -689,10 +700,10 @@ object GeneratedPlaybackEngine {
         name: String,
         tracks: List<GeneratedTrackItem>,
     ): Result<String> {
-        val localIndex = resolveLocalIndex(context)
+        val resolutionCtx = resolveIdentityContext(context, isGuest = GuestSession.active)
         val localTracks = withContext(Dispatchers.IO) {
             tracks.mapIndexedNotNull { idx, item ->
-                resolveLocalTrack(item, localIndex) ?: item.spotifyTrackId.takeIf { it.isNotBlank() }?.let {
+                resolveLocalTrack(item, resolutionCtx) ?: item.spotifyTrackId.takeIf { it.isNotBlank() }?.let {
                     ExtensionAudio.localTrack(item.toSongsModel(idx))
                 }
             }
@@ -704,30 +715,55 @@ object GeneratedPlaybackEngine {
         return LocalPlaylists.createWithItems(name, localTracks).map { it.id }
     }
 
+    internal suspend fun resolveIdentityContext(
+        context: Context,
+        isGuest: Boolean = GuestSession.active,
+    ): TrackIdentity.ResolutionContext = withContext(Dispatchers.IO) {
+        val hasPerm = LocalMusic.hasPermission(context)
+        LocalPlaylists.init(context)
+        val locals = buildList {
+            if (hasPerm) {
+                runCatching { addAll(LocalMusic.tracks(context)) }
+            }
+            if (isGuest) addAll(GuestListening.recent.value)
+            runCatching { addAll(OfflineStore.list().map(OfflineStore::toLocalTrack)) }
+        }
+        TrackIdentity.ResolutionContext(
+            localTracks = locals,
+            playlistItems = LocalPlaylists.allItemsSnapshot(includeAdditions = !isGuest),
+            hasAudioPermission = hasPerm,
+        )
+    }
+
+    internal fun resolveLocalTrack(
+        item: GeneratedTrackItem,
+        ctx: TrackIdentity.ResolutionContext,
+    ): LocalTrack? = TrackIdentity.resolveLocalTrack(
+        key = item.key,
+        mediaUri = item.mediaUri,
+        mediaStoreId = item.mediaStoreId,
+        spotifyTrackId = item.spotifyTrackId,
+        cachedLocalTrack = item.localTrack,
+        ctx = ctx,
+    )
+
     internal suspend fun resolveLocalIndex(context: Context): Map<Long, LocalTrack> = withContext(Dispatchers.IO) {
         val map = LinkedHashMap<Long, LocalTrack>()
-        GuestListening.recent.value.forEach { map[it.id] = it }
-        runCatching { OfflineStore.list().map(OfflineStore::toLocalTrack) }.getOrDefault(emptyList())
-            .forEach { map[it.id] = it }
-        if (LocalMusic.hasPermission(context)) {
+        val hasPerm = LocalMusic.hasPermission(context)
+        if (hasPerm) {
             runCatching { LocalMusic.tracks(context) }.getOrDefault(emptyList())
                 .forEach { map[it.id] = it }
         }
+        GuestListening.recent.value.forEach { t ->
+            if (hasPerm || !TrackIdentity.requiresAudioPermission(t.uri.toString())) {
+                map.putIfAbsent(t.id, t)
+            }
+        }
+        runCatching { OfflineStore.list().map(OfflineStore::toLocalTrack) }.getOrDefault(emptyList())
+            .forEach { map[it.id] = it }
         map
     }
 
-    internal fun resolveLocalTrack(item: GeneratedTrackItem, localById: Map<Long, LocalTrack>): LocalTrack? {
-        item.localTrack?.let { return it }
-        if (item.key.startsWith("local:")) {
-            val id = item.key.removePrefix("local:").toLongOrNull()
-            if (id != null) localById[id]?.let { return it }
-        }
-        if (item.spotifyTrackId.isNotBlank()) {
-            runCatching {
-                OfflineStore.list().firstOrNull { it.trackId == item.spotifyTrackId }
-                    ?.let { OfflineStore.toLocalTrack(it) }
-            }.getOrNull()?.let { return it }
-        }
-        return null
-    }
+    internal fun resolveLocalTrack(item: GeneratedTrackItem, localById: Map<Long, LocalTrack>): LocalTrack? =
+        resolveLocalTrack(item, TrackIdentity.ResolutionContext(localTracks = localById.values.toList()))
 }

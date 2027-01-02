@@ -8,8 +8,11 @@ import app.myspoti.automix.TrackAnalysis
 import com.music.spotui.automix.AutoMix
 import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.ListenHistory
+import com.music.spotui.data.local.LocalItem
 import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.LocalPlaylists
 import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.local.TrackIdentity
 import com.music.spotui.data.offline.OfflineStore
 import java.time.Instant
 import java.time.ZoneId
@@ -117,6 +120,8 @@ data class DjCandidate(
     val playCount: Int = 0,
     val typicalHour: Int? = null,
     val lastPlayedMs: Long = 0L,
+    val mediaUri: String = "",
+    val mediaStoreId: Long? = null,
 )
 
 data class DjSelectedTrack(
@@ -575,40 +580,133 @@ object PromptDjEngine {
 
     /**
      * Collects candidate tracks strictly scoped to either Signed-In or Guest mode.
-     * Never mixes account history with guest history.
+     * Never mixes account history with guest history, and normalizes URI / MediaStore / legacy
+     * playlist occurrence identities before grouping so the same recording appears once.
      */
     suspend fun loadCandidates(context: Context, isGuest: Boolean): List<DjCandidate> {
-        val byKey = LinkedHashMap<String, DjCandidate>()
-        val zone = ZoneId.systemDefault()
-
         val listens = if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
-        val grouped = listens.groupBy { it.spotifyTrackId.ifBlank { it.key } }
-        for ((key, plays) in grouped) {
+        val hasPerm = LocalMusic.hasPermission(context)
+        LocalPlaylists.init(context)
+        val playlistItems = LocalPlaylists.allItemsSnapshot(includeAdditions = !isGuest)
+        val guestRecent = if (isGuest) GuestListening.recent.value else emptyList()
+        val offlineTracks = if (!isGuest) {
+            runCatching {
+                OfflineStore.tracks.values.filterNot { it.isEpisode }.mapNotNull { o ->
+                    val local = runCatching { OfflineStore.toLocalTrack(o) }.getOrNull()
+                    Triple(o, local, runCatching { Uri.fromFile(OfflineStore.audioFile(o)) }.getOrNull())
+                }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val localFiles = if (hasPerm) {
+            runCatching { LocalMusic.tracks(context) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        return buildCandidates(
+            listens = listens,
+            isGuest = isGuest,
+            guestRecent = guestRecent,
+            offlineEntries = offlineTracks.map { (o, local, audioUri) ->
+                OfflineCandidateSeed(
+                    trackId = o.trackId,
+                    title = o.title,
+                    artist = o.artist,
+                    album = o.album,
+                    coverUrl = o.coverUrl,
+                    localTrack = local,
+                    audioUri = audioUri,
+                )
+            },
+            localFiles = localFiles,
+            playlistItems = playlistItems,
+            hasAudioPermission = hasPerm,
+            analysisLookup = { uri -> runCatching { AutoMix.analysis(uri) }.getOrNull() },
+        )
+    }
+
+    internal data class OfflineCandidateSeed(
+        val trackId: String,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val coverUrl: String,
+        val localTrack: LocalTrack?,
+        val audioUri: Uri?,
+    )
+
+    internal fun buildCandidates(
+        listens: List<ListenHistory.Listen>,
+        isGuest: Boolean,
+        guestRecent: List<LocalTrack> = emptyList(),
+        offlineEntries: List<OfflineCandidateSeed> = emptyList(),
+        localFiles: List<LocalTrack> = emptyList(),
+        playlistItems: List<LocalItem> = emptyList(),
+        hasAudioPermission: Boolean = true,
+        zone: ZoneId = ZoneId.systemDefault(),
+        analysisLookup: (Uri) -> TrackAnalysis? = { null },
+    ): List<DjCandidate> {
+        val byKey = LinkedHashMap<String, DjCandidate>()
+        val accessibleLocals = buildList {
+            if (hasAudioPermission) addAll(localFiles)
+            if (isGuest) addAll(guestRecent)
+            offlineEntries.mapNotNullTo(this) { it.localTrack }
+        }
+        val identityContext = TrackIdentity.ResolutionContext(
+            localTracks = accessibleLocals,
+            playlistItems = playlistItems,
+            hasAudioPermission = hasAudioPermission,
+        )
+
+        val grouped = LinkedHashMap<String, MutableList<Pair<ListenHistory.Listen, TrackIdentity.NormalizedListenIdentity>>>()
+        for (listen in listens) {
+            val norm = TrackIdentity.normalizeListen(listen, identityContext)
+            grouped.getOrPut(norm.canonicalKey) { mutableListOf() }.add(listen to norm)
+        }
+        for ((canonicalKey, entries) in grouped) {
+            val plays = entries.map { it.first }
+            val norms = entries.map { it.second }
             val latest = plays.maxByOrNull { it.atMs } ?: continue
             val hours = plays.map { Instant.ofEpochMilli(it.atMs).atZone(zone).hour }
             val modeHour = hours.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
-            byKey[key] = DjCandidate(
-                key = key,
+            val spId = norms.firstNotNullOfOrNull { it.spotifyTrackId.takeIf(String::isNotBlank) }.orEmpty()
+            val mediaUri = norms.lastOrNull { it.mediaUri.isNotBlank() }?.mediaUri.orEmpty()
+            val mediaStoreId = norms.lastOrNull { it.mediaStoreId != null }?.mediaStoreId
+            val ambiguous = norms.all { it.ambiguousLegacyHash }
+            val resolvedLocal = TrackIdentity.resolveLocalTrack(
+                key = if (ambiguous) latest.key else canonicalKey,
+                mediaUri = mediaUri,
+                mediaStoreId = mediaStoreId,
+                spotifyTrackId = spId,
+                ctx = identityContext,
+                offlineBySpotifyId = { id -> offlineEntries.firstOrNull { it.trackId == id }?.localTrack },
+            )
+            val analysis = resolvedLocal?.let { runCatching { analysisLookup(it.uri) }.getOrNull() }
+            byKey[canonicalKey] = DjCandidate(
+                key = canonicalKey,
                 title = latest.title,
                 artist = latest.artist,
                 album = latest.album,
-                coverUri = latest.cover,
-                spotifyTrackId = latest.spotifyTrackId,
+                coverUri = plays.lastOrNull { it.cover.isNotBlank() }?.cover.orEmpty(),
+                spotifyTrackId = spId,
+                localTrack = resolvedLocal,
+                acoustic = analysis?.let(DjAcousticProfile::fromAnalysis),
                 playCount = plays.size,
                 typicalHour = modeHour,
                 lastPlayedMs = latest.atMs,
+                mediaUri = mediaUri.ifBlank { resolvedLocal?.let(TrackIdentity::mediaUriOf).orEmpty() },
+                mediaStoreId = mediaStoreId ?: resolvedLocal?.let(TrackIdentity::mediaStoreIdOf),
             )
         }
 
         if (isGuest) {
-            for (t in GuestListening.recent.value) {
-                val sid = if (t.uri.scheme == "myspoti-ext" && t.uri.authority == "track") {
-                    t.uri.lastPathSegment.orEmpty()
-                } else {
-                    ""
-                }
-                val key = sid.ifBlank { t.uri.toString() }
-                val analysis = runCatching { AutoMix.analysis(t.uri) }.getOrNull()
+            for (t in guestRecent) {
+                val rawUri = runCatching { t.uri.toString() }.getOrDefault("")
+                if (!hasAudioPermission && TrackIdentity.requiresAudioPermission(rawUri)) continue
+                val sid = TrackIdentity.spotifyIdFromUri(rawUri)
+                val key = TrackIdentity.canonicalKeyOf(t)
+                val analysis = runCatching { analysisLookup(t.uri) }.getOrNull()
                 val existing = byKey[key]
                 byKey[key] = (existing ?: DjCandidate(
                     key = key,
@@ -617,19 +715,20 @@ object PromptDjEngine {
                     album = t.album,
                     coverUri = t.artUri.toString(),
                     spotifyTrackId = sid,
+                    mediaUri = TrackIdentity.mediaUriOf(t),
+                    mediaStoreId = TrackIdentity.mediaStoreIdOf(t),
                 )).copy(
                     localTrack = existing?.localTrack ?: t,
                     acoustic = existing?.acoustic ?: analysis?.let(DjAcousticProfile::fromAnalysis),
                     playCount = maxOf(existing?.playCount ?: 0, 1),
+                    mediaUri = existing?.mediaUri?.ifBlank { TrackIdentity.mediaUriOf(t) } ?: TrackIdentity.mediaUriOf(t),
+                    mediaStoreId = existing?.mediaStoreId ?: TrackIdentity.mediaStoreIdOf(t),
                 )
             }
         } else {
-            val offline = runCatching { OfflineStore.tracks.values.filterNot { it.isEpisode } }.getOrDefault(emptyList())
-            for (o in offline) {
-                val key = o.trackId
-                val audioUri = runCatching { Uri.fromFile(OfflineStore.audioFile(o)) }.getOrNull()
-                val analysis = audioUri?.let { runCatching { AutoMix.analysis(it) }.getOrNull() }
-                val local = runCatching { OfflineStore.toLocalTrack(o) }.getOrNull()
+            for (o in offlineEntries) {
+                val key = "spotify:track:${o.trackId}"
+                val analysis = o.audioUri?.let { runCatching { analysisLookup(it) }.getOrNull() }
                 val existing = byKey[key]
                 byKey[key] = (existing ?: DjCandidate(
                     key = key,
@@ -638,28 +737,35 @@ object PromptDjEngine {
                     album = o.album,
                     coverUri = o.coverUrl,
                     spotifyTrackId = o.trackId,
+                    mediaUri = o.localTrack?.let(TrackIdentity::mediaUriOf).orEmpty(),
+                    mediaStoreId = o.localTrack?.let(TrackIdentity::mediaStoreIdOf),
                 )).copy(
-                    localTrack = existing?.localTrack ?: local,
+                    localTrack = existing?.localTrack ?: o.localTrack,
                     acoustic = existing?.acoustic ?: analysis?.let(DjAcousticProfile::fromAnalysis),
                 )
             }
         }
 
-        val localFiles = runCatching { LocalMusic.tracks(context) }.getOrDefault(emptyList())
-        for (t in localFiles) {
-            val key = t.uri.toString()
-            val analysis = runCatching { AutoMix.analysis(t.uri) }.getOrNull()
-            val existing = byKey[key]
-            byKey[key] = (existing ?: DjCandidate(
-                key = key,
-                title = t.title,
-                artist = t.artist,
-                album = t.album,
-                coverUri = t.artUri.toString(),
-            )).copy(
-                localTrack = t,
-                acoustic = existing?.acoustic ?: analysis?.let(DjAcousticProfile::fromAnalysis),
-            )
+        if (hasAudioPermission) {
+            for (t in localFiles) {
+                val key = TrackIdentity.canonicalKeyOf(t)
+                val analysis = runCatching { analysisLookup(t.uri) }.getOrNull()
+                val existing = byKey[key]
+                byKey[key] = (existing ?: DjCandidate(
+                    key = key,
+                    title = t.title,
+                    artist = t.artist,
+                    album = t.album,
+                    coverUri = t.artUri.toString(),
+                    mediaUri = TrackIdentity.mediaUriOf(t),
+                    mediaStoreId = TrackIdentity.mediaStoreIdOf(t),
+                )).copy(
+                    localTrack = t,
+                    acoustic = existing?.acoustic ?: analysis?.let(DjAcousticProfile::fromAnalysis),
+                    mediaUri = TrackIdentity.mediaUriOf(t),
+                    mediaStoreId = TrackIdentity.mediaStoreIdOf(t),
+                )
+            }
         }
 
         return byKey.values.filter { it.title.isNotBlank() }

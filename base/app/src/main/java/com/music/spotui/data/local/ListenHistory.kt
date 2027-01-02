@@ -49,6 +49,10 @@ object ListenHistory {
         /** Each credited artist on its own, for the top artists; just the line's first one for older listens. */
         val artists: List<String> = listOf(artist.substringBefore(",").trim()),
         val spotifyTrackId: String = "",
+        /** Additive canonical media URI (e.g. content://media/... or file://...) for local/download listens. */
+        val mediaUri: String = "",
+        /** Additive MediaStore numeric _ID when known for a device audio file (never an occurrence hash). */
+        val mediaStoreId: Long? = null,
     )
 
     /**
@@ -143,16 +147,28 @@ object ListenHistory {
         .put("at", listen.atMs).put("key", listen.key).put("title", listen.title).put("artist", listen.artist)
         .put("album", listen.album).put("cover", listen.cover).put("ms", listen.playedMs).put("src", listen.source.name)
         .put("artists", JSONArray(listen.artists)).put("trackId", listen.spotifyTrackId)
+        .apply {
+            if (listen.mediaUri.isNotBlank()) put("mediaUri", listen.mediaUri)
+            listen.mediaStoreId?.takeIf { it >= 0L }?.let { put("mediaStoreId", it) }
+        }
         .toString()
 
     internal fun parseLine(line: String): Listen? = runCatching {
         val o = JSONObject(line)
         val artist = o.optString("artist")
         val artists = o.optJSONArray("artists")?.let { a -> List(a.length()) { a.getString(it) } }?.filter { it.isNotBlank() }
+        val mediaUri = if (o.has("mediaUri") && !o.isNull("mediaUri")) o.optString("mediaUri") else ""
+        val mediaStoreId = if (o.has("mediaStoreId") && !o.isNull("mediaStoreId")) {
+            (o.opt("mediaStoreId") as? Number)?.toLong()?.takeIf { it >= 0L }
+        } else {
+            null
+        }
         Listen(
             o.getLong("at"), o.getString("key"), o.getString("title"), artist, o.optString("album"),
             o.optString("cover"), o.getLong("ms"), Source.valueOf(o.optString("src", "SPOTIFY")),
-            artists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()), o.optString("trackId")
+            artists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()), o.optString("trackId"),
+            mediaUri = mediaUri,
+            mediaStoreId = mediaStoreId,
         )
     }.getOrNull()
 
@@ -182,6 +198,15 @@ object ListenHistory {
         val album = optStringStrict("album")
         val cover = optStringStrict("cover")
         val trackId = optStringStrict("trackId")
+        val mediaUri = optStringStrict("mediaUri")
+        val mediaStoreId: Long? = if (!o.has("mediaStoreId") || o.isNull("mediaStoreId")) {
+            null
+        } else {
+            val n = o.opt("mediaStoreId") as? Number ?: throw IllegalArgumentException("non-numeric 'mediaStoreId'")
+            val v = n.toLong()
+            if (v < 0L) throw IllegalArgumentException("negative 'mediaStoreId'")
+            v
+        }
         val msNum = o.opt("ms") as? Number ?: throw IllegalArgumentException("missing numeric 'ms'")
         val playedMs = msNum.toLong()
         if (playedMs < MIN_PLAYED_MS) throw IllegalArgumentException("'ms' below minimum ($MIN_PLAYED_MS)")
@@ -207,6 +232,8 @@ object ListenHistory {
             source = source,
             artists = parsedArtists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()),
             spotifyTrackId = trackId,
+            mediaUri = mediaUri,
+            mediaStoreId = mediaStoreId,
         )
     }
 
