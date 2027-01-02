@@ -7,6 +7,7 @@ import com.music.spotui.automix.AutoMix
 import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.TrackIdentity
 import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.data.local.spotifyId
 import com.music.spotui.data.offline.OfflineStore
@@ -259,8 +260,8 @@ object VibeFlowEngine {
             if (LocalMusic.hasPermission(context)) {
                 runCatching { addAll(LocalMusic.tracks(context)) }
             }
-        }.distinctBy { it.id }
-        val localById = localTracks.associateBy { it.id }
+        }.distinctBy(TrackIdentity::canonicalKeyOf)
+        val identities = TrackIdentity.ResolutionContext(localTracks, hasAudioPermission = LocalMusic.hasPermission(context))
         val downloadsBySpId = runCatching {
             OfflineStore.list().associate { it.trackId to OfflineStore.toLocalTrack(it) }
         }.getOrDefault(emptyMap())
@@ -273,11 +274,13 @@ object VibeFlowEngine {
         for (listen in listens.asReversed()) {
             if (listen.title.isBlank()) continue
             val sp = listen.spotifyId()
-            val canonical = if (sp.isNotBlank()) "spotify:track:$sp" else listen.key
+            val identity = TrackIdentity.normalizeListen(listen, identities)
+            if (identity.ambiguousLegacyHash) continue
+            val canonical = identity.canonicalKey
             if (result.containsKey(canonical)) continue
-            val local = if (listen.key.startsWith("local:")) {
-                listen.key.removePrefix("local:").toLongOrNull()?.let { localById[it] }
-            } else downloadsBySpId[sp]
+            val local = if (sp.isNotBlank()) downloadsBySpId[sp] else TrackIdentity.resolveLocalTrack(
+                canonical, identity.mediaUri, identity.mediaStoreId, ctx = identities,
+            )
             val audio = cachedAudio(local?.uri)
             result[canonical] = VibeTrack(
                 key = canonical,
@@ -296,7 +299,7 @@ object VibeFlowEngine {
         for (track in localTracks) {
             if (result.size >= 180) break
             val sp = if (track.uri.scheme == "myspoti-ext") track.uri.lastPathSegment.orEmpty() else ""
-            val canonical = if (sp.isNotBlank()) "spotify:track:$sp" else "local:${track.id}"
+            val canonical = TrackIdentity.canonicalKeyOf(track)
             if (result.containsKey(canonical)) continue
             result[canonical] = VibeTrack(
                 key = canonical,
