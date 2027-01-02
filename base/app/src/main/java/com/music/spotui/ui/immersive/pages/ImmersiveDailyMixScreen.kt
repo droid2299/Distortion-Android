@@ -152,6 +152,13 @@ internal fun DailyMixHomeSection(
     }
 }
 
+internal data class DailyMixPlaybackUiState(
+    val playingNow: Boolean,
+    val playingHere: Boolean,
+    val currentUri: String,
+    val currentMediaUri: String = "",
+)
+
 /**
  * Detail page for a locally generated Daylist or Daily Mix with Material 3 Expressive sculptural
  * artwork collage and PixelPlayer-inspired tactile transport controls.
@@ -161,12 +168,36 @@ internal fun ImmersiveDailyMixScreen(
     navController: NavController,
     mixId: String,
     isGuest: Boolean = GuestSession.active,
+    initialMix: GeneratedMix? = null,
+    playbackUiState: (@Composable (GeneratedMix) -> DailyMixPlaybackUiState)? = null,
+    playMix: suspend (
+        context: android.content.Context,
+        mixTitle: String,
+        tracks: List<com.music.spotui.data.ai.GeneratedTrackItem>,
+        startIndex: Int,
+        shuffle: Boolean,
+        isGuest: Boolean,
+        isScreenActive: () -> Boolean,
+    ) -> PlaybackStartResult = { ctx, title, items, startIndex, shuffle, guest, active ->
+        GeneratedPlaybackEngine.play(
+            context = ctx,
+            mixTitle = title,
+            tracks = items,
+            startIndex = startIndex,
+            shuffle = shuffle,
+            isGuest = guest,
+            isScreenActive = active,
+        )
+    },
+    onPauseAction: () -> Unit = { SongPlayer.pause() },
+    onResumeAction: () -> Unit = { SongPlayer.play() },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var playJob by remember(mixId) { mutableStateOf<Job?>(null) }
-    var mix by remember(mixId) { mutableStateOf(DailyMixStore.find(mixId)) }
-    LaunchedEffect(mixId, isGuest) {
+    var screenActive by remember(mixId) { mutableStateOf(true) }
+    var mix by remember(mixId, initialMix) { mutableStateOf(initialMix ?: DailyMixStore.find(mixId)) }
+    LaunchedEffect(mixId, isGuest, initialMix) {
         if (mix == null) {
             mix = DailyMixStore.ensureLoaded(context, isGuest = isGuest).find(mixId)
         }
@@ -182,8 +213,32 @@ internal fun ImmersiveDailyMixScreen(
         }
         return
     }
-    val nowPlaying = SongPlayer.nowPlaying.value
-    val activeTrackedRevision by GeneratedSessionTracker.activeRevisionState.collectAsState()
+    val playbackState = if (playbackUiState != null) {
+        playbackUiState(currentMix)
+    } else {
+        val nowPlaying = SongPlayer.nowPlaying.value
+        val activeTrackedRevision by GeneratedSessionTracker.activeRevisionState.collectAsState()
+        val playingHere = activeTrackedRevision.let {
+            GeneratedSessionTracker.isRevisionActive(
+                mixTitle = currentMix.title,
+                orderedKeys = currentMix.tracks.map { it.key },
+                isLocalActive = LocalPlayer.active.value,
+                localContextName = LocalPlayer.contextName,
+                nowPlayingContextUri = nowPlaying.contextUri,
+                nowPlayingContextName = nowPlaying.contextName,
+                knownContextName = SongPlayer::knownContextName,
+            )
+        }
+        val currentMediaUri = if (LocalPlayer.active.value) {
+            LocalPlayer.current()?.let(com.music.spotui.data.local.TrackIdentity::mediaUriOf).orEmpty()
+        } else ""
+        DailyMixPlaybackUiState(
+            playingNow = Graph.currentSongState.playingState.value,
+            playingHere = playingHere,
+            currentUri = nowPlaying.uri,
+            currentMediaUri = currentMediaUri,
+        )
+    }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val screenSessionGen = remember(currentMix.id, currentMix.tracks) {
         com.music.spotui.di.SessionActions.generation
@@ -196,14 +251,32 @@ internal fun ImmersiveDailyMixScreen(
         mutableStateOf<LocalMixPlayback.SpotifySaveOutcome.NeedsUserReconciliation?>(null)
     }
 
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+    androidx.compose.runtime.DisposableEffect(mixId, lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                saving = false
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START,
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    screenActive = true
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        saving = false
+                    }
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP,
+                androidx.lifecycle.Lifecycle.Event.ON_DESTROY -> {
+                    screenActive = false
+                    playJob?.cancel()
+                    playJob = null
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            screenActive = false
+            playJob?.cancel()
+            playJob = null
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     fun launchSpotifySave() {
@@ -279,35 +352,38 @@ internal fun ImmersiveDailyMixScreen(
         )
     }
 
-    val playingHere = activeTrackedRevision.let {
-        GeneratedSessionTracker.isRevisionActive(
-            mixTitle = currentMix.title,
-            orderedKeys = currentMix.tracks.map { it.key },
-            isLocalActive = LocalPlayer.active.value,
-            localContextName = LocalPlayer.contextName,
-            nowPlayingContextUri = nowPlaying.contextUri,
-            nowPlayingContextName = nowPlaying.contextName,
-            knownContextName = SongPlayer::knownContextName,
-        )
-    }
     ImmersiveDailyMixContent(
         mix = currentMix,
         isGuest = isGuest,
-        playingNow = Graph.currentSongState.playingState.value,
-        playingHere = playingHere,
-        currentUri = nowPlaying.uri,
-        onBack = { navController.popBackStack() },
+        playingNow = playbackState.playingNow,
+        playingHere = playbackState.playingHere,
+        currentUri = playbackState.currentUri,
+        currentMediaUri = playbackState.currentMediaUri,
+        onBack = {
+            screenActive = false
+            playJob?.cancel()
+            playJob = null
+            navController.popBackStack()
+        },
         onPlay = { index, shuffle ->
+            if (!screenActive || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                return@ImmersiveDailyMixContent
+            }
             playJob?.cancel()
             playJob = scope.launch {
-                val result = GeneratedPlaybackEngine.play(
-                    context = context,
-                    mixTitle = currentMix.title,
-                    tracks = currentMix.tracks.map { it.toGeneratedItem() },
-                    startIndex = index,
-                    shuffle = shuffle,
-                    isGuest = isGuest,
+                val stillActive = {
+                    screenActive && lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+                }
+                val result = playMix(
+                    context,
+                    currentMix.title,
+                    currentMix.tracks.map { it.toGeneratedItem() },
+                    index,
+                    shuffle,
+                    isGuest,
+                    stillActive,
                 )
+                if (!stillActive()) return@launch
                 when (result) {
                     is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
                     PlaybackStartResult.BlockedDataSaver ->
@@ -317,8 +393,16 @@ internal fun ImmersiveDailyMixScreen(
                 }
             }
         },
-        onPause = { SongPlayer.pause() },
-        onResume = { SongPlayer.play() },
+        onPause = {
+            playJob?.cancel()
+            playJob = null
+            onPauseAction()
+        },
+        onResume = {
+            playJob?.cancel()
+            playJob = null
+            onResumeAction()
+        },
         onSaveLocal = {
             if (saving || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@ImmersiveDailyMixContent
             saving = true
@@ -362,6 +446,7 @@ internal fun ImmersiveDailyMixContent(
     onSaveLocal: () -> Unit,
     onSaveSpotify: (() -> Unit)?,
     saving: Boolean = false,
+    currentMediaUri: String = "",
 ) {
     val scheme = MaterialTheme.colorScheme
     var showWhy by remember(mix.id) { mutableStateOf(false) }
@@ -559,9 +644,7 @@ internal fun ImmersiveDailyMixContent(
 
             itemsIndexed(mix.tracks, key = { index, track -> "${track.key}:$index" }) { index, track ->
                 val song = LocalMixPlayback.toSongsModel(track, index)
-                val isCurrent = currentUri.isNotBlank() && (currentUri == song.url || currentUri == track.key ||
-                    track.mediaStoreId?.let { currentUri == "local:$it" } == true ||
-                    track.localTrack?.let { currentUri == "local:${it.id}" } == true)
+                val isCurrent = LocalMixPlayback.isTrackCurrent(track, currentUri, currentMediaUri)
                 ImmersiveSongRow(
                     song = song,
                     playing = isCurrent && playingNow,
