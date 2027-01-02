@@ -922,6 +922,12 @@ class LibraryHygieneEngineTest {
             val report = LibraryHygieneEngine.scan(ctx, isGuest = false)
             assertEquals(3, report.staleDownloads.size)
 
+            LibraryHygieneEngine.clockForTest = { oldMs + LibraryHygieneEngine.STALE_WINDOW_MS - 1 }
+            val tooYoung = LibraryHygieneEngine.cleanStaleDownloads(ctx, report.staleDownloads)
+            assertEquals(0, tooYoung.committed)
+            assertEquals(3, tooYoung.skipped)
+            LibraryHygieneEngine.clockForTest = { now }
+
             // After scan: redownload t_replace with same trackId & newer addedAt, and start playing t_playing.
             val replacement = tReplace.copy(addedAt = now - 1_000L)
             OfflineStore.tracks["t_replace"] = replacement
@@ -997,6 +1003,41 @@ class LibraryHygieneEngineTest {
             LibraryHygieneEngine.localTracksRefreshProviderForTest = null
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun staleBoundaryUsesNewestEvidenceEvenWithoutHistory() {
+        val window = LibraryHygieneEngine.STALE_WINDOW_MS
+        val now = window + 100
+        assertEquals(window, LibraryHygieneEngine.staleIdleMs(now, 100, null))
+        assertEquals(null, LibraryHygieneEngine.staleIdleMs(now, 101, null))
+        assertEquals(null, LibraryHygieneEngine.staleIdleMs(now, 100, 101))
+        assertEquals(null, LibraryHygieneEngine.staleIdleMs(now, 100, now + 1))
+    }
+
+    @Test
+    fun duplicateCleanupRequiresSurvivingAnchor() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val file = File(ctx.cacheDir, "duplicates_${System.nanoTime()}.json")
+        try {
+            LocalPlaylists.resetForTest(file)
+            val song = LocalTrack(1L, Uri.parse("file:///one.flac"), "One", "Artist", "", 1000L, Uri.EMPTY)
+            val other = song.copy(uri = Uri.parse("file:///other.flac"))
+            val list = LocalPlaylists.createWithItems("test", listOf(song, other, other)).getOrThrow()
+            val selected = LibraryHygieneEngine.audit(
+                listOf(list), emptyList(), emptyList(), emptyList(), isGuest = true,
+            ).duplicatePlaylistTracks
+            assertEquals(2, selected.size)
+            LocalPlaylists.remove(list.id, list.items.first().key)
+            val result = LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selected.reversed())
+            assertEquals(1, result.committed)
+            assertEquals(1, result.skipped)
+            assertEquals(list.items[1], LocalPlaylists.playlists.getValue(list.id).items.single())
+            assertEquals(0, LibraryHygieneEngine.cleanDuplicatePlaylistEntries(selected).committed)
+        } finally {
+            file.delete()
+        }
+        Unit
     }
 
     @Test

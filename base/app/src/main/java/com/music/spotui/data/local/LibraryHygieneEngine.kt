@@ -340,6 +340,34 @@ object LibraryHygieneEngine {
         )
     }
 
+    // Only surviving occurrences may justify a removal. Rebuild on every durable write retry.
+    internal class DuplicateIndex {
+        private val uris = HashSet<String>()
+        private val durations = HashMap<String, MutableList<Long>>()
+
+        fun match(item: LocalItem): DuplicateMatchKind? {
+            if (canonicalUri(item.uri) in uris) return DuplicateMatchKind.EXACT_URI
+            val candidates = durations[fingerprint(item.title, item.artist)] ?: return null
+            return if (candidates.any { previous ->
+                item.durationMs <= 0L || previous <= 0L ||
+                    abs(item.durationMs - previous) <= DUPLICATE_DURATION_TOLERANCE_MS
+            }) DuplicateMatchKind.POSSIBLE_METADATA else null
+        }
+
+        fun keep(item: LocalItem) {
+            val uri = canonicalUri(item.uri)
+            if (uri.isNotEmpty() && !uris.add(uri)) return
+            val key = fingerprint(item.title, item.artist)
+            if (key != "::") durations.getOrPut(key) { mutableListOf() }.add(item.durationMs)
+        }
+    }
+
+    internal fun staleIdleMs(now: Long, added: Long, played: Long?): Long? {
+        val last = maxOf(added, played ?: added)
+        if (added <= 0 || last > now) return null
+        return (now - last).takeIf { it >= STALE_WINDOW_MS }
+    }
+
     /** Pure deterministic audit for unit tests and background scans. */
     fun audit(
         playlists: List<LocalPlaylist>,
@@ -366,8 +394,7 @@ object LibraryHygieneEngine {
         val activePlaylists = if (effectiveHealth.playlists == HygieneSourceHealth.OK) playlists else emptyList()
 
         for (playlist in activePlaylists) {
-            val seenUris = HashSet<String>()
-            val seenByFingerprint = HashMap<String, MutableList<Long>>()
+            val retained = DuplicateIndex()
             playlist.items.forEachIndexed { idx, item ->
                 val uriStr = item.uri.trim()
                 if (uriStr.startsWith("file://") || uriStr.startsWith("content://")) {
@@ -383,48 +410,18 @@ object LibraryHygieneEngine {
                         return@forEachIndexed
                     }
                 }
-                val canonUri = canonicalUri(uriStr)
-                val fp = fingerprint(item.title, item.artist)
-                val isExactUriDup = canonUri.isNotEmpty() && !seenUris.add(canonUri)
-                if (isExactUriDup) {
+                val kind = retained.match(item)
+                if (kind == null) {
+                    retained.keep(item)
+                } else {
                     dupPlaylistEntries += DuplicatePlaylistEntry(
-                        playlistId = playlist.id,
-                        playlistName = playlist.name,
-                        itemKey = item.key,
-                        title = item.title,
-                        artist = item.artist,
-                        album = item.album,
-                        uri = uriStr,
-                        sourceLabel = sourceLabelForUri(uriStr),
-                        durationMs = item.durationMs,
-                        occurrenceIndex = idx + 1,
-                        matchKind = DuplicateMatchKind.EXACT_URI,
+                        playlistId = playlist.id, playlistName = playlist.name, itemKey = item.key,
+                        title = item.title, artist = item.artist, album = item.album, uri = uriStr,
+                        sourceLabel = sourceLabelForUri(uriStr), durationMs = item.durationMs,
+                        occurrenceIndex = idx + 1, matchKind = kind,
                     )
-                    return@forEachIndexed
-                }
-                if (fp != "::") {
-                    val prevDurations = seenByFingerprint.getOrPut(fp) { mutableListOf() }
-                    val possibleMatch = prevDurations.any { prevMs ->
-                        item.durationMs <= 0L || prevMs <= 0L ||
-                            abs(item.durationMs - prevMs) <= DUPLICATE_DURATION_TOLERANCE_MS
-                    }
-                    if (possibleMatch) {
-                        dupPlaylistEntries += DuplicatePlaylistEntry(
-                            playlistId = playlist.id,
-                            playlistName = playlist.name,
-                            itemKey = item.key,
-                            title = item.title,
-                            artist = item.artist,
-                            album = item.album,
-                            uri = uriStr,
-                            sourceLabel = sourceLabelForUri(uriStr),
-                            durationMs = item.durationMs,
-                            occurrenceIndex = idx + 1,
-                            matchKind = DuplicateMatchKind.POSSIBLE_METADATA,
-                        )
-                    } else {
-                        prevDurations += item.durationMs
-                    }
+                    // A metadata match can still anchor a later exact URI match.
+                    if (kind == DuplicateMatchKind.POSSIBLE_METADATA) retained.keep(item)
                 }
             }
         }
@@ -460,12 +457,7 @@ object LibraryHygieneEngine {
                         verifiedLastPlayAt = ts
                     }
                 }
-                // Future playback timestamp -> clock skew / unknown, protect from deletion.
-                if (verifiedLastPlayAt != null && verifiedLastPlayAt > nowMs) return@mapNotNull null
-
-                val lastActivityMs = maxOf(track.addedAt, verifiedLastPlayAt ?: Long.MIN_VALUE)
-                val idleMs = nowMs - lastActivityMs
-                if (idleMs < STALE_WINDOW_MS) return@mapNotNull null
+                val idleMs = staleIdleMs(nowMs, track.addedAt, verifiedLastPlayAt) ?: return@mapNotNull null
 
                 StaleDownloadEntry(
                     trackId = track.trackId,
@@ -668,7 +660,8 @@ object LibraryHygieneEngine {
             LocalPlaylists.RemovalRequest(
                 playlistId = it.playlistId,
                 itemKey = it.itemKey,
-                expectedUri = it.uri.takeIf { u -> u.isNotBlank() },
+                expectedUri = it.uri,
+                duplicateKind = it.matchKind,
             )
         }
         val batch = LocalPlaylists.removeBatchVerified(requests)
@@ -786,7 +779,7 @@ object LibraryHygieneEngine {
                     verifiedLastPlayAt = ts
                 }
             }
-            if (verifiedLastPlayAt != null && (verifiedLastPlayAt > nowMs || nowMs - maxOf(current.addedAt, verifiedLastPlayAt) < STALE_WINDOW_MS)) {
+            if (staleIdleMs(nowMs, current.addedAt, verifiedLastPlayAt) == null) {
                 skipped++
                 continue
             }
