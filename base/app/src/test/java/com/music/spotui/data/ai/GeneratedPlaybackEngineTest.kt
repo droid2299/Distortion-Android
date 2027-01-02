@@ -46,6 +46,7 @@ class GeneratedPlaybackEngineTest {
         val tracker = GeneratedSessionTracker
         val engine = GeneratedPlaybackEngine
         try {
+            engine.beginRun(engine.nextRequest())
             tracker.markStarted("mix", plan.sessionRevision, plan, 0, 1)
             tracker.onLocalTransition(1, local(2))
             assertEquals(1, tracker.activeMixedIndex)
@@ -61,13 +62,29 @@ class GeneratedPlaybackEngineTest {
             assertEquals(4, plan.nextIndex(tracker.activeMixedIndex))
             assertEquals(2, plan.previousIndex(tracker.activeMixedIndex))
             val last = "spotify:track:d"
-            assertNull(engine.spotifyBoundary(last, last, true, 9000))
-            val token = requireNotNull(engine.spotifyBoundary(last, "", true, 0))
+            assertNull(engine.spotifyBoundary(last, last, true, 9000, 10000, 10000, false))
+            val token = requireNotNull(engine.spotifyBoundary(last, "", true, 0, 10000, 10000, false))
+            assertEquals(token, engine.spotifyBoundary(last, last, true, 10000, 10000, 10000, false))
+            assertEquals(listOf(last), engine.remainingSpotifyRun("d")?.map { it.url })
+            engine.nextRequest()
+            assertNull(engine.sessionToken())
+            assertNull(engine.spotifyBoundary(last, "", true, 0, 10000, 10000, false))
             engine.cancelSession()
+            assertNull(tracker.activeMixedPlan)
             assertFalse(engine.currentRequest(token))
         } finally {
             engine.cancelSession()
         }
+    }
+
+    @Test
+    fun repeatedSpotifyOccurrenceStartsANewNativeRun() {
+        val tracks = listOf(spItem("a"), spItem("b"), spItem("a"), localItem(1))
+        val plan = GeneratedPlaybackEngine.plan(
+            "repeat", tracks, 0, tracks.map { it.localTrack }, false,
+        ) as GeneratedPlaybackPlan.MixedQueue
+        assertEquals(1, GeneratedPlaybackEngine.contiguousRunEnd(plan, 0))
+        assertEquals(2, GeneratedPlaybackEngine.contiguousRunEnd(plan, 2))
     }
 
     @Test

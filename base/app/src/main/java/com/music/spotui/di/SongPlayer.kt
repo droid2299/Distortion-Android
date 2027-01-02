@@ -511,6 +511,11 @@ object SongPlayer {
 
     /** Call on the main thread before navigating to logout. */
     fun clearSession() {
+        GeneratedPlaybackEngine.cancelSession()
+        routeAsk.incrementAndGet()
+        routingState.value = null
+        fallbackRest = null
+        spotifyFallbackId = null
         main.removeCallbacksAndMessages(null)
         // A play, pause or skip still waiting (a slow page, a page still loading) belongs to the
         // session that ends: it is dropped, not sent once the next account's page is ready.
@@ -701,18 +706,21 @@ object SongPlayer {
         val predicted = getCurrentPosition()
         playing = resolvePlaying(s.isPaused)
         bufferingState.value = waiting(s)
-        GeneratedPlaybackEngine.onSpotifyState(uri, s.isPaused, isBuffering)
-        if (wasPlaying && !wasBuffering && durationMs > 0 && predicted >= durationMs - 1000 &&
-            !adState.value && !s.isBuffering && !LocalPlayer.active.value
+        if (wasPlaying && !wasBuffering && !adState.value && !LocalPlayer.active.value &&
+            _repeatMode.value <= LocalRepeat.ALL
         ) {
             val previousUri = _nowPlaying.value.uri
-            val token = GeneratedPlaybackEngine.spotifyBoundary(previousUri, uri, s.isPaused, s.positionMs)
+            val token = GeneratedPlaybackEngine.spotifyBoundary(
+                previousUri, uri, s.isPaused, s.positionMs, durationMs, predicted,
+                repeatAll = _repeatMode.value == LocalRepeat.ALL,
+            )
             if (token != null) main.post {
                 if (GeneratedPlaybackEngine.currentRequest(token)) {
                     GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)
                 }
             }
         }
+        GeneratedPlaybackEngine.onSpotifyState(uri, s.isPaused, isBuffering)
         SpeakerKeepAlive.set(playing && _activeDevice.value == null)
         val lengthBefore = durationMs
         durationMs = item?.durationMs ?: 0L
@@ -1391,8 +1399,13 @@ object SongPlayer {
         spotifyFallbackId = id
         // The local queue after it, for the extensions to go on with once Spotify has played it.
         fallbackRest = Triple(id, LocalPlayer.upcoming().map { (_, u) -> localSong(u).copy(spotifyTrackId = LocalPlayer.spotifyIdOf(u)) }, LocalPlayer.contextName)
-        playSong(buildSpotifyPlayQuery(id, t.title, t.artist), contextUri = LocalPlayer.contextUri.ifBlank { null },
-            positionMs = positionMs.takeIf { it > 0 }, askExtensions = false)
+        val generated = GeneratedPlaybackEngine.sessionToken()
+        val run = generated?.let { GeneratedPlaybackEngine.remainingSpotifyRun(id) }
+        playSong(
+            buildSpotifyPlayQuery(id, t.title, t.artist), contextUri = LocalPlayer.contextUri.ifBlank { null },
+            positionMs = positionMs.takeIf { it > 0 }, askExtensions = false,
+            order = run?.map { it.url }, songs = run, generatedToken = generated,
+        )
         watchFallback(id, t.title)
         return true
     }
@@ -1436,6 +1449,7 @@ object SongPlayer {
     private var fallbackFailures = 0
 
     private fun fallbackFailed(id: String, title: String) {
+        if (GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)) return
         val rest = fallbackRest?.takeIf { it.first == id }
         val songs = rest?.second?.filter { it.spotifyTrackId.isNotBlank() && it.spotifyTrackId != id }.orEmpty()
         val next = songs.firstOrNull()
@@ -1667,9 +1681,13 @@ object SongPlayer {
             com.music.spotui.extensions.AudioRoute.resumeList(rest, id)?.let { it to name }
         }
         val name = local?.second ?: knownContextName(ctx)
-        val shuffle = isShuffleOn()
+        val generated = GeneratedPlaybackEngine.sessionToken()
+        val run = generated?.let { GeneratedPlaybackEngine.remainingSpotifyRun(id) }
+        val shuffle = generated == null && isShuffleOn()
         playThroughExtensions(id, target, name, fallback) { isLatest, shown ->
-            com.music.spotui.extensions.ExtensionAudio.route(id, local?.first ?: songs, name, shuffle, ctx, isLatest, shown)
+            com.music.spotui.extensions.ExtensionAudio.route(
+                id, run ?: local?.first ?: songs, name, shuffle, ctx, isLatest, shown, generatedToken = generated,
+            )
         }
         return true
     }

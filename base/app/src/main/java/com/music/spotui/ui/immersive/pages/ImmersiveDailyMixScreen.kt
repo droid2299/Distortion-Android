@@ -164,7 +164,7 @@ internal fun ImmersiveDailyMixScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var unavailable by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var unavailable by remember(mixId) { mutableStateOf<Set<String>>(emptySet()) }
     var playJob by remember(mixId) { mutableStateOf<Job?>(null) }
     var mix by remember(mixId) { mutableStateOf(DailyMixStore.find(mixId)) }
     LaunchedEffect(mixId, isGuest) {

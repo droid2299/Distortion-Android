@@ -179,7 +179,7 @@ object LocalPlayer {
             val station = current()?.takeIf { it.isRadio }
             if (state == Player.STATE_ENDED && station != null) { reconnectRadio(p, station); return }
             if (state == Player.STATE_ENDED && !playAgain(p)) {
-                if (GeneratedPlaybackEngine.onLocalQueueEnded(Graph.app)) return
+                if (exo === p && GeneratedPlaybackEngine.onLocalQueueEnded(Graph.app)) return
                 AdaptiveSetSession.ended()
                 atEnd(p)
             }
@@ -536,7 +536,7 @@ object LocalPlayer {
         p.shuffleModeEnabled = false
         // A new session takes the repeat the player shows (changed on a Spotify song meanwhile).
         replaying = null
-        repeat = if (adaptiveSet) LocalRepeat.OFF else SongPlayer.repeatMode.value
+        repeat = if (adaptiveSet) LocalRepeat.OFF else runRepeat(SongPlayer.repeatMode.value)
         applyRepeat(p)
         // Paused before it loads: a player left playing by a song before never starts this one.
         if (paused) p.pause()
@@ -1870,11 +1870,15 @@ object LocalPlayer {
         .setMediaMetadata(MediaMetadata.Builder().setTitle(t.title).setArtist(t.artist).setAlbumTitle(t.album)
             .setArtworkUri(android.net.Uri.parse(app.myspoti.host.android.Covers.large(t.artUri.toString()))).setDurationMs(t.durationMs.takeIf { it > 0 }).build()).build()
     /** SongPlayer.repeatMode as this player has it (0 off, 1 the queue, 2 the song for good, 3 the song once; see LocalRepeat). */
+    // Media3 only owns the contiguous local run. Repeat-all belongs to the whole mixed queue.
+    private fun runRepeat(mode: Int): Int =
+        if (mode == LocalRepeat.ALL && GeneratedSessionTracker.activeMixedPlan != null) LocalRepeat.OFF else mode
+
     private var repeat = LocalRepeat.OFF
 
     fun setRepeatMode(mode: Int) {
         if (mode != LocalRepeat.OFF) AdaptiveSetSession.stop()
-        repeat = mode
+        repeat = runRepeat(mode)
         // Repeat once tapped again, or another mode: its replay to come is cancelled.
         if (mode != LocalRepeat.ONCE) replaying = null
         exo?.let { applyRepeat(it); if (active.value) continueIfLast(it) }
