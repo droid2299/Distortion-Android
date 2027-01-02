@@ -3,11 +3,13 @@ package com.music.spotui.ui.immersive.pages
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -39,11 +42,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,12 +68,22 @@ import androidx.navigation.NavController
 import app.myspoti.engine.R
 import com.music.spotui.data.ai.MatchHeadline
 import com.music.spotui.data.ai.TasteDnaEngine
+import com.music.spotui.data.ai.TasteDnaLoadKey
 import com.music.spotui.data.ai.TasteDnaProfile
+import com.music.spotui.data.ai.TasteDnaSessionKey
 import com.music.spotui.data.ai.TasteMatchResult
+import com.music.spotui.data.api.ProfileCache
+import com.music.spotui.data.local.ListenHistory
+import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.di.SessionActions
 import com.music.spotui.ui.components.TasteDnaShareCard
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.expressivePress
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun formatExportDisclosure(
     context: Context,
@@ -94,21 +110,160 @@ fun ImmersiveTasteDnaScreen(
     navController: NavController,
     isGuest: Boolean = false,
 ) {
+    ImmersiveTasteDnaScreenHost(
+        onBack = { navController.popBackStack() },
+        isGuest = isGuest,
+    )
+}
+
+@Composable
+internal fun ImmersiveTasteDnaScreenHost(
+    onBack: () -> Unit,
+    isGuest: Boolean = false,
+    sessionGenerationOverride: Long? = null,
+    historyRevisionOverride: Long? = null,
+    ownerKeyOverride: String? = null,
+    hasAudioPermissionOverride: Boolean? = null,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    historyLoader: suspend (Boolean) -> List<ListenHistory.Listen> = { guest ->
+        runCatching { if (guest) ListenHistory.allGuest() else ListenHistory.all() }.getOrDefault(emptyList())
+    },
+    resolutionContextLoader: (suspend (Boolean, Boolean) -> com.music.spotui.data.local.TrackIdentity.ResolutionContext)? = null,
+    resolvedFeatureLookup: ((ListenHistory.Listen, com.music.spotui.data.local.LocalTrack?) -> com.music.spotui.data.ai.AudioProfile?)? = null,
+    renderQr: suspend (String) -> Bitmap? = { code ->
+        TasteDnaShareCard.renderQrBitmapAsync(code, 512, dispatcher = computeDispatcher)
+    },
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var nickname by rememberSaveable { mutableStateOf(TasteDnaEngine.savedNickname(ctx)) }
-    var profile by remember { mutableStateOf(TasteDnaEngine.computeForSession(isGuest, nickname)) }
-    var friendCodeInput by rememberSaveable { mutableStateOf("") }
-    var matchResult by remember { mutableStateOf<TasteMatchResult?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var liveHasAudioPermission by remember { mutableStateOf(LocalMusic.hasPermission(ctx)) }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, ctx) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                liveHasAudioPermission = LocalMusic.hasPermission(ctx)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val hasAudioPermission = hasAudioPermissionOverride ?: liveHasAudioPermission
+    val liveRevision by ListenHistory.revision.collectAsState()
+    val liveSessionGen by SessionActions.generationState.collectAsState()
+    val sessionGen = sessionGenerationOverride ?: liveSessionGen
+    val historyRev = historyRevisionOverride ?: liveRevision
+    val ownerKey = ownerKeyOverride ?: if (isGuest) {
+        "guest"
+    } else {
+        // Observe Compose-backed ProfileCache.name so cold-start profile completion recomposes ownerKey.
+        @Suppress("UNUSED_VARIABLE")
+        val observedProfileName = ProfileCache.name
+        ProfileCache.verifiedAccountKey() ?: ProfileCache.id.orEmpty()
+    }
+    val sessionKey = TasteDnaSessionKey(
+        isGuest = isGuest,
+        ownerKey = ownerKey,
+        sessionGeneration = sessionGen,
+    )
+    val loadKey = TasteDnaLoadKey(
+        sessionKey = sessionKey,
+        historyRevision = historyRev,
+        hasAudioPermission = hasAudioPermission,
+    )
 
-    LaunchedEffect(isGuest, nickname) {
-        profile = TasteDnaEngine.computeForSession(isGuest, nickname)
+    var nickname by rememberSaveable(sessionKey.isGuest, sessionKey.ownerKey, sessionKey.sessionGeneration) {
+        mutableStateOf("")
+    }
+    var nicknameEdited by rememberSaveable(sessionKey.isGuest, sessionKey.ownerKey, sessionKey.sessionGeneration) {
+        mutableStateOf(false)
+    }
+    var baseProfile by remember(sessionKey) { mutableStateOf(TasteDnaEngine.cachedFor(loadKey)) }
+    var friendCodeInput by rememberSaveable(sessionKey.isGuest, sessionKey.ownerKey, sessionKey.sessionGeneration) {
+        mutableStateOf("")
+    }
+    var matchResult by remember(sessionKey) { mutableStateOf<TasteMatchResult?>(null) }
+    var errorMessage by remember(sessionKey) { mutableStateOf<String?>(null) }
+    var qrState by remember(sessionKey) { mutableStateOf<Pair<String, Bitmap>?>(null) }
+    var qrRequestSeq by remember(sessionKey) { mutableLongStateOf(0L) }
+
+    // Load persisted nickname off the UI thread once per session unless the user already typed.
+    LaunchedEffect(sessionKey) {
+        if (!nicknameEdited) {
+            val saved = withContext(ioDispatcher) { TasteDnaEngine.savedNickname(ctx) }
+            if (isActive && !nicknameEdited) {
+                nickname = saved
+            }
+        }
     }
 
-    val export = remember(profile) { TasteDnaEngine.encodeDetailed(profile) }
-    val myCode = export.code
-    val exportDisclosure = remember(export) { formatExportDisclosure(ctx, export) }
+    // Load listen history & local canonical-ID map once per (sessionKey, historyRevision, hasAudioPermission)
+    // on IO and aggregate on Default. Never re-runs on nickname keystrokes (BUG-028, BUG-032).
+    LaunchedEffect(loadKey) {
+        val loaded = TasteDnaEngine.loadForSession(
+            key = loadKey,
+            context = ctx,
+            ioDispatcher = ioDispatcher,
+            computeDispatcher = computeDispatcher,
+            historyLoader = historyLoader,
+            resolutionContextLoader = resolutionContextLoader
+                ?: { guest, hasPerm -> TasteDnaEngine.buildResolutionContext(ctx, guest, hasPerm) },
+            resolvedFeatureLookup = resolvedFeatureLookup,
+        )
+        if (isActive) {
+            baseProfile = loaded
+        }
+    }
+
+    // Typing into the nickname field only copies the nickname field (zero history load / aggregation).
+    val profile = remember(baseProfile, nickname, isGuest) {
+        baseProfile?.let { TasteDnaEngine.withNickname(it, nickname, isGuest) }
+    }
+    val export = remember(profile) { profile?.let { TasteDnaEngine.encodeDetailed(it) } }
+    val myCode = export?.code.orEmpty()
+    val exportDisclosure = remember(export) { export?.let { formatExportDisclosure(ctx, it) } }
+
+    val latestCode by rememberUpdatedState(myCode)
+    val latestSessionKey by rememberUpdatedState(sessionKey)
+
+    // Generate QR bitmap off the UI thread, cancelling superseded renders and publishing latest only.
+    LaunchedEffect(sessionKey, myCode) {
+        if (myCode.isEmpty()) {
+            qrState = null
+            return@LaunchedEffect
+        }
+        if (qrState?.first == myCode) return@LaunchedEffect
+        val targetCode = myCode
+        val targetSession = sessionKey
+        val reqId = ++qrRequestSeq
+        val bmp = renderQr(targetCode)
+        if (isActive && reqId == qrRequestSeq && targetCode == latestCode && targetSession == latestSessionKey) {
+            qrState = bmp?.let { targetCode to it }
+        } else if (bmp != null && qrState?.second !== bmp) {
+            bmp.recycle()
+        }
+    }
+
+    val currentQrBitmap = qrState?.takeIf { it.first == myCode }?.second
+
+    if (profile == null || export == null) {
+        ImmersivePage(
+            title = stringResource(R.string.taste_dna_title),
+            onBack = onBack,
+        ) {
+            item(key = "dna:loading") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 72.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+        }
+        return
+    }
 
     fun compareCode(raw: String) {
         val decoded = TasteDnaEngine.decode(raw)
@@ -128,11 +283,14 @@ fun ImmersiveTasteDnaScreen(
         friendCodeInput = friendCodeInput,
         matchResult = matchResult,
         errorMessage = errorMessage,
+        qrBitmap = currentQrBitmap,
         exportDisclosure = exportDisclosure,
-        onBack = { navController.popBackStack() },
+        onBack = onBack,
         onNicknameChange = {
-            nickname = TasteDnaEngine.limitNickname(it)
-            TasteDnaEngine.saveNickname(ctx, nickname)
+            val capped = TasteDnaEngine.limitNickname(it)
+            nicknameEdited = true
+            nickname = capped
+            scope.launch(ioDispatcher) { TasteDnaEngine.saveNickname(ctx, capped) }
         },
         onCopyCode = {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -189,11 +347,11 @@ internal fun ImmersiveTasteDnaContent(
     onCompareFriendCode: () -> Unit,
     onScanFriendQr: () -> Unit,
     onShareMatch: (TasteMatchResult) -> Unit,
+    qrBitmap: Bitmap? = null,
     exportDisclosure: String? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val qrBitmap = remember(myCode) { TasteDnaShareCard.renderQrBitmap(myCode, 512) }
     val flowerShape = MaterialShapes.Flower.toShape()
     val medallionShape = MaterialShapes.Cookie12Sided.toShape()
 
@@ -357,14 +515,14 @@ internal fun ImmersiveTasteDnaContent(
                             modifier = Modifier.fillMaxWidth(),
                         )
 
-                        if (qrBitmap != null) {
-                            Surface(
-                                shape = RoundedCornerShape(24.dp),
-                                color = Color.White,
-                                modifier = Modifier
-                                    .size(220.dp)
-                                    .padding(4.dp),
-                            ) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color.White,
+                            modifier = Modifier
+                                .size(220.dp)
+                                .padding(4.dp),
+                        ) {
+                            if (qrBitmap != null) {
                                 Image(
                                     bitmap = qrBitmap.asImageBitmap(),
                                     contentDescription = stringResource(R.string.taste_dna_qr_cd),
@@ -373,6 +531,15 @@ internal fun ImmersiveTasteDnaContent(
                                         .aspectRatio(1f)
                                         .padding(14.dp),
                                 )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                                }
                             }
                         }
 
