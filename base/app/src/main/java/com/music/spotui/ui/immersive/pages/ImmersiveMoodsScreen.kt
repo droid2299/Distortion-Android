@@ -305,8 +305,8 @@ internal fun ImmersiveMoodsContent(
                         val isCurrent = currentUri.isNotBlank() && (currentUri == song.url || currentUri == track.key)
                         ImmersiveSongRow(
                             song = if (track.key in unavailableKeys) {
-                        song.copy(singer = stringResource(R.string.ai_mix_play_failed))
-                    } else song,
+                                song.copy(singer = stringResource(R.string.ai_mix_play_failed))
+                            } else song,
                             playing = isCurrent && playingNow,
                             current = isCurrent,
                             onClick = { onPlay(moodLabel, shown, index, false) },

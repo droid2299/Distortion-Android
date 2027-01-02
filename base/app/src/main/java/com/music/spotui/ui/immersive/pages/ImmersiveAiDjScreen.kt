@@ -630,8 +630,8 @@ internal fun ImmersiveAiDjContent(
                         c.localTrack?.let { currentUri == "local:${it.id}" } == true)
                     ImmersiveSongRow(
                         song = if (c.key in unavailableKeys) {
-                        song.copy(singer = stringResource(R.string.ai_mix_play_failed))
-                    } else song,
+                            song.copy(singer = stringResource(R.string.ai_mix_play_failed))
+                        } else song,
                         playing = isCurrent && playingNow,
                         current = isCurrent,
                         onClick = { onPlay(result.title, candidateList, index, false) },

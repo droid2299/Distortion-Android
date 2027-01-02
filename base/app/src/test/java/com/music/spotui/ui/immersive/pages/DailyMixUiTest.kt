@@ -51,6 +51,24 @@ class DailyMixUiTest {
         moodLabel = "Chill",
     )
 
+    @Test fun unavailableRowRemainsVisibleAndCanBeRetried() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        var picked = -1
+        rule.setContent {
+            MaterialTheme {
+                ImmersiveDailyMixContent(
+                    mix = sampleMix(), isGuest = true, playingNow = true, playingHere = true,
+                    currentUri = "k2", onBack = {}, onPlay = { index, _ -> picked = index },
+                    onPause = {}, onResume = {}, onSaveLocal = {}, onSaveSpotify = null,
+                    unavailableKeys = setOf("k1"),
+                )
+            }
+        }
+        rule.onNodeWithText(ctx.getString(R.string.ai_mix_play_failed), substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Yellow").performClick()
+        rule.runOnIdle { assertEquals(0, picked) }
+    }
+
     @Test fun dailyMixHomeSectionOpensTappedMix() {
         var opened = ""
         val mix = sampleMix()

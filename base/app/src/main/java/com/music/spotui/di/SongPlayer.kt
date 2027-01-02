@@ -1268,8 +1268,19 @@ object SongPlayer {
         if (askExtensions && com.music.spotui.extensions.AudioRoute.asks(routedId, com.music.spotui.extensions.Extensions.hasAudioSource())) {
             val ctx = if (alone) "" else (contextUri ?: contextRegistry[song]).orEmpty()
             val shuffle = generatedToken == null && isShuffleOn()
-            playThroughExtensions(routedId!!, songs?.firstOrNull { it.spotifyTrackId == routedId }, knownContextName(ctx), { playSong(song, context, contextUri, order, positionMs, songs = songs, askExtensions = false, alone = alone, generatedToken = generatedToken) }) { isLatest, shown ->
-                com.music.spotui.extensions.ExtensionAudio.route(routedId, songs, knownContextName(ctx), shuffle, ctx, isLatest, shown, positionMs ?: 0L, generatedToken)
+            playThroughExtensions(
+                routedId!!, songs?.firstOrNull { it.spotifyTrackId == routedId }, knownContextName(ctx),
+                fallback = {
+                    playSong(
+                        song, context, contextUri, order, positionMs, songs = songs,
+                        askExtensions = false, alone = alone, generatedToken = generatedToken,
+                    )
+                },
+            ) { isLatest, shown ->
+                com.music.spotui.extensions.ExtensionAudio.route(
+                    routedId, songs, knownContextName(ctx), shuffle, ctx, isLatest, shown,
+                    positionMs ?: 0L, generatedToken,
+                )
             }
             return
         }
