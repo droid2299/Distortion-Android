@@ -89,6 +89,19 @@ internal fun formatExportDisclosure(
     }
 }
 
+internal fun formatShareFailureMessage(
+    context: Context,
+    outcome: TasteDnaShareCard.ShareOutcome.Failed,
+): String = when (outcome.reason) {
+    TasteDnaShareCard.ShareFailureReason.WRITE_FAILED,
+    TasteDnaShareCard.ShareFailureReason.RENDER_FAILED ->
+        context.getString(R.string.taste_dna_share_failed_write)
+    TasteDnaShareCard.ShareFailureReason.LAUNCH_FAILED ->
+        context.getString(R.string.taste_dna_share_failed_launch)
+    TasteDnaShareCard.ShareFailureReason.PROVIDER_FAILED ->
+        context.getString(R.string.taste_dna_share_failed_generic)
+}
+
 @Composable
 fun ImmersiveTasteDnaScreen(
     navController: NavController,
@@ -101,6 +114,7 @@ fun ImmersiveTasteDnaScreen(
     var friendCodeInput by rememberSaveable { mutableStateOf("") }
     var matchResult by remember { mutableStateOf<TasteMatchResult?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var sharing by remember { mutableStateOf(false) }
 
     LaunchedEffect(isGuest, nickname) {
         profile = TasteDnaEngine.computeForSession(isGuest, nickname)
@@ -129,6 +143,7 @@ fun ImmersiveTasteDnaScreen(
         matchResult = matchResult,
         errorMessage = errorMessage,
         exportDisclosure = exportDisclosure,
+        sharing = sharing,
         onBack = { navController.popBackStack() },
         onNicknameChange = {
             nickname = TasteDnaEngine.limitNickname(it)
@@ -140,8 +155,26 @@ fun ImmersiveTasteDnaScreen(
             Toast.makeText(ctx, ctx.getString(R.string.taste_dna_copied_toast), Toast.LENGTH_SHORT).show()
         },
         onShareDna = {
+            if (sharing) return@ImmersiveTasteDnaContent
+            sharing = true
+            val snapshotProfile = export.exportedProfile
+            val snapshotCode = myCode
             scope.launch {
-                TasteDnaShareCard.shareDna(ctx, export.exportedProfile, myCode, ctx.getString(R.string.taste_dna_title))
+                try {
+                    when (val outcome = TasteDnaShareCard.shareDnaDetailed(
+                        ctx,
+                        snapshotProfile,
+                        snapshotCode,
+                        ctx.getString(R.string.taste_dna_title),
+                    )) {
+                        TasteDnaShareCard.ShareOutcome.Launched -> Unit
+                        is TasteDnaShareCard.ShareOutcome.Failed -> {
+                            Toast.makeText(ctx, formatShareFailureMessage(ctx, outcome), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } finally {
+                    sharing = false
+                }
             }
         },
         onFriendCodeChange = { friendCodeInput = it },
@@ -165,8 +198,25 @@ fun ImmersiveTasteDnaScreen(
             }
         },
         onShareMatch = { match ->
+            if (sharing) return@ImmersiveTasteDnaContent
+            sharing = true
+            val snapshotProfile = profile
             scope.launch {
-                TasteDnaShareCard.shareMatch(ctx, profile, match, ctx.getString(R.string.taste_dna_tab_match))
+                try {
+                    when (val outcome = TasteDnaShareCard.shareMatchDetailed(
+                        ctx,
+                        snapshotProfile,
+                        match,
+                        ctx.getString(R.string.taste_dna_tab_match),
+                    )) {
+                        TasteDnaShareCard.ShareOutcome.Launched -> Unit
+                        is TasteDnaShareCard.ShareOutcome.Failed -> {
+                            Toast.makeText(ctx, formatShareFailureMessage(ctx, outcome), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } finally {
+                    sharing = false
+                }
             }
         },
     )
@@ -190,6 +240,7 @@ internal fun ImmersiveTasteDnaContent(
     onScanFriendQr: () -> Unit,
     onShareMatch: (TasteMatchResult) -> Unit,
     exportDisclosure: String? = null,
+    sharing: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -412,6 +463,7 @@ internal fun ImmersiveTasteDnaContent(
                             }
                             Button(
                                 onClick = onShareDna,
+                                enabled = !sharing,
                                 shape = CircleShape,
                                 interactionSource = shareInteraction,
                                 modifier = Modifier
@@ -609,6 +661,7 @@ internal fun ImmersiveTasteDnaContent(
 
                             Button(
                                 onClick = { onShareMatch(matchResult) },
+                                enabled = !sharing,
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .fillMaxWidth()

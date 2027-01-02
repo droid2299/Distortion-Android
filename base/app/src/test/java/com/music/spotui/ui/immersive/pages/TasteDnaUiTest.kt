@@ -158,4 +158,80 @@ class TasteDnaUiTest {
         rule.onNode(hasScrollAction()).performScrollToNode(hasText(disclosure))
         rule.onNodeWithText(disclosure).assertIsDisplayed()
     }
+
+    @Test
+    fun tcBug031_shareButtonsDisabledWhileSharingAndLocalizedFailureMessagesFormatted() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val writeMsg = formatShareFailureMessage(
+            ctx,
+            com.music.spotui.ui.components.TasteDnaShareCard.ShareOutcome.Failed(
+                com.music.spotui.ui.components.TasteDnaShareCard.ShareFailureReason.WRITE_FAILED,
+            ),
+        )
+        val launchMsg = formatShareFailureMessage(
+            ctx,
+            com.music.spotui.ui.components.TasteDnaShareCard.ShareOutcome.Failed(
+                com.music.spotui.ui.components.TasteDnaShareCard.ShareFailureReason.LAUNCH_FAILED,
+            ),
+        )
+        assertTrue(writeMsg.isNotBlank())
+        assertTrue(launchMsg.isNotBlank())
+        org.junit.Assert.assertNotEquals(writeMsg, launchMsg)
+
+        var shareDnaCalls = 0
+        var shareMatchCalls = 0
+        val profile = TasteDnaProfile(
+            nickname = "Darryl",
+            topArtists = listOf(TasteArtistWeight("Daft Punk", 100)),
+            clockQuadrants = listOf(10, 20, 30, 40),
+            explorerScore = 72,
+            avgBpm = null,
+            totalListens = 12,
+            archetype = "Midnight Explorer",
+        )
+        val match = TasteMatchResult(
+            scorePercent = 88,
+            artistOverlapPercent = 80,
+            clockSimilarityPercent = 95,
+            sharedArtists = listOf("Daft Punk"),
+            discoveriesFromFriend = listOf("Parcels"),
+            friendName = "Sam",
+            headlineKey = MatchHeadline.SOULMATES,
+        )
+
+        rule.setContent {
+            MaterialTheme {
+                ImmersiveTasteDnaContent(
+                    profile = profile,
+                    myCode = TasteDnaEngine.encode(profile),
+                    nickname = "Darryl",
+                    friendCodeInput = "",
+                    matchResult = match,
+                    errorMessage = null,
+                    sharing = true,
+                    onBack = {},
+                    onNicknameChange = {},
+                    onCopyCode = {},
+                    onShareDna = { shareDnaCalls++ },
+                    onFriendCodeChange = {},
+                    onCompareFriendCode = {},
+                    onScanFriendQr = {},
+                    onShareMatch = { shareMatchCalls++ },
+                )
+            }
+        }
+
+        // Double-tap while sharing=true must not launch duplicate DNA share.
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Share card"))
+        rule.onNodeWithText("Share card").performClick()
+        rule.onNodeWithText("Share card").performClick()
+        org.junit.Assert.assertEquals(0, shareDnaCalls)
+
+        // Switch to Friend Match and verify Share match poster is also disabled while sharing=true.
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Friend Match"))
+        rule.onNodeWithText("Friend Match").performClick()
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText("Share match poster"))
+        rule.onNodeWithText("Share match poster").performClick()
+        org.junit.Assert.assertEquals(0, shareMatchCalls)
+    }
 }
