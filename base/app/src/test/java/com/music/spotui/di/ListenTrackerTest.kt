@@ -81,25 +81,41 @@ class ListenTrackerTest {
         // Play for 20s and pause -> under 30s threshold, must NOT flush yet.
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
         elapsed += 20_000L
+        wall += 20_000L
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
         assertEquals(0, recorded.size)
 
-        // Resume and play 15s more (total 35s), then pause -> flushes immediately so process kill won't lose it.
+        // Resume and play 15s more (total 35s), then pause -> flushes 35s checkpoint immediately so process kill won't lose it.
         elapsed += 10_000L
+        wall += 10_000L
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
         elapsed += 15_000L
+        wall += 15_000L
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
         assertEquals(1, recorded.size)
         assertEquals("Last Track", recorded[0].first.title)
         assertEquals(35_000L, recorded[0].first.playedMs)
+        assertEquals(1_700_000_000_000L, recorded[0].first.atMs)
+        assertTrue(recorded[0].first.occurrenceId.isNotBlank())
 
-        // Resume same track, pause again, and switch tracks -> must NOT double-count Track 1.
+        // Resume same track for 45s, pause again, and switch tracks -> emits cumulative 80s update
+        // for the SAME occurrenceId and original timestamp, and folding produces 1 record of 80000ms.
         elapsed += 5_000L
+        wall += 5_000L
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
         elapsed += 45_000L
+        wall += 45_000L
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
         tracker.update("spotify:track:2", second, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
-        assertEquals(1, recorded.size)
+        assertEquals(2, recorded.size)
+        assertEquals(recorded[0].first.occurrenceId, recorded[1].first.occurrenceId)
+        assertEquals(1_700_000_000_000L, recorded[1].first.atMs)
+        assertEquals(80_000L, recorded[1].first.playedMs)
+
+        val folded = ListenHistory.foldByOccurrence(recorded.map { it.first })
+        assertEquals(1, folded.size)
+        assertEquals(80_000L, folded.single().playedMs)
+        assertEquals(1_700_000_000_000L, folded.single().atMs)
     }
 
     @Test
@@ -329,5 +345,46 @@ class ListenTrackerTest {
             bgUpdate.join(5_000)
             assertEquals(0, recorded.size)
         }
+    }
+
+    @Test
+    fun startsPausedCapturesFirstPlayTimestampAndMidSongBufferingPreservesOccurrence() {
+        var elapsed = 1_000L
+        var wall = 1_750_000_000_000L
+        val recorded = mutableListOf<ListenHistory.Listen>()
+        val tracker = ListenTracker(
+            elapsedRealtime = { elapsed },
+            currentTimeMillis = { wall },
+            onRecord = { listen, _ -> recorded += listen },
+        )
+        val track = song(33, "Buffered Song")
+
+        // Loaded paused for 60s before user presses Play -> paused time ignored and startedAtMs not set yet.
+        tracker.update("spotify:track:33", track, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = true)
+        elapsed += 60_000L
+        wall += 60_000L
+        val playStartWall = wall
+
+        // User presses Play -> plays 35s, then mid-song buffering sets isPlaying = false for 12s.
+        tracker.update("spotify:track:33", track, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = true)
+        elapsed += 35_000L
+        wall += 35_000L
+        tracker.update("spotify:track:33", track, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = true)
+        assertEquals(1, recorded.size)
+        assertEquals(35_000L, recorded[0].playedMs)
+        assertEquals(playStartWall, recorded[0].atMs)
+
+        // Buffering lasts 12s (must not count), then playback resumes for 25s and finishes on track change.
+        elapsed += 12_000L
+        wall += 12_000L
+        tracker.update("spotify:track:33", track, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = true)
+        elapsed += 25_000L
+        wall += 25_000L
+        tracker.update("spotify:track:34", song(34, "Next"), ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = true)
+
+        assertEquals(2, recorded.size)
+        assertEquals(recorded[0].occurrenceId, recorded[1].occurrenceId)
+        assertEquals(playStartWall, recorded[1].atMs)
+        assertEquals(60_000L, recorded[1].playedMs)
     }
 }

@@ -3,11 +3,16 @@ package com.music.spotui.di
 import android.os.SystemClock
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.ListenHistory
+import java.util.UUID
 
 /**
- * Tracks continuous listening time for the current item, scoped to the session generation and
- * verified account owner captured when the listen starts. Flushes a [ListenHistory.Listen] on
- * track/mode/owner change, eligible pause, or explicit [seal] before an account switch.
+ * Tracks cumulative playing time for the current item, scoped to the session generation and
+ * verified account owner captured when the listen starts (BUG-016).
+ *
+ * Persists a checkpoint once cumulative [playedMs] reaches [ListenHistory.MIN_PLAYED_MS] on pause,
+ * and replaces that same stable [occurrenceId] checkpoint on later pauses, track/mode/owner
+ * changes, or explicit [seal] using strictly monotonic deltas while preserving the original
+ * [startedAtMs] timestamp and ignoring paused time and seeks.
  */
 internal class ListenTracker(
     private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
@@ -20,6 +25,7 @@ internal class ListenTracker(
     },
     private val onRecordForOwner: ((ListenHistory.Listen, Boolean, String?) -> Unit)? = null,
     private val onPlaybackStart: ((key: String, song: SongsModel, source: ListenHistory.Source, atMs: Long, guest: Boolean, ownerKey: String?) -> Unit)? = null,
+    private val nextOccurrenceId: () -> String = { UUID.randomUUID().toString() },
 ) {
     private data class PendingFlush(
         val listen: ListenHistory.Listen,
@@ -51,14 +57,16 @@ internal class ListenTracker(
     private var source = ListenHistory.Source.SPOTIFY
     private var mediaUri = ""
     private var mediaStoreId: Long? = null
+    private var occurrenceId = ""
+    private var startedAtMs = 0L
     private var playedMs = 0L
+    private var lastFlushedPlayedMs = 0L
     private var tickAt = 0L
     private var hasTick = false
     private var wasPlaying = false
     private var wasGuest = false
     private var ownerKey: String? = null
     private var listenGeneration = 0L
-    private var recordedCurrent = false
     private var startRecordedCurrent = false
 
     /** Callbacks from generations `<= retiredGeneration` are discarded as stale. */
@@ -67,34 +75,69 @@ internal class ListenTracker(
     /** Account flushes from generations `<= cancelledUpToGeneration` are dropped on forget. */
     private var cancelledUpToGeneration = Long.MIN_VALUE
 
+    /**
+     * Builds an additive/replacement checkpoint flush for the current occurrence whenever cumulative
+     * [playedMs] meets [ListenHistory.MIN_PLAYED_MS] and has strictly advanced past [lastFlushedPlayedMs].
+     * Preserves the original [startedAtMs] and stable [occurrenceId] across resume checkpoints.
+     */
     private fun buildFlushLocked(fallbackOwnerKey: String? = null): PendingFlush? {
         val s = song ?: return null
-        if (recordedCurrent) return null
         if (playedMs < ListenHistory.MIN_PLAYED_MS) return null
+        if (playedMs <= lastFlushedPlayedMs) return null
         val resolvedOwner = if (wasGuest) null else (ownerKey ?: fallbackOwnerKey?.trim()?.ifBlank { null })
         if (requireVerifiedOwner && !wasGuest && resolvedOwner == null) return null
+        val occ = occurrenceId.ifBlank { nextOccurrenceId().also { occurrenceId = it } }
+        val originalAtMs = if (startedAtMs > 0L) startedAtMs else currentTimeMillis().also { startedAtMs = it }
+        val cumulativeMs = playedMs
         val flush = PendingFlush(
             listen = ListenHistory.Listen(
-                atMs = currentTimeMillis(),
+                atMs = originalAtMs,
                 key = key,
                 title = s.title,
                 artist = s.singer,
                 album = s.album,
                 cover = s.coverUri,
-                playedMs = playedMs,
+                playedMs = cumulativeMs,
                 source = source,
                 artists = ListenHistory.artistsOf(s.singer, s.artistIds),
                 spotifyTrackId = s.spotifyTrackId,
                 mediaUri = mediaUri,
                 mediaStoreId = mediaStoreId,
+                occurrenceId = occ,
             ),
             guest = wasGuest,
             ownerKey = resolvedOwner,
             generation = listenGeneration,
         )
-        recordedCurrent = true
-        playedMs = 0L
+        lastFlushedPlayedMs = cumulativeMs
         return flush
+    }
+
+    private fun startOccurrenceLocked(
+        nextKey: String,
+        nextSong: SongsModel?,
+        nextSource: ListenHistory.Source,
+        cleanMediaUri: String,
+        cleanMediaStoreId: Long?,
+        isPlaying: Boolean,
+        isGuest: Boolean,
+        cleanNextOwner: String?,
+        generation: Long,
+    ) {
+        key = nextKey
+        song = nextSong
+        source = nextSource
+        mediaUri = cleanMediaUri
+        mediaStoreId = cleanMediaStoreId
+        val activeItem = nextSong != null && nextKey.isNotBlank()
+        occurrenceId = if (activeItem) nextOccurrenceId() else ""
+        startedAtMs = if (activeItem && isPlaying) currentTimeMillis() else 0L
+        playedMs = 0L
+        lastFlushedPlayedMs = 0L
+        wasGuest = isGuest
+        ownerKey = cleanNextOwner
+        listenGeneration = generation
+        startRecordedCurrent = false
     }
 
     private fun resetStateLocked(nextGeneration: Long) {
@@ -103,14 +146,16 @@ internal class ListenTracker(
         source = ListenHistory.Source.SPOTIFY
         mediaUri = ""
         mediaStoreId = null
+        occurrenceId = ""
+        startedAtMs = 0L
         playedMs = 0L
+        lastFlushedPlayedMs = 0L
         tickAt = 0L
         hasTick = false
         wasPlaying = false
         wasGuest = false
         ownerKey = null
         listenGeneration = nextGeneration
-        recordedCurrent = false
         startRecordedCurrent = false
     }
 
@@ -190,8 +235,10 @@ internal class ListenTracker(
     }
 
     /**
-     * Adds the time played since the last call; a new [nextKey], [isGuest], owner, or an eligible
-     * pause flushes the listen. Late callbacks from retired or older generations are discarded.
+     * Adds monotonic elapsed playing time since the last call (ignoring paused time and seeks).
+     * Flushes a checkpoint on pause once cumulative [playedMs] >= [ListenHistory.MIN_PLAYED_MS],
+     * and replaces that same stable [occurrenceId] checkpoint on subsequent pauses or item/mode/owner
+     * change while preserving the original start timestamp.
      */
     fun update(
         nextKey: String,
@@ -217,59 +264,65 @@ internal class ListenTracker(
             if (hasActive && generation > listenGeneration) {
                 // Generation advanced without an explicit seal: never attribute gap time or carry
                 // state across sessions; flush only already-accumulated eligible time for the old session.
-                val oldFlush = if (!recordedCurrent) buildFlushLocked() else null
+                val oldFlush = buildFlushLocked()
                 if (oldFlush != null) pendingQueue.addLast(oldFlush)
-                key = nextKey
-                song = nextSong
-                source = nextSource
-                this.mediaUri = cleanMediaUri
-                this.mediaStoreId = cleanMediaStoreId
-                playedMs = 0L
+                startOccurrenceLocked(
+                    nextKey = nextKey,
+                    nextSong = nextSong,
+                    nextSource = nextSource,
+                    cleanMediaUri = cleanMediaUri,
+                    cleanMediaStoreId = cleanMediaStoreId,
+                    isPlaying = isPlaying,
+                    isGuest = isGuest,
+                    cleanNextOwner = cleanNextOwner,
+                    generation = generation,
+                )
                 tickAt = now
                 hasTick = true
                 wasPlaying = isPlaying
-                wasGuest = isGuest
-                this.ownerKey = cleanNextOwner
-                listenGeneration = generation
-                recordedCurrent = false
-                startRecordedCurrent = false
                 val startAdded = enqueueStartIfNeededLocked(nextKey, nextSong, nextSource, isPlaying, isGuest, cleanNextOwner, generation)
                 return@synchronized oldFlush != null || startAdded
             }
 
-            if (wasPlaying && hasTick) playedMs += (now - tickAt).coerceAtLeast(0L)
+            if (wasPlaying && hasTick) {
+                val delta = (now - tickAt).coerceAtLeast(0L)
+                playedMs += delta
+            }
             val ownerChanged = !isGuest && !wasGuest && this.ownerKey != null && cleanNextOwner != null && cleanNextOwner != this.ownerKey
             var flush: PendingFlush? = null
             val recordingChanged = this.mediaUri.isNotBlank() && cleanMediaUri.isNotBlank() &&
                 this.mediaUri != cleanMediaUri
-            if (!hasActive || nextKey != key || isGuest != wasGuest || ownerChanged || recordingChanged) {
-                if (hasActive && !recordedCurrent) flush = buildFlushLocked()
-                key = nextKey
-                song = nextSong
-                source = nextSource
-                this.mediaUri = cleanMediaUri
-                this.mediaStoreId = cleanMediaStoreId
-                playedMs = 0L
-                wasGuest = isGuest
-                this.ownerKey = cleanNextOwner
-                listenGeneration = generation
-                recordedCurrent = false
-                startRecordedCurrent = false
+            if (!hasActive || nextKey != key || nextSong == null || isGuest != wasGuest || ownerChanged || recordingChanged) {
+                if (hasActive) flush = buildFlushLocked()
+                startOccurrenceLocked(
+                    nextKey = nextKey,
+                    nextSong = nextSong,
+                    nextSource = nextSource,
+                    cleanMediaUri = cleanMediaUri,
+                    cleanMediaStoreId = cleanMediaStoreId,
+                    isPlaying = isPlaying,
+                    isGuest = isGuest,
+                    cleanNextOwner = cleanNextOwner,
+                    generation = generation,
+                )
             } else {
                 if (this.mediaUri.isBlank() && cleanMediaUri.isNotBlank()) this.mediaUri = cleanMediaUri
                 if (this.mediaStoreId == null && cleanMediaStoreId != null) this.mediaStoreId = cleanMediaStoreId
                 if (!isGuest && this.ownerKey == null && cleanNextOwner != null) {
                     this.ownerKey = cleanNextOwner
                 }
-                if (wasPlaying && !isPlaying && !recordedCurrent && playedMs >= ListenHistory.MIN_PLAYED_MS) {
-                    // Flush eligible listens on pause so the last song of a session is not lost if
-                    // Android terminates the process while paused; [recordedCurrent] prevents double-counting.
+                if (isPlaying && startedAtMs == 0L) {
+                    startedAtMs = currentTimeMillis()
+                }
+                if (wasPlaying && !isPlaying && playedMs >= ListenHistory.MIN_PLAYED_MS && playedMs > lastFlushedPlayedMs) {
+                    // Persist cumulative checkpoint on pause so process death keeps earned listening
+                    // time while later resume + pause/close replaces this same occurrence cleanly.
                     flush = buildFlushLocked()
                 }
             }
             if (flush != null) pendingQueue.addLast(flush)
             val startAdded = enqueueStartIfNeededLocked(nextKey, nextSong, nextSource, isPlaying, isGuest, cleanNextOwner, generation)
-            tickAt = now
+            tickAt = if (hasTick) maxOf(tickAt, now) else now
             hasTick = true
             wasPlaying = isPlaying
             flush != null || startAdded
@@ -310,17 +363,23 @@ internal class ListenTracker(
                 null
             }
             if (flush != null) pendingQueue.addLast(flush)
-            if (!hasActive || listenGeneration <= retiredGeneration) {
-                resetStateLocked(retiredGeneration)
+            if (!flushEligible) {
+                pendingQueue.removeAll { !it.guest && it.generation <= this.cancelledUpToGeneration }
+                pendingStarts.removeAll { !it.guest && it.generation <= this.cancelledUpToGeneration }
             }
+            resetStateLocked(nextGeneration = maxOf(currentGeneration(), retiredGeneration + 1L))
         }
         drainWrites()
     }
 
-    /** Resets in-memory tracking state and drains any queued or in-flight writes without retiring a new generation. */
-    fun resetAndDrain() {
+    /** Drains queued writes and clears current tracking state without retiring future generations (tests). */
+    internal fun resetAndDrain() {
         synchronized(stateLock) {
-            resetStateLocked(currentGeneration())
+            pendingQueue.clear()
+            pendingStarts.clear()
+            retiredGeneration = Long.MIN_VALUE
+            cancelledUpToGeneration = Long.MIN_VALUE
+            resetStateLocked(nextGeneration = currentGeneration())
         }
         drainWrites()
     }
