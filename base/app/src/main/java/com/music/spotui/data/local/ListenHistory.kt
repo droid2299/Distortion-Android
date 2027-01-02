@@ -46,8 +46,8 @@ object ListenHistory {
         val cover: String,
         val playedMs: Long,
         val source: Source,
-        /** Each credited artist on its own, for the top artists; just the line's first one for older listens. */
-        val artists: List<String> = listOf(artist.substringBefore(",").trim()),
+        /** Each credited artist on its own, for the top artists; preserves comma-bearing names when credits are unknown. */
+        val artists: List<String> = artistsOf(artist, emptyList()),
         val spotifyTrackId: String = "",
         /** Additive canonical media URI (e.g. content://media/... or file://...) for local/download listens. */
         val mediaUri: String = "",
@@ -170,7 +170,7 @@ object ListenHistory {
         Listen(
             o.getLong("at"), o.getString("key"), o.getString("title"), artist, o.optString("album"),
             o.optString("cover"), o.getLong("ms"), Source.valueOf(o.optString("src", "SPOTIFY")),
-            artists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()), o.optString("trackId"),
+            artists?.ifEmpty { null } ?: artistsOf(artist, emptyList()), o.optString("trackId"),
             mediaUri = mediaUri,
             mediaStoreId = mediaStoreId,
             occurrenceId = occurrenceId,
@@ -236,7 +236,7 @@ object ListenHistory {
             cover = cover,
             playedMs = playedMs,
             source = source,
-            artists = parsedArtists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()),
+            artists = parsedArtists?.ifEmpty { null } ?: artistsOf(artist, emptyList()),
             spotifyTrackId = trackId,
             mediaUri = mediaUri,
             mediaStoreId = mediaStoreId,
