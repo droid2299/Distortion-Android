@@ -56,6 +56,11 @@ object LocalMixPlayback {
         val normCurrentMedia = com.music.spotui.data.local.TrackIdentity.normalizeMediaUri(currentMediaUri)
         val normTrackMedia = com.music.spotui.data.local.TrackIdentity.normalizeMediaUri(track.mediaUri)
             .ifBlank { track.localTrack?.let(com.music.spotui.data.local.TrackIdentity::mediaUriOf).orEmpty() }
+            .ifBlank {
+                if (track.key.startsWith("local:uri:")) {
+                    com.music.spotui.data.local.TrackIdentity.normalizeMediaUri(track.key.removePrefix("local:uri:"))
+                } else ""
+            }
         if (normCurrentMedia.isNotEmpty() && normTrackMedia.isNotEmpty()) {
             return normCurrentMedia == normTrackMedia
         }

@@ -251,30 +251,35 @@ internal fun ImmersiveDailyMixScreen(
         mutableStateOf<LocalMixPlayback.SpotifySaveOutcome.NeedsUserReconciliation?>(null)
     }
 
+    val cancelPendingPlay = {
+        screenActive = false
+        playJob?.cancel()
+        playJob = null
+    }
+
+    androidx.activity.compose.BackHandler(enabled = true) {
+        cancelPendingPlay()
+        navController.popBackStack()
+    }
+
     androidx.compose.runtime.DisposableEffect(mixId, lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_START,
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
                     screenActive = true
-                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                        saving = false
-                    }
+                    saving = false
                 }
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
                 androidx.lifecycle.Lifecycle.Event.ON_STOP,
                 androidx.lifecycle.Lifecycle.Event.ON_DESTROY -> {
-                    screenActive = false
-                    playJob?.cancel()
-                    playJob = null
+                    cancelPendingPlay()
                 }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            screenActive = false
-            playJob?.cancel()
-            playJob = null
+            cancelPendingPlay()
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
@@ -360,19 +365,17 @@ internal fun ImmersiveDailyMixScreen(
         currentUri = playbackState.currentUri,
         currentMediaUri = playbackState.currentMediaUri,
         onBack = {
-            screenActive = false
-            playJob?.cancel()
-            playJob = null
+            cancelPendingPlay()
             navController.popBackStack()
         },
         onPlay = { index, shuffle ->
-            if (!screenActive || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+            if (!screenActive || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
                 return@ImmersiveDailyMixContent
             }
             playJob?.cancel()
             playJob = scope.launch {
                 val stillActive = {
-                    screenActive && lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+                    screenActive && lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
                 }
                 val result = playMix(
                     context,

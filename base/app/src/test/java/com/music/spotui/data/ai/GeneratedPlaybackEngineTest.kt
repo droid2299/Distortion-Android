@@ -667,6 +667,49 @@ class GeneratedPlaybackEngineTest {
             assertEquals(PlaybackStartResult.Cancelled, deferred.await())
             assertEquals("Disposed/exiting screen must never start playback late", 0, transport.spotifyCalls.size)
             assertNull(GeneratedSessionTracker.activeRevision)
+
+            // Case 3: Cancelling Screen A's earlier play request while Screen B's newer request is suspended
+            // must NOT invalidate Screen B's token.
+            val screenAGate = CompletableDeferred<Unit>()
+            val screenBGate = CompletableDeferred<Unit>()
+            val jobA = launch {
+                GeneratedPlaybackEngine.playWithTransport(
+                    context = null,
+                    mixTitle = "Screen A Mix",
+                    tracks = items,
+                    startIndex = 0,
+                    isGuest = false,
+                    resolveTracks = { screenAGate.await(); listOf(null, null, null) },
+                    transport = transport,
+                    mainDispatcher = Dispatchers.Unconfined,
+                    ackTimeoutMs = 200L,
+                    ackPollIntervalMs = 5L,
+                )
+            }
+            yield()
+            val deferredB = async {
+                GeneratedPlaybackEngine.playWithTransport(
+                    context = null,
+                    mixTitle = "Screen B Mix",
+                    tracks = items,
+                    startIndex = 2,
+                    isGuest = false,
+                    resolveTracks = { screenBGate.await(); listOf(null, null, null) },
+                    transport = transport,
+                    mainDispatcher = Dispatchers.Unconfined,
+                    ackTimeoutMs = 200L,
+                    ackPollIntervalMs = 5L,
+                )
+            }
+            yield()
+            jobA.cancel()
+            screenAGate.complete(Unit)
+            jobA.join()
+            screenBGate.complete(Unit)
+
+            assertTrue("Newer Screen B request must still start after Screen A cancels", deferredB.await() is PlaybackStartResult.Started)
+            assertEquals(1, transport.spotifyCalls.size)
+            assertEquals("spotify:track:row3", transport.spotifyCalls.single().selectedUrl)
         } finally {
             GeneratedSessionTracker.clear()
         }

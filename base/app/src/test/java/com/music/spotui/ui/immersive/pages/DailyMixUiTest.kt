@@ -358,4 +358,106 @@ class DailyMixUiTest {
             GeneratedSessionTracker.clear()
         }
     }
+
+    @Test fun tcReg003B_lifecyclePauseDuringExitTransitionPreventsLateStart() {
+        GeneratedSessionTracker.clear()
+        try {
+            val mix = sampleMix().copy(
+                tracks = listOf(
+                    DailyMixTrack("k1", "Row One", "Coldplay", listOf("Coldplay"), "Parachutes", "", "1234567890123456789011", ListenHistory.Source.SPOTIFY, 5, 10.0),
+                    DailyMixTrack("k2", "Row Two", "Keane", listOf("Keane"), "Hopes", "", "1234567890123456789012", ListenHistory.Source.SPOTIFY, 4, 9.0),
+                    DailyMixTrack("k3", "Row Three", "Muse", listOf("Muse"), "Absolution", "", "1234567890123456789013", ListenHistory.Source.SPOTIFY, 3, 8.0),
+                ),
+            )
+            val resolverEntered = CompletableDeferred<Unit>()
+            val resolverGate = CompletableDeferred<Unit>()
+            var transportStarts = 0
+            val recordingTransport = object : GeneratedPlaybackTransport {
+                override fun playLocal(tracks: List<LocalTrack>, startIndex: Int, mixTitle: String) {
+                    transportStarts++
+                }
+                override fun isLocalConfirmed(mixTitle: String): Boolean = true
+                override fun playSpotify(
+                    context: android.content.Context?,
+                    selectedUrl: String,
+                    contextUri: String,
+                    order: List<String>,
+                    songs: List<SongsModel>,
+                    mixTitle: String,
+                ) {
+                    transportStarts++
+                }
+                override fun isSpotifyConfirmed(selectedUrl: String, mixTitle: String): Boolean = true
+            }
+            val fakeOwner = object : androidx.lifecycle.LifecycleOwner {
+                val registry = androidx.lifecycle.LifecycleRegistry(this)
+                override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+            }
+            rule.runOnUiThread {
+                fakeOwner.registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+            }
+
+            rule.setContent {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.lifecycle.compose.LocalLifecycleOwner provides fakeOwner,
+                ) {
+                    MaterialTheme {
+                        val navController = rememberNavController()
+                        ImmersiveDailyMixScreen(
+                            navController = navController,
+                            mixId = mix.id,
+                            isGuest = false,
+                            initialMix = mix,
+                            playbackUiState = {
+                                DailyMixPlaybackUiState(
+                                    playingNow = false,
+                                    playingHere = false,
+                                    currentUri = "",
+                                )
+                            },
+                            playMix = { c, title, items, startIndex, shuffle, guest, isActive ->
+                                GeneratedPlaybackEngine.playWithTransport(
+                                    context = c,
+                                    mixTitle = title,
+                                    tracks = items,
+                                    startIndex = startIndex,
+                                    shuffle = shuffle,
+                                    isGuest = guest,
+                                    dataSaverActive = false,
+                                    isScreenActive = isActive,
+                                    resolveTracks = {
+                                        resolverEntered.complete(Unit)
+                                        resolverGate.await()
+                                        List(it.size) { null }
+                                    },
+                                    transport = recordingTransport,
+                                    mainDispatcher = Dispatchers.Unconfined,
+                                    ackTimeoutMs = 100L,
+                                    ackPollIntervalMs = 5L,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            // Tap row 3, wait until resolver is awaiting, then simulate NavHost exit transition:
+            // RESUMED -> STARTED (ON_PAUSE) while composable remains mounted during popExit animation!
+            rule.onNodeWithText("Row Three").performClick()
+            rule.waitUntil(timeoutMillis = 2_000L) { resolverEntered.isCompleted }
+            rule.runOnUiThread {
+                fakeOwner.registry.handleLifecycleEvent(androidx.lifecycle.Lifecycle.Event.ON_PAUSE)
+            }
+            rule.waitForIdle()
+
+            // Unblock the slow resolver during the exit animation (before onDispose).
+            resolverGate.complete(Unit)
+            rule.waitForIdle()
+
+            assertEquals("Exiting Daily Mix (ON_PAUSE during NavHost popExit) must never trigger a late start", 0, transportStarts)
+            assertEquals(null, GeneratedSessionTracker.activeRevision)
+        } finally {
+            GeneratedSessionTracker.clear()
+        }
+    }
 }
