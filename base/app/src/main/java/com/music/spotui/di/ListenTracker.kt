@@ -290,7 +290,9 @@ internal class ListenTracker(
             }
             val ownerChanged = !isGuest && !wasGuest && this.ownerKey != null && cleanNextOwner != null && cleanNextOwner != this.ownerKey
             var flush: PendingFlush? = null
-            if (!hasActive || nextKey != key || nextSong == null || isGuest != wasGuest || ownerChanged) {
+            val recordingChanged = this.mediaUri.isNotBlank() && cleanMediaUri.isNotBlank() &&
+                this.mediaUri != cleanMediaUri
+            if (!hasActive || nextKey != key || nextSong == null || isGuest != wasGuest || ownerChanged || recordingChanged) {
                 if (hasActive) flush = buildFlushLocked()
                 startOccurrenceLocked(
                     nextKey = nextKey,
