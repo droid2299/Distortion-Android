@@ -21,4 +21,6 @@
     <string name="ai_dj_preset_morning">Sunday morning chill acoustic</string>
     <string name="ai_dj_preset_throwbacks">Upbeat throwbacks</string>
     <string name="ai_dj_preset_dark_bass">Dark electronic bass</string>
+    <string name="ai_dj_clarify_title">Clarify conflicting cues</string>
+    <string name="ai_dj_constraint_title">Constraint note</string>
 </resources>

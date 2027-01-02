@@ -549,6 +549,80 @@ internal fun ImmersiveAiDjContent(
                                 }
                             }
 
+                            if (result.intent.conflicts.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = scheme.surfaceContainerLowest.copy(alpha = 0.85f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.ai_dj_clarify_title),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = scheme.onSurface,
+                                        )
+                                        result.intent.conflicts.forEach { conflict ->
+                                            Text(
+                                                text = conflict.summary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = scheme.onSurfaceVariant,
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                conflict.options.forEach { option ->
+                                                    Surface(
+                                                        onClick = { onSubmitPrompt(option.suggestedPrompt) },
+                                                        shape = CircleShape,
+                                                        color = scheme.secondaryContainer,
+                                                    ) {
+                                                        Text(
+                                                            text = option.label,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = scheme.onSecondaryContainer,
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (result.constraintNotices.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = scheme.onPrimaryContainer.copy(alpha = 0.08f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.ai_dj_constraint_title),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = scheme.onPrimaryContainer,
+                                        )
+                                        result.constraintNotices.forEach { notice ->
+                                            Text(
+                                                text = notice,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = scheme.onPrimaryContainer.copy(alpha = 0.9f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             // PixelPlayer-inspired Expressive transport bar
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
