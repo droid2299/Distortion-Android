@@ -37,6 +37,41 @@ object AdRecoveryRules {
     }
 
     /**
+     * How [SpotifyPlayer.play] handles an explicit song pick while [_adPlaying] is true (Issue #115).
+     */
+    enum class PickDuringAd {
+        /**
+         * The ad sits on another Connect/Cast device (e.g., a paused CAST_AUDIO speaker):
+         * do NOT trap the user's phone pick behind a foreign ad that may never end; clear the
+         * remote ad hold and play the picked track on this phone.
+         */
+        PLAY_NOW,
+
+        /**
+         * A local ad on this phone is already refused/buffering/paused or past [AD_STUCK_MS]:
+         * keep the pick AND wake the recovery watcher immediately so the stuck ad reloads and
+         * plays the picked track instead of freezing.
+         */
+        WAKE_RECOVERY_AND_HOLD,
+
+        /** An active local ad is progressing normally (or the page only mirrors): wait for it to end. */
+        HOLD_FOR_AD_END,
+    }
+
+    fun pickDuringAd(
+        remoteActive: Boolean,
+        mirroring: Boolean,
+        adBufferingOrPaused: Boolean,
+        adElapsedMs: Long,
+        stuckThresholdMs: Long = SpotifyPlayer.AD_STUCK_MS,
+    ): PickDuringAd = when {
+        mirroring -> PickDuringAd.HOLD_FOR_AD_END
+        remoteActive -> PickDuringAd.PLAY_NOW
+        adBufferingOrPaused || adElapsedMs >= stuckThresholdMs -> PickDuringAd.WAKE_RECOVERY_AND_HOLD
+        else -> PickDuringAd.HOLD_FOR_AD_END
+    }
+
+    /**
      * Whether a song played just before an ad (the ad came in its place) is kept to be played
      * again after the break. Not the mirror's: it sends the local player's song itself, which may
      * be another one by then.
