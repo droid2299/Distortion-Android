@@ -66,7 +66,13 @@ class GeneratedPlaybackEngineTest {
             val token = requireNotNull(engine.spotifyBoundary(last, "", true, 0, 10000, 10000, false))
             assertEquals(token, engine.spotifyBoundary(last, last, true, 10000, 10000, 10000, false))
             assertEquals(listOf(last), engine.remainingSpotifyRun("d")?.map { it.url })
-            engine.nextRequest()
+            val pending = engine.nextRequest()
+            assertEquals(token, engine.sessionToken())
+            assertFalse(engine.currentRequest(pending))
+            assertEquals(token, engine.spotifyBoundary(last, "", true, 0, 10000, 10000, false))
+            engine.beginRun(engine.nextRequest())
+            assertFalse(engine.currentRequest(token))
+            engine.cancelSession()
             assertNull(engine.sessionToken())
             assertNull(engine.spotifyBoundary(last, "", true, 0, 10000, 10000, false))
             engine.cancelSession()
@@ -74,6 +80,24 @@ class GeneratedPlaybackEngineTest {
             assertFalse(engine.currentRequest(token))
         } finally {
             engine.cancelSession()
+        }
+    }
+
+    @Test
+    fun slicedExtensionRunUsesSongIdentityForCursor() {
+        val tracks = listOf(spItem("a"), spItem("b"), spItem("c"), localItem(1))
+        val plan = GeneratedPlaybackEngine.plan(
+            "resume", tracks, 0, tracks.map { it.localTrack }, false,
+        ) as GeneratedPlaybackPlan.MixedQueue
+        val tracker = GeneratedSessionTracker
+        try {
+            tracker.markStarted("resume", plan.sessionRevision, plan, 0, 2)
+            tracker.onSpotifyTransition("spotify:track:b")
+            val songs = requireNotNull(GeneratedPlaybackEngine.remainingSpotifyRun("b"))
+            tracker.onLocalTransition(1, com.music.spotui.extensions.ExtensionAudio.localTrack(songs.last()))
+            assertEquals(2, tracker.activeMixedIndex)
+        } finally {
+            tracker.clear()
         }
     }
 

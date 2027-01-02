@@ -1,5 +1,6 @@
 package com.music.spotui.data.ai
 
+import android.content.Intent
 import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
 import com.music.spotui.data.GuestSession
@@ -30,10 +31,14 @@ class GeneratedRuntimeDeviceTest {
                 }
             }
         }
+        // Android 15 grants audio focus only to a foreground app or playback service.
+        val activity = instrumentation.startActivitySync(
+            Intent(context, app.myspoti.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
         try {
             withContext(Dispatchers.Main) { GuestSession.set(context, true) }
             val items = files.mapIndexed { index, file ->
-                val track = LocalTrack(index + 1L, Uri.fromFile(file), file.name, "", "", 3000L, Uri.EMPTY)
+                val track = LocalTrack(index + 1L, Uri.fromFile(file), file.name, "", "", 6000L, Uri.EMPTY)
                 GeneratedTrackItem(file.name, file.name, "", "", "", localTrack = track)
             } + GeneratedTrackItem("remote", "Remote", "", "", "", spotifyTrackId = "fixture")
             val plan = GeneratedPlaybackEngine.plan(
@@ -41,6 +46,8 @@ class GeneratedRuntimeDeviceTest {
             ) as GeneratedPlaybackPlan.MixedQueue
             val result = GeneratedPlaybackEngine.dispatchMixedEntry(context, plan, 0)
             assertTrue(result.toString(), result.started)
+            val rejected = GeneratedPlaybackEngine.dispatchMixedEntry(context, plan, -1)
+            assertTrue(rejected is PlaybackStartResult.Unavailable)
             withContext(Dispatchers.Main) {
                 withTimeout(15000) {
                     while (GeneratedSessionTracker.activeMixedIndex != 1) delay(25)
@@ -57,6 +64,7 @@ class GeneratedRuntimeDeviceTest {
                 GeneratedPlaybackEngine.cancelSession()
                 LocalPlayer.stop()
                 GuestSession.set(context, guest)
+                activity.finish()
             }
             files.forEach { it.delete() }
         }

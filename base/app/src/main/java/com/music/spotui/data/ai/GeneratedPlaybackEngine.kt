@@ -237,12 +237,13 @@ object GeneratedSessionTracker {
         val plan = activeMixedPlan ?: return
         val index = runStart + offset
         if (offset < 0 || index > activeMixedRunEnd) return
-        val matches = when (val entry = plan.entryAt(index)) {
-            is MixedQueueEntry.Local -> entry.track.uri == track.uri
-            is MixedQueueEntry.Spotify -> LocalPlayer.spotifyIdOf(track) == entry.song.spotifyTrackId
-            null -> false
+        when (val entry = plan.entryAt(index)) {
+            is MixedQueueEntry.Local -> if (entry.track.uri == track.uri) activeMixedIndex = index
+            // Extension fallback can resume halfway through the native run at offset zero.
+            // Spotify IDs are unique within this run, so use identity instead of the offset.
+            is MixedQueueEntry.Spotify -> onSpotifyTransition("spotify:track:" + LocalPlayer.spotifyIdOf(track))
+            null -> return
         }
-        if (matches) activeMixedIndex = index
     }
 
     fun onSpotifyTransition(uri: String) {
@@ -299,7 +300,7 @@ object GeneratedPlaybackEngine {
         confirmedSpotifyUri = null
     }
 
-    internal fun sessionToken(): Long? = activeToken?.takeIf(::currentRequest)
+    internal fun sessionToken(): Long? = activeToken
 
     internal fun remainingSpotifyRun(id: String): List<SongsModel>? {
         val plan = GeneratedSessionTracker.activeMixedPlan ?: return null
@@ -345,7 +346,8 @@ object GeneratedPlaybackEngine {
 
     internal fun nextRequest(): Long = dispatchSeq.incrementAndGet()
 
-    internal fun currentRequest(token: Long) = dispatchSeq.get() == token
+    // A newer selection may still fail validation. Only beginRun replaces the playing queue.
+    internal fun currentRequest(token: Long) = activeToken == token
 
     internal fun matchesPlayback(expected: String, observed: String?, playing: Boolean): Boolean =
         expected.isNotBlank() && playing && expected == observed
@@ -714,7 +716,7 @@ object GeneratedPlaybackEngine {
         end: Int = index,
         launch: () -> Unit,
     ): PlaybackStartResult = withContext(Dispatchers.Main.immediate) {
-        if (!currentRequest(token)) return@withContext PlaybackStartResult.Cancelled
+        if (dispatchSeq.get() != token) return@withContext PlaybackStartResult.Cancelled
         beginRun(token)
         GeneratedSessionTracker.markStarted(title, revision, mixed, index, end)
         try {
