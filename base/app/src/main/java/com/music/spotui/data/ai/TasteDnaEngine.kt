@@ -2,6 +2,11 @@ package com.music.spotui.data.ai
 
 import android.content.Context
 import com.music.spotui.data.local.ListenHistory
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -69,12 +74,106 @@ enum class MatchHeadline {
     FRESH_DISCOVERY,
 }
 
+/**
+ * Session identity for Taste DNA UI & cache isolation (BUG-028).
+ * Any change in guest mode, account owner, or session generation invalidates cached profiles,
+ * pending QR renders, and displayed match results.
+ */
+data class TasteDnaSessionKey(
+    val isGuest: Boolean,
+    val ownerKey: String,
+    val sessionGeneration: Long,
+)
+
+/**
+ * Revision-scoped cache key for on-device Taste DNA loading (BUG-028).
+ * History is loaded once per `(sessionKey, historyRevision)` off the main thread.
+ */
+data class TasteDnaLoadKey(
+    val sessionKey: TasteDnaSessionKey,
+    val historyRevision: Long,
+)
+
 object TasteDnaEngine {
     const val CODE_PREFIX = "DSTDNA1:"
     const val MAX_CODE_LENGTH = 1400
     private const val MAX_ARTISTS = 10
     private const val MAX_NICKNAME_CODE_POINTS = 24
     private const val MAX_ARCHETYPE_CODE_POINTS = 32
+
+    private val cacheLock = Any()
+    private var cacheEpoch = 0L
+    private var cachedLoadKey: TasteDnaLoadKey? = null
+    private var cachedBaseProfile: TasteDnaProfile? = null
+
+    fun cachedFor(key: TasteDnaLoadKey): TasteDnaProfile? = synchronized(cacheLock) {
+        if (cachedLoadKey == key) cachedBaseProfile else null
+    }
+
+    fun clearSessionCache() = synchronized(cacheLock) {
+        cacheEpoch++
+        cachedLoadKey = null
+        cachedBaseProfile = null
+    }
+
+    /**
+     * Copies only [TasteDnaProfile.nickname] without reloading history or re-aggregating listens (BUG-028).
+     */
+    fun withNickname(
+        profile: TasteDnaProfile,
+        nickname: String,
+        isGuest: Boolean,
+    ): TasteDnaProfile {
+        val fallback = if (isGuest) "Guest Listener" else "Distortion Listener"
+        val clean = cleanBoundedText(nickname, MAX_NICKNAME_CODE_POINTS, fallback)
+        return if (profile.nickname == clean) profile else profile.copy(nickname = clean)
+    }
+
+    /**
+     * Loads listen history once per [key] on [ioDispatcher] and aggregates Taste DNA on
+     * [computeDispatcher] so neither disk I/O nor aggregation ever runs on the main thread (BUG-028).
+     */
+    suspend fun loadForSession(
+        key: TasteDnaLoadKey,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+        historyLoader: suspend (Boolean) -> List<ListenHistory.Listen> = { guest ->
+            runCatching { if (guest) ListenHistory.allGuest() else ListenHistory.all() }.getOrDefault(emptyList())
+        },
+        featureLookup: (String, String) -> AudioProfile? = { trackKey, spotifyId ->
+            LocalAudioFeatureIndex.lookup(trackKey = trackKey, spotifyTrackId = spotifyId)
+        },
+    ): TasteDnaProfile {
+        val startEpoch = synchronized(cacheLock) {
+            if (cachedLoadKey == key) cachedBaseProfile?.let { return it }
+            cacheEpoch
+        }
+        currentCoroutineContext().ensureActive()
+        val listens = withContext(ioDispatcher) {
+            currentCoroutineContext().ensureActive()
+            historyLoader(key.sessionKey.isGuest)
+        }
+        currentCoroutineContext().ensureActive()
+        val defaultName = if (key.sessionKey.isGuest) "Guest Listener" else "Distortion Listener"
+        val profile = withContext(computeDispatcher) {
+            currentCoroutineContext().ensureActive()
+            computeDna(
+                listens = listens,
+                nickname = defaultName,
+                zoneId = zoneId,
+                featureLookup = featureLookup,
+            )
+        }
+        currentCoroutineContext().ensureActive()
+        synchronized(cacheLock) {
+            if (cacheEpoch == startEpoch) {
+                cachedLoadKey = key
+                cachedBaseProfile = profile
+            }
+        }
+        return profile
+    }
 
     /**
      * Strips unpaired UTF-16 surrogates and caps [text] to at most [maxCodePoints] whole Unicode

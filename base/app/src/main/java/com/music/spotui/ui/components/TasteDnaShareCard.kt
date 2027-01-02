@@ -16,7 +16,11 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.music.spotui.data.ai.TasteDnaProfile
 import com.music.spotui.data.ai.TasteMatchResult
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -58,6 +62,26 @@ object TasteDnaShareCard {
                 setPixels(pixels, 0, w, 0, 0, w, h)
             }
         }.getOrNull()
+    }
+
+    /**
+     * Generates a QR bitmap off the UI thread on [dispatcher], honouring coroutine cancellation so
+     * superseded keystroke or session renders never publish or leak native bitmap memory (BUG-028).
+     */
+    suspend fun renderQrBitmapAsync(
+        content: String,
+        sizePx: Int = 512,
+        fgColor: Int = Color.BLACK,
+        bgColor: Int = Color.WHITE,
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    ): Bitmap? = withContext(dispatcher) {
+        currentCoroutineContext().ensureActive()
+        val bmp = renderQrBitmap(content, sizePx, fgColor, bgColor) ?: return@withContext null
+        if (!currentCoroutineContext().isActive) {
+            bmp.recycle()
+            currentCoroutineContext().ensureActive()
+        }
+        bmp
     }
 
     suspend fun shareDna(
