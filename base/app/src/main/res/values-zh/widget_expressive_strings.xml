@@ -14,4 +14,5 @@
     <string name="widget_tile_wrapped_sub">听歌故事</string>
     <string name="widget_tile_eq">Auto-EQ</string>
     <string name="widget_tile_eq_sub">音效与空间感</string>
+    <string name="widget_route_unavailable">无法打开该小组件快捷方式</string>
 </resources>

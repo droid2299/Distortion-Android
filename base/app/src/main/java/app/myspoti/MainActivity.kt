@@ -98,12 +98,13 @@ class MainActivity : AppCompatActivity() {
     private var pipSong by mutableStateOf(false)
     private var pipReceiver: android.content.BroadcastReceiver? = null
     private var pipWatch: kotlinx.coroutines.Job? = null
+    private var activeWidgetIntentToken: String? = null
     private val prefs get() = getSharedPreferences("myspoti_prefs", Context.MODE_PRIVATE)
     private val tv by lazy { com.music.spotui.ui.tv.Tv.isTv(this) }
 
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeWidgetIntentToken = savedInstanceState?.getString(STATE_WIDGET_INTENT_TOKEN)
         // Edge to edge on every Android version (15+ enforces it, 14 and older do not): the pages draw
         // under the status bar and handle its inset, otherwise a band of the window's colour sits
         // above their gradient on 14 and older.
@@ -125,12 +126,16 @@ class MainActivity : AppCompatActivity() {
                         requestedOrientation = orientationFor(config)
                     }
                     androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
+                        val widgetNavigationReady = !showingLogin && !inPip && !connecting
                         when {
                             signedIn && setupNeeded -> com.music.spotui.ui.screens.SetupScreen(
                                 onDone = { setupNeeded = false },
                             )
-                            signedIn -> if (tv) com.music.spotui.ui.tv.TvApp() else App()
-                            com.music.spotui.data.GuestSession.active -> com.music.spotui.ui.screens.GuestScreen(onLogin = { showLogin() })
+                            signedIn -> if (tv) com.music.spotui.ui.tv.TvApp() else App(widgetNavigationReady = widgetNavigationReady)
+                            com.music.spotui.data.GuestSession.active -> com.music.spotui.ui.screens.GuestScreen(
+                                onLogin = { showLogin() },
+                                widgetNavigationReady = widgetNavigationReady,
+                            )
                             connecting -> ConnectingScreen()
                             else -> WelcomeScreen(onLogin = { showLogin() }, onGuest = { enterGuest() })
                         }
@@ -314,8 +319,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        activeWidgetIntentToken?.let { outState.putString(STATE_WIDGET_INTENT_TOKEN, it) }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handle(intent)
     }
 
@@ -348,6 +359,10 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         pipReceiver?.let { runCatching { unregisterReceiver(it) } }
         pipReceiver = null
+        if (isFinishing && !isChangingConfigurations) {
+            activeWidgetIntentToken?.let { com.music.spotui.widget.WidgetRoutes.clearForIntentToken(it) }
+            activeWidgetIntentToken = null
+        }
         // The process-wide WebView lives in this activity's root while attached:
         // detach it, or view.parent -> root keeps the destroyed activity (and its
         // whole view tree) alive for the rest of the playback session.
@@ -423,6 +438,8 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             com.music.spotui.di.SessionActions.signedOut.collect { out ->
                 if (out && signedIn) {
+                    com.music.spotui.widget.WidgetRoutes.clear()
+                    activeWidgetIntentToken = null
                     signedIn = false
                     showingLogin = true
                     MyspotiRuntime.host.attach(root, visible = true)
@@ -441,6 +458,8 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             com.music.spotui.di.SessionActions.switching.collect { on ->
                 if (!on) return@collect
+                com.music.spotui.widget.WidgetRoutes.clear()
+                activeWidgetIntentToken = null
                 signedIn = false
                 showingLogin = false
                 loginProblem = false
@@ -611,8 +630,26 @@ class MainActivity : AppCompatActivity() {
     /** Spotify links (open.spotify.com/...) play their item; voice search plays its best match. */
     private fun handle(intent: Intent?) {
         intent ?: return
-        intent.getStringExtra(com.music.spotui.widget.WidgetRoutes.EXTRA_WIDGET_ROUTE)?.let { raw ->
-            if (com.music.spotui.widget.WidgetRoutes.dispatch(raw)) return
+        when (val outcome = com.music.spotui.widget.WidgetRoutes.handleIntent(intent)) {
+            is com.music.spotui.widget.WidgetIntentOutcome.Dispatched -> {
+                activeWidgetIntentToken = outcome.request.intentToken
+                return
+            }
+            is com.music.spotui.widget.WidgetIntentOutcome.RejectedInvalid -> {
+                runCatching { Logbook.log("widget route rejected: ${outcome.rawRoute.orEmpty()}") }
+                return
+            }
+            is com.music.spotui.widget.WidgetIntentOutcome.IgnoredDuplicate -> {
+                return
+            }
+            com.music.spotui.widget.WidgetIntentOutcome.NotWidgetIntent -> {
+                if (intent.action == Intent.ACTION_VIEW ||
+                    intent.action == android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH
+                ) {
+                    activeWidgetIntentToken?.let { com.music.spotui.widget.WidgetRoutes.clearForIntentToken(it) }
+                    activeWidgetIntentToken = null
+                }
+            }
         }
         when (intent.action) {
             Intent.ACTION_VIEW -> {
@@ -648,6 +685,10 @@ class MainActivity : AppCompatActivity() {
     private fun spotifyUri(link: String): String? {
         val m = Regex("(?:open|www|play)\\.spotify\\.com/(?:intl-[a-z-]+/)?(track|album|playlist|artist|show|episode)/([A-Za-z0-9]{22})").find(link) ?: return null
         return "spotify:${m.groupValues[1]}:${m.groupValues[2]}"
+    }
+
+    private companion object {
+        private const val STATE_WIDGET_INTENT_TOKEN = "widget_active_intent_token"
     }
 }
 
