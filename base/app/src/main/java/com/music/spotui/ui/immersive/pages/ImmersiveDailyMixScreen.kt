@@ -164,6 +164,7 @@ internal fun ImmersiveDailyMixScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var unavailable by remember(mixId) { mutableStateOf<Set<String>>(emptySet()) }
     var playJob by remember(mixId) { mutableStateOf<Job?>(null) }
     var mix by remember(mixId) { mutableStateOf(DailyMixStore.find(mixId)) }
     LaunchedEffect(mixId, isGuest) {
@@ -297,6 +298,7 @@ internal fun ImmersiveDailyMixScreen(
         playingHere = playingHere,
         currentUri = nowPlaying.uri,
         onBack = { navController.popBackStack() },
+        unavailableKeys = unavailable,
         onPlay = { index, shuffle ->
             playJob?.cancel()
             playJob = scope.launch {
@@ -309,7 +311,8 @@ internal fun ImmersiveDailyMixScreen(
                     isGuest = isGuest,
                 )
                 when (result) {
-                    is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
+                    is PlaybackStartResult.Started -> unavailable = result.unavailableKeys.toSet()
+                    PlaybackStartResult.Cancelled -> Unit
                     PlaybackStartResult.BlockedDataSaver ->
                         Toast.makeText(context, R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
                     is PlaybackStartResult.Unavailable, is PlaybackStartResult.TimedOut, is PlaybackStartResult.Failed ->
@@ -362,6 +365,7 @@ internal fun ImmersiveDailyMixContent(
     onSaveLocal: () -> Unit,
     onSaveSpotify: (() -> Unit)?,
     saving: Boolean = false,
+    unavailableKeys: Set<String> = emptySet(),
 ) {
     val scheme = MaterialTheme.colorScheme
     var showWhy by remember(mix.id) { mutableStateOf(false) }
@@ -563,7 +567,9 @@ internal fun ImmersiveDailyMixContent(
                     track.mediaStoreId?.let { currentUri == "local:$it" } == true ||
                     track.localTrack?.let { currentUri == "local:${it.id}" } == true)
                 ImmersiveSongRow(
-                    song = song,
+                    song = if (track.key in unavailableKeys) {
+                        song.copy(singer = stringResource(R.string.ai_mix_play_failed))
+                    } else song,
                     playing = isCurrent && playingNow,
                     current = isCurrent,
                     onClick = { onPlay(index, false) },

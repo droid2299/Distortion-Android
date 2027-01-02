@@ -27,6 +27,122 @@ class GeneratedPlaybackEngineTest {
         GeneratedTrackItem(key = "local:$id", title = title, artist = "Artist", album = "Album", coverUri = "", localTrack = local(id, title))
 
     @Test
+    fun startupNeedsMatchingPlayingMediaAndLiveSession() {
+        val engine = GeneratedPlaybackEngine
+        assertFalse(engine.matchesPlayback("a", "a", false))
+        assertFalse(engine.matchesPlayback("a", "b", true))
+        assertFalse(engine.matchesPlayback("a", null, true))
+        assertTrue(engine.matchesPlayback("a", "a", true))
+        GeneratedSessionTracker.clear()
+        assertFalse(GeneratedSessionTracker.isRevisionActive("mix", listOf("a"), true, "mix", "", "") { "" })
+    }
+
+    @Test
+    fun automaticTransitionsDriveBothDirectionsAndOnlyBridgeCompletedRuns() {
+        val tracks = listOf(localItem(1), localItem(2), spItem("c"), spItem("d"), localItem(5))
+        val plan = GeneratedPlaybackEngine.plan(
+            "mix", tracks, 0, tracks.map { it.localTrack }, false,
+        ) as GeneratedPlaybackPlan.MixedQueue
+        val tracker = GeneratedSessionTracker
+        val engine = GeneratedPlaybackEngine
+        try {
+            engine.beginRun(engine.nextRequest())
+            tracker.markStarted("mix", plan.sessionRevision, plan, 0, 1)
+            tracker.onLocalTransition(1, local(2))
+            assertEquals(1, tracker.activeMixedIndex)
+            assertEquals(2, plan.nextIndex(tracker.activeMixedIndex))
+            assertEquals(0, plan.previousIndex(tracker.activeMixedIndex))
+            tracker.onLocalTransition(0, local(99))
+            assertEquals(1, tracker.activeMixedIndex)
+            tracker.markStarted("mix", plan.sessionRevision, plan, 2, 3)
+            engine.onSpotifyState("spotify:track:d", false, true)
+            assertEquals(2, tracker.activeMixedIndex)
+            engine.onSpotifyState("spotify:track:d", false, false)
+            assertEquals(3, tracker.activeMixedIndex)
+            assertEquals(4, plan.nextIndex(tracker.activeMixedIndex))
+            assertEquals(2, plan.previousIndex(tracker.activeMixedIndex))
+            val last = "spotify:track:d"
+            assertNull(engine.spotifyBoundary(last, last, true, 9000, 10000, 10000, false))
+            val token = requireNotNull(engine.spotifyBoundary(last, "", true, 0, 10000, 10000, false))
+            assertEquals(token, engine.spotifyBoundary(last, last, true, 10000, 10000, 10000, false))
+            assertEquals(listOf(last), engine.remainingSpotifyRun("d")?.map { it.url })
+            val pending = engine.nextRequest()
+            assertEquals(token, engine.sessionToken())
+            assertTrue(engine.currentRequest(token))
+            assertEquals(token, engine.spotifyBoundary(last, "", true, 0, 10000, 10000, false))
+            engine.beginRun(pending)
+            assertFalse(engine.currentRequest(token))
+            engine.cancelSession()
+            assertNull(engine.sessionToken())
+            assertNull(engine.spotifyBoundary(last, "", true, 0, 10000, 10000, false))
+            engine.cancelSession()
+            assertNull(tracker.activeMixedPlan)
+            assertFalse(engine.currentRequest(token))
+        } finally {
+            engine.cancelSession()
+        }
+    }
+
+    @Test
+    fun automaticTransitionAndTimeoutPreservePendingSelectionButLogoutCancelsIt() {
+        val engine = GeneratedPlaybackEngine
+        try {
+            val first = engine.nextRequest()
+            val playing = requireNotNull(engine.beginRun(first))
+            val pending = engine.nextRequest()
+            assertNull(engine.beginRun(first))
+            val continuation = requireNotNull(engine.beginRun(pending))
+            assertFalse(engine.currentRequest(playing))
+            assertTrue(engine.currentRequest(continuation))
+            engine.endRun()
+            assertNull(engine.sessionToken())
+            assertTrue(engine.beginRun(pending) != null)
+            engine.cancelSession()
+            assertNull(engine.beginRun(pending))
+        } finally {
+            engine.cancelSession()
+        }
+    }
+
+    @Test
+    fun slicedExtensionRunUsesSongIdentityForCursor() {
+        val tracks = listOf(spItem("a"), spItem("b"), spItem("c"), localItem(1))
+        val plan = GeneratedPlaybackEngine.plan(
+            "resume", tracks, 0, tracks.map { it.localTrack }, false,
+        ) as GeneratedPlaybackPlan.MixedQueue
+        val tracker = GeneratedSessionTracker
+        try {
+            tracker.markStarted("resume", plan.sessionRevision, plan, 0, 2)
+            tracker.onSpotifyTransition("spotify:track:b")
+            val songs = requireNotNull(GeneratedPlaybackEngine.remainingSpotifyRun("b"))
+            tracker.onLocalTransition(1, local(99)) { songs.last().spotifyTrackId }
+            assertEquals(2, tracker.activeMixedIndex)
+        } finally {
+            tracker.clear()
+        }
+    }
+
+    @Test
+    fun repeatedSpotifyOccurrenceStartsANewNativeRun() {
+        val tracks = listOf(spItem("a"), spItem("b"), spItem("a"), localItem(1))
+        val plan = GeneratedPlaybackEngine.plan(
+            "repeat", tracks, 0, tracks.map { it.localTrack }, false,
+        ) as GeneratedPlaybackPlan.MixedQueue
+        assertEquals(1, GeneratedPlaybackEngine.contiguousRunEnd(plan, 0))
+        assertEquals(2, GeneratedPlaybackEngine.contiguousRunEnd(plan, 2))
+    }
+
+    @Test
+    fun spotifyOnlyQueueRetainsUnavailableSiblingKeys() {
+        val missing = localItem(2).copy(localTrack = null)
+        val plan = GeneratedPlaybackEngine.plan(
+            "mix", listOf(spItem("a"), missing, spItem("c")), 2, listOf(null, null, null), false,
+        ) as GeneratedPlaybackPlan.SpotifyQueue
+        assertEquals(listOf(missing.key), plan.unavailableKeys)
+        assertEquals("spotify:track:c", plan.selected.url)
+    }
+
+    @Test
     fun arch001_goldenTraceParityAcrossDailyMixVibeFlowMoodsAndAiDj() {
         val daily = listOf("a", "b", "c").map { id ->
             DailyMixTrack(id, "Title $id", "Artist", listOf("Artist"), "Album", "", id, ListenHistory.Source.SPOTIFY, 1, 1.0)

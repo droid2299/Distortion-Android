@@ -258,7 +258,7 @@ object ExtensionAudio {
      */
     suspend fun playList(
         songs: List<SongsModel>, picked: SongsModel, context: String, shuffle: Boolean, contextUri: String = "",
-        isLatest: () -> Boolean = { true }, startMs: Long = 0L,
+        isLatest: () -> Boolean = { true }, startMs: Long = 0L, generatedToken: Long? = null,
     ): Boolean {
         if (picked.spotifyTrackId.isBlank() || !Extensions.hasAudioSource()) return false
         // Another Spotify Connect device plays: the song goes there, played by Spotify.
@@ -310,7 +310,12 @@ object ExtensionAudio {
         val tracks = withContext(Dispatchers.Default) { list.map(::localTrack) }
         return withContext(Dispatchers.Main) {
             isLatest().also {
-                if (it) LocalPlayer.play(tracks, at, shuffle = shuffle, context = context, contextUri = contextUri, startMs = startMs, continues = !com.music.spotui.data.GuestSession.active)
+                if (it) LocalPlayer.play(
+                    tracks, at, shuffle = shuffle, context = context, contextUri = contextUri,
+                    startMs = startMs,
+                    continues = generatedToken == null && !com.music.spotui.data.GuestSession.active,
+                    generatedToken = generatedToken,
+                )
                 else app.myspoti.host.android.Logbook.log("audio: ${picked.title} answered after a newer pick, not played")
             }
         }
@@ -331,13 +336,13 @@ object ExtensionAudio {
      */
     suspend fun route(
         trackId: String, songs: List<SongsModel>?, context: String, shuffle: Boolean, contextUri: String,
-        isLatest: () -> Boolean = { true }, shown: (SongsModel) -> Unit = {}, startMs: Long = 0L,
+        isLatest: () -> Boolean = { true }, shown: (SongsModel) -> Unit = {}, startMs: Long = 0L, generatedToken: Long? = null,
     ): Boolean {
         val list = AudioRoute.songsFor(trackId, songs) { lookup(trackId) }
             ?: run { app.myspoti.host.android.Logbook.log("audio: $trackId not found on Spotify, the extensions are not asked"); return false }
         val picked = list.first { it.spotifyTrackId == trackId }
         if (songs?.any { it.spotifyTrackId == trackId } != true) shown(picked)
-        return playList(list, picked, context, shuffle, contextUri, isLatest, startMs)
+        return playList(list, picked, context, shuffle, contextUri, isLatest, startMs, generatedToken)
     }
 
     /**
