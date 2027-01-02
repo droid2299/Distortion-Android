@@ -980,8 +980,19 @@ object SongPlayer {
         source: com.music.spotui.data.local.ListenHistory.Source,
         isPlaying: Boolean,
         generation: Long = SessionActions.generation,
+        mediaUri: String = "",
+        mediaStoreId: Long? = null,
     ) {
-        listenTracker.update(key, song, source, isPlaying, com.music.spotui.data.GuestSession.active, generation = generation)
+        listenTracker.update(
+            nextKey = key,
+            nextSong = song,
+            nextSource = source,
+            isPlaying = isPlaying,
+            isGuest = com.music.spotui.data.GuestSession.active,
+            generation = generation,
+            mediaUri = mediaUri,
+            mediaStoreId = mediaStoreId,
+        )
     }
 
     /**
@@ -3238,7 +3249,17 @@ object SongPlayer {
             ConnectMirror.onLocal(t, isPlaying, pos, dur)
             val source = if (t.uri.scheme == "file") com.music.spotui.data.local.ListenHistory.Source.DOWNLOAD
                 else com.music.spotui.data.local.ListenHistory.Source.LOCAL
-            trackListen("local:${t.id}", song, source, isPlaying, callbackGeneration)
+            val mediaUri = com.music.spotui.data.local.TrackIdentity.mediaUriOf(t)
+            val mediaStoreId = com.music.spotui.data.local.TrackIdentity.mediaStoreIdOf(t)
+            trackListen(
+                key = "local:${t.id}",
+                song = song,
+                source = source,
+                isPlaying = isPlaying,
+                generation = callbackGeneration,
+                mediaUri = mediaUri,
+                mediaStoreId = mediaStoreId,
+            )
             // An extension's stream or a download (it has a Spotify id): kept to come back to at launch.
             if (likeUri != null) {
                 val rest = LocalPlayer.upcoming().map { localSong(it.second) }.filter { it.spotifyTrackId.isNotBlank() }

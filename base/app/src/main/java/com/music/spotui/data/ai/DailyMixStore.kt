@@ -13,7 +13,9 @@ import com.music.spotui.data.GuestSession
 import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.LocalPlaylists
 import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.local.TrackIdentity
 import com.music.spotui.di.SessionActions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +39,7 @@ object DailyMixStore {
         val slot: DaySlot,
         val historyRevision: Long,
         val guestRecentUris: List<String>,
+        val hasAudioPermission: Boolean,
     )
 
     private val mutableSnapshot = MutableStateFlow<DailyMixSnapshot?>(null)
@@ -65,6 +68,7 @@ object DailyMixStore {
             if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
         }
         val guestRecent = if (isGuest) GuestListening.recent.value else emptyList()
+        val hasAudioPermission = LocalMusic.hasPermission(context)
         val key = CacheKey(
             isGuest = isGuest,
             sessionGen = startSessionGen,
@@ -72,17 +76,25 @@ object DailyMixStore {
             slot = slot,
             historyRevision = historyRevision,
             guestRecentUris = guestRecent.map { it.uri.toString() },
+            hasAudioPermission = hasAudioPermission,
         )
         val cached = mutableSnapshot.value
         if (!force && cached != null && lastKey == key) return cached
 
-        val localTracks = withContext(Dispatchers.IO) {
-            val fromDevice = if (LocalMusic.hasPermission(context)) {
+        val (localTracks, identityContext) = withContext(Dispatchers.IO) {
+            LocalPlaylists.init(context)
+            val fromDevice = if (hasAudioPermission) {
                 runCatching { LocalMusic.tracks(context) }.getOrDefault(emptyList())
             } else {
                 emptyList()
             }
-            (guestRecent + fromDevice).distinctBy { it.id }
+            val merged = (fromDevice + guestRecent).distinctBy { TrackIdentity.canonicalKeyOf(it) }
+            val playlistItems = LocalPlaylists.allItemsSnapshot(includeAdditions = !isGuest)
+            merged to TrackIdentity.ResolutionContext(
+                localTracks = merged,
+                playlistItems = playlistItems,
+                hasAudioPermission = hasAudioPermission,
+            )
         }
         val computed = withContext(Dispatchers.Default) {
             DailyMixEngine.generate(
@@ -91,6 +103,7 @@ object DailyMixStore {
                 nowMs = nowMs,
                 featureLookup = featureLookup,
                 guestSupplement = localTracks,
+                identityContext = identityContext,
             )
         }
         synchronized(publishLock) {

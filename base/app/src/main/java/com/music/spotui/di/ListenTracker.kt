@@ -49,6 +49,8 @@ internal class ListenTracker(
     private var key = ""
     private var song: SongsModel? = null
     private var source = ListenHistory.Source.SPOTIFY
+    private var mediaUri = ""
+    private var mediaStoreId: Long? = null
     private var playedMs = 0L
     private var tickAt = 0L
     private var hasTick = false
@@ -83,6 +85,8 @@ internal class ListenTracker(
                 source = source,
                 artists = ListenHistory.artistsOf(s.singer, s.artistIds),
                 spotifyTrackId = s.spotifyTrackId,
+                mediaUri = mediaUri,
+                mediaStoreId = mediaStoreId,
             ),
             guest = wasGuest,
             ownerKey = resolvedOwner,
@@ -97,6 +101,8 @@ internal class ListenTracker(
         key = ""
         song = null
         source = ListenHistory.Source.SPOTIFY
+        mediaUri = ""
+        mediaStoreId = null
         playedMs = 0L
         tickAt = 0L
         hasTick = false
@@ -195,6 +201,8 @@ internal class ListenTracker(
         isGuest: Boolean,
         generation: Long = currentGeneration(),
         ownerKey: String? = if (isGuest) null else currentOwnerKey(),
+        mediaUri: String = "",
+        mediaStoreId: Long? = null,
     ) {
         val hasPending: Boolean = synchronized(stateLock) {
             if (generation <= retiredGeneration) return
@@ -203,6 +211,8 @@ internal class ListenTracker(
 
             val now = elapsedRealtime()
             val cleanNextOwner = if (isGuest) null else ownerKey?.trim()?.ifBlank { null }
+            val cleanMediaUri = mediaUri.trim()
+            val cleanMediaStoreId = mediaStoreId?.takeIf { it >= 0L }
 
             if (hasActive && generation > listenGeneration) {
                 // Generation advanced without an explicit seal: never attribute gap time or carry
@@ -212,6 +222,8 @@ internal class ListenTracker(
                 key = nextKey
                 song = nextSong
                 source = nextSource
+                this.mediaUri = cleanMediaUri
+                this.mediaStoreId = cleanMediaStoreId
                 playedMs = 0L
                 tickAt = now
                 hasTick = true
@@ -233,6 +245,8 @@ internal class ListenTracker(
                 key = nextKey
                 song = nextSong
                 source = nextSource
+                this.mediaUri = cleanMediaUri
+                this.mediaStoreId = cleanMediaStoreId
                 playedMs = 0L
                 wasGuest = isGuest
                 this.ownerKey = cleanNextOwner
@@ -240,6 +254,8 @@ internal class ListenTracker(
                 recordedCurrent = false
                 startRecordedCurrent = false
             } else {
+                if (this.mediaUri.isBlank() && cleanMediaUri.isNotBlank()) this.mediaUri = cleanMediaUri
+                if (this.mediaStoreId == null && cleanMediaStoreId != null) this.mediaStoreId = cleanMediaStoreId
                 if (!isGuest && this.ownerKey == null && cleanNextOwner != null) {
                     this.ownerKey = cleanNextOwner
                 }

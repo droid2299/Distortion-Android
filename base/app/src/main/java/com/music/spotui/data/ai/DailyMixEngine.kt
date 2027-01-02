@@ -2,6 +2,7 @@ package com.music.spotui.data.ai
 
 import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.local.TrackIdentity
 import com.music.spotui.data.local.spotifyId
 import java.time.DayOfWeek
 import java.time.Instant
@@ -45,6 +46,8 @@ data class DailyMixTrack(
     val score: Double,
     val audio: AudioProfile? = null,
     val localTrack: LocalTrack? = null,
+    val mediaUri: String = "",
+    val mediaStoreId: Long? = null,
 )
 
 /** One generated on-device mix (either the shifting Daylist or Daily Mix 1..6). */
@@ -105,32 +108,34 @@ object DailyMixEngine {
         featureLookup: (trackKey: String, spotifyTrackId: String, localTrack: LocalTrack?) -> AudioProfile? = { _, _, _ -> null },
         guestSupplement: List<LocalTrack> = emptyList(),
         copyEngine: OnDeviceCopyEngine = LocalInsightCopyEngine,
+        identityContext: TrackIdentity.ResolutionContext = TrackIdentity.ResolutionContext(localTracks = guestSupplement),
     ): DailyMixSnapshot {
         val zonedNow = Instant.ofEpochMilli(nowMs).atZone(zone)
         val today = zonedNow.toLocalDate()
         val currentSlot = DaySlot.ofHour(zonedNow.hour)
         val isWeekend = zonedNow.dayOfWeek == DayOfWeek.SATURDAY || zonedNow.dayOfWeek == DayOfWeek.SUNDAY
-        val localByKey = guestSupplement.associateBy { "local:${it.id}" }
-        val localBySpotifyId = guestSupplement
-            .mapNotNull { t ->
-                val id = if (t.uri.scheme == "myspoti-ext") t.uri.lastPathSegment.orEmpty() else ""
-                id.takeIf { it.isNotBlank() }?.let { it to t }
-            }
-            .toMap()
 
-        // Group listens by canonical track identity so Spotify + downloads of the same song unify cleanly.
+        // Group listens by canonical recording identity so playlist occurrences, MediaStore plays,
+        // and Spotify/download listens of the same recording unify cleanly without inferring by title.
         val grouped = LinkedHashMap<String, MutableList<ListenHistory.Listen>>()
+        val normalizedByCanonical = LinkedHashMap<String, TrackIdentity.NormalizedListenIdentity>()
         for (listen in listens) {
             if (listen.title.isBlank()) continue
-            val canonical = canonicalTrackKey(listen)
-            grouped.getOrPut(canonical) { mutableListOf() }.add(listen)
+            val norm = TrackIdentity.normalizeListen(listen, identityContext)
+            grouped.getOrPut(norm.canonicalKey) { mutableListOf() }.add(listen)
+            val prev = normalizedByCanonical[norm.canonicalKey]
+            if (prev == null || (prev.mediaUri.isBlank() && norm.mediaUri.isNotBlank()) || (prev.mediaStoreId == null && norm.mediaStoreId != null)) {
+                normalizedByCanonical[norm.canonicalKey] = norm
+            }
         }
 
         // In Guest mode, if ListenHistory is still sparse (< 6 distinct tracks), fold in recent LocalTracks
         // so signed-out users immediately see playable on-device mixes from their recent sessions.
         if (isGuest && grouped.size < MIN_TRACKS_FOR_CLUSTERS && guestSupplement.isNotEmpty()) {
             guestSupplement.forEachIndexed { idx, track ->
-                val spId = if (track.uri.scheme == "myspoti-ext") track.uri.lastPathSegment.orEmpty() else ""
+                val rawUri = runCatching { track.uri.toString() }.getOrDefault("")
+                if (!identityContext.hasAudioPermission && TrackIdentity.requiresAudioPermission(rawUri)) return@forEachIndexed
+                val spId = TrackIdentity.spotifyIdFromUri(rawUri)
                 val synthetic = ListenHistory.Listen(
                     atMs = nowMs - (idx + 1) * 4 * 3_600_000L,
                     key = "local:${track.id}",
@@ -142,10 +147,13 @@ object DailyMixEngine {
                     source = if (track.uri.scheme == "file") ListenHistory.Source.DOWNLOAD else ListenHistory.Source.LOCAL,
                     artists = listOf(track.artist.substringBefore(",").trim()).filter { it.isNotBlank() },
                     spotifyTrackId = spId,
+                    mediaUri = TrackIdentity.mediaUriOf(track),
+                    mediaStoreId = TrackIdentity.mediaStoreIdOf(track),
                 )
-                val canonical = canonicalTrackKey(synthetic)
-                if (!grouped.containsKey(canonical)) {
-                    grouped[canonical] = mutableListOf(synthetic)
+                val norm = TrackIdentity.normalizeListen(synthetic, identityContext)
+                if (!grouped.containsKey(norm.canonicalKey)) {
+                    grouped[norm.canonicalKey] = mutableListOf(synthetic)
+                    normalizedByCanonical[norm.canonicalKey] = norm
                 }
             }
         }
@@ -164,8 +172,19 @@ object DailyMixEngine {
         // Build per-track profiles & affinity scores.
         val trackProfiles = grouped.entries.map { (canonical, events) ->
             val latest = events.maxBy { it.atMs }
-            val spId = events.firstNotNullOfOrNull { it.spotifyId().takeIf(String::isNotBlank) }.orEmpty()
-            val local = localByKey[latest.key] ?: localBySpotifyId[spId]
+            val norm = normalizedByCanonical[canonical] ?: TrackIdentity.normalizeListen(latest, identityContext)
+            val spId = events.firstNotNullOfOrNull { it.spotifyId().takeIf(String::isNotBlank) }
+                ?: norm.spotifyTrackId
+            val resolvedUri = events.lastOrNull { it.mediaUri.isNotBlank() }?.mediaUri?.let(TrackIdentity::normalizeMediaUri)
+                ?.takeIf { it.isNotBlank() } ?: norm.mediaUri
+            val resolvedMsId = events.lastOrNull { it.mediaStoreId != null }?.mediaStoreId ?: norm.mediaStoreId
+            val local = TrackIdentity.resolveLocalTrack(
+                key = if (norm.ambiguousLegacyHash) latest.key else canonical,
+                mediaUri = resolvedUri,
+                mediaStoreId = resolvedMsId,
+                spotifyTrackId = spId,
+                ctx = identityContext,
+            )
             val audio = featureLookup(canonical, spId, local)
             val cover = events.lastOrNull { it.cover.isNotBlank() }?.cover ?: local?.artUri?.toString().orEmpty()
             val primaryArtists = latest.artists.filter { it.isNotBlank() }.ifEmpty {
@@ -186,6 +205,8 @@ object DailyMixEngine {
                     score = score,
                     audio = audio,
                     localTrack = local,
+                    mediaUri = resolvedUri.ifBlank { local?.let(TrackIdentity::mediaUriOf).orEmpty() },
+                    mediaStoreId = resolvedMsId ?: local?.let(TrackIdentity::mediaStoreIdOf),
                 ),
                 events = events,
                 primaryArtist = primaryArtists.firstOrNull()?.lowercase().orEmpty(),
@@ -233,12 +254,10 @@ object DailyMixEngine {
         val primaryArtist: String,
     )
 
-    internal fun canonicalTrackKey(listen: ListenHistory.Listen): String {
-        val sp = listen.spotifyId()
-        if (sp.isNotBlank()) return "spotify:track:$sp"
-        if (listen.key.isNotBlank()) return listen.key
-        return "${listen.title.lowercase().trim()}|${listen.artist.lowercase().trim()}"
-    }
+    internal fun canonicalTrackKey(
+        listen: ListenHistory.Listen,
+        identityContext: TrackIdentity.ResolutionContext = TrackIdentity.ResolutionContext.EMPTY,
+    ): String = TrackIdentity.canonicalRecordingKey(listen, identityContext)
 
     private fun scoreTrack(events: List<ListenHistory.Listen>, nowMs: Long): Double {
         var recencyWeighted = 0.0

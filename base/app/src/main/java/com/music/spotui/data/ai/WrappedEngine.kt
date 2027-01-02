@@ -7,7 +7,9 @@ import com.music.spotui.automix.AutoMix
 import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.LocalPlaylists
 import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.local.TrackIdentity
 import com.music.spotui.data.local.spotifyId
 import com.music.spotui.data.offline.OfflineStore
 import java.time.DayOfWeek
@@ -41,6 +43,8 @@ data class WrappedRankItem(
     val minutes: Long,
     val spotifyTrackId: String = "",
     val source: ListenHistory.Source = ListenHistory.Source.SPOTIFY,
+    val mediaUri: String = "",
+    val mediaStoreId: Long? = null,
 )
 
 data class WrappedAudioAura(
@@ -131,13 +135,20 @@ object WrappedEngine {
         nowMs: Long = System.currentTimeMillis(),
     ): WrappedReport {
         val rawListens = if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
+        val hasAudioPermission = LocalMusic.hasPermission(context)
+        LocalPlaylists.init(context)
         val localTracks = buildList {
-            if (isGuest) addAll(GuestListening.recent.value)
-            if (LocalMusic.hasPermission(context)) {
+            if (hasAudioPermission) {
                 runCatching { addAll(LocalMusic.tracks(context)) }
             }
-        }.distinctBy { it.id }
-        val localById = localTracks.associateBy { it.id }
+            if (isGuest) addAll(GuestListening.recent.value)
+        }.distinctBy { TrackIdentity.canonicalKeyOf(it) }
+        val playlistItems = LocalPlaylists.allItemsSnapshot(includeAdditions = !isGuest)
+        val identityContext = TrackIdentity.ResolutionContext(
+            localTracks = localTracks,
+            playlistItems = playlistItems,
+            hasAudioPermission = hasAudioPermission,
+        )
         val downloadsBySpotifyId = runCatching {
             OfflineStore.list().associate { it.trackId to OfflineStore.toLocalTrack(it).uri }
         }.getOrDefault(emptyMap())
@@ -146,7 +157,8 @@ object WrappedEngine {
         // so signed-out users immediately get a real Wrapped preview of their device plays.
         val listens = if (isGuest && rawListens.isEmpty() && GuestListening.recent.value.isNotEmpty()) {
             GuestListening.recent.value.mapIndexed { idx, t ->
-                val spId = if (t.uri.scheme == "myspoti-ext") t.uri.lastPathSegment.orEmpty() else ""
+                val rawUri = runCatching { t.uri.toString() }.getOrDefault("")
+                val spId = TrackIdentity.spotifyIdFromUri(rawUri)
                 ListenHistory.Listen(
                     atMs = nowMs - (idx + 1) * 900_000L,
                     key = "local:${t.id}",
@@ -158,6 +170,8 @@ object WrappedEngine {
                     source = if (t.uri.scheme == "file") ListenHistory.Source.DOWNLOAD else ListenHistory.Source.LOCAL,
                     artists = listOf(t.artist.substringBefore(",").trim()).filter { it.isNotBlank() },
                     spotifyTrackId = spId,
+                    mediaUri = TrackIdentity.mediaUriOf(t),
+                    mediaStoreId = TrackIdentity.mediaStoreIdOf(t),
                 )
             }
         } else {
@@ -170,14 +184,20 @@ object WrappedEngine {
             period = period,
             isGuest = isGuest,
             nowMs = nowMs,
+            identityContext = identityContext,
             audioLookup = { listen ->
-                val lookupKey = listen.spotifyId().ifBlank { listen.key }
-                audioCache.getOrPut(lookupKey) {
+                val norm = TrackIdentity.normalizeListen(listen, identityContext)
+                audioCache.getOrPut(norm.canonicalKey) {
                     val uris = buildList<Uri> {
-                        if (listen.key.startsWith("local:")) {
-                            listen.key.removePrefix("local:").toLongOrNull()?.let { localById[it]?.uri }?.let(::add)
-                        }
-                        val sp = listen.spotifyId()
+                        val resolved = TrackIdentity.resolveLocalTrack(
+                            key = if (norm.ambiguousLegacyHash) listen.key else norm.canonicalKey,
+                            mediaUri = norm.mediaUri,
+                            mediaStoreId = norm.mediaStoreId,
+                            spotifyTrackId = norm.spotifyTrackId,
+                            ctx = identityContext,
+                        )
+                        if (resolved != null) add(resolved.uri)
+                        val sp = norm.spotifyTrackId
                         if (sp.isNotBlank()) downloadsBySpotifyId[sp]?.let(::add)
                     }
                     uris.firstNotNullOfOrNull { uri ->
@@ -194,6 +214,7 @@ object WrappedEngine {
         isGuest: Boolean,
         nowMs: Long = System.currentTimeMillis(),
         zone: ZoneId = ZoneId.systemDefault(),
+        identityContext: TrackIdentity.ResolutionContext = TrackIdentity.ResolutionContext.EMPTY,
         audioLookup: (ListenHistory.Listen) -> WrappedTrackAudio? = { null },
     ): WrappedReport {
         val cutoff = period.days?.let { nowMs - it * DAY_MS } ?: Long.MIN_VALUE
@@ -270,19 +291,26 @@ object WrappedEngine {
 
         // Rankings: Top Tracks, Top Artists, Top Albums.
         val topTracks = filtered
-            .groupBy { canonicalTrackId(it) }
-            .values
-            .map { group ->
+            .groupBy { TrackIdentity.canonicalRecordingKey(it, identityContext) }
+            .entries
+            .map { (canonicalKey, group) ->
                 val latest = group.last()
+                val normalized = group.map { TrackIdentity.normalizeListen(it, identityContext) }
+                val spId = group.firstNotNullOfOrNull { it.spotifyId().takeIf(String::isNotBlank) }
+                    ?: normalized.firstNotNullOfOrNull { it.spotifyTrackId.takeIf(String::isNotBlank) }.orEmpty()
+                val mediaUri = normalized.lastOrNull { it.mediaUri.isNotBlank() }?.mediaUri.orEmpty()
+                val mediaStoreId = normalized.lastOrNull { it.mediaStoreId != null }?.mediaStoreId
                 WrappedRankItem(
-                    key = latest.key,
+                    key = canonicalKey,
                     name = latest.title,
                     subtitle = latest.artist,
                     coverUri = group.lastOrNull { it.cover.isNotBlank() }?.cover.orEmpty(),
                     count = group.size,
                     minutes = group.sumOf { it.playedMs } / 60_000L,
-                    spotifyTrackId = group.firstNotNullOfOrNull { it.spotifyId().takeIf(String::isNotBlank) }.orEmpty(),
+                    spotifyTrackId = spId,
                     source = latest.source,
+                    mediaUri = mediaUri,
+                    mediaStoreId = mediaStoreId,
                 )
             }
             .sortedWith(compareByDescending<WrappedRankItem> { it.count }.thenByDescending { it.minutes })
@@ -390,11 +418,10 @@ object WrappedEngine {
         )
     }
 
-    private fun canonicalTrackId(listen: ListenHistory.Listen): String {
-        val sp = listen.spotifyId()
-        if (sp.isNotBlank()) return "sp:$sp"
-        return "${listen.title.lowercase().trim()}|${listen.artist.lowercase().trim()}"
-    }
+    private fun canonicalTrackId(
+        listen: ListenHistory.Listen,
+        identityContext: TrackIdentity.ResolutionContext = TrackIdentity.ResolutionContext.EMPTY,
+    ): String = TrackIdentity.canonicalRecordingKey(listen, identityContext)
 
     internal fun computeLongestDayStreak(dates: Set<LocalDate>): Int {
         if (dates.isEmpty()) return 0

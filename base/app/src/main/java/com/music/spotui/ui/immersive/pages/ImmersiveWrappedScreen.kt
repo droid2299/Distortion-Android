@@ -176,7 +176,7 @@ internal fun ImmersiveWrappedScreen(
                             return@launch
                         }
                     }
-                    val localId = saveWrappedAsLocalPlaylist(context, title, r.topTracks)
+                    val localId = saveWrappedAsLocalPlaylist(context, title, r.topTracks, isGuest = isGuest)
                     if (localId != null) {
                         Toast.makeText(context, R.string.wrapped_saved_local, Toast.LENGTH_SHORT).show()
                         navController.navigate(localPlaylistRoute(localId))
@@ -1456,11 +1456,32 @@ private suspend fun playWrappedTrack(
     track: WrappedRankItem,
     isGuest: Boolean,
 ): Boolean {
-    if (track.key.startsWith("local:")) {
-        val id = track.key.removePrefix("local:").toLongOrNull()
+    val isLocalCandidate = track.key.startsWith("local:") ||
+        track.mediaUri.isNotBlank() ||
+        track.mediaStoreId != null
+    if (isLocalCandidate) {
         val found = withContext(Dispatchers.IO) {
-            GuestListening.recent.value.firstOrNull { it.id == id }
-                ?: if (LocalMusic.hasPermission(context)) runCatching { LocalMusic.tracks(context).firstOrNull { it.id == id } }.getOrNull() else null
+            val hasPerm = LocalMusic.hasPermission(context)
+            LocalPlaylists.init(context)
+            val localTracks = buildList {
+                if (hasPerm) {
+                    runCatching { addAll(LocalMusic.tracks(context)) }
+                }
+                if (isGuest) addAll(GuestListening.recent.value)
+                runCatching { addAll(OfflineStore.list().map(OfflineStore::toLocalTrack)) }
+            }
+            val ctx = com.music.spotui.data.local.TrackIdentity.ResolutionContext(
+                localTracks = localTracks,
+                playlistItems = LocalPlaylists.allItemsSnapshot(includeAdditions = !isGuest),
+                hasAudioPermission = hasPerm,
+            )
+            com.music.spotui.data.local.TrackIdentity.resolveLocalTrack(
+                key = track.key,
+                mediaUri = track.mediaUri,
+                mediaStoreId = track.mediaStoreId,
+                spotifyTrackId = track.spotifyTrackId,
+                ctx = ctx,
+            )
         }
         if (found != null && found.uri.scheme != ExtensionAudio.SCHEME) {
             withContext(Dispatchers.Main) { LocalPlayer.play(listOf(found), 0, context = track.name) }
@@ -1491,17 +1512,32 @@ private suspend fun saveWrappedAsLocalPlaylist(
     context: android.content.Context,
     title: String,
     tracks: List<WrappedRankItem>,
+    isGuest: Boolean = GuestSession.active,
 ): String? {
     val locals = withContext(Dispatchers.IO) {
-        val byId = LinkedHashMap<Long, com.music.spotui.data.local.LocalTrack>()
-        GuestListening.recent.value.forEach { byId[it.id] = it }
-        runCatching { OfflineStore.list().map(OfflineStore::toLocalTrack) }.getOrDefault(emptyList()).forEach { byId[it.id] = it }
-        if (LocalMusic.hasPermission(context)) {
-            runCatching { LocalMusic.tracks(context) }.getOrDefault(emptyList()).forEach { byId[it.id] = it }
+        val hasPerm = LocalMusic.hasPermission(context)
+        LocalPlaylists.init(context)
+        val localTracks = buildList {
+            if (hasPerm) {
+                runCatching { addAll(LocalMusic.tracks(context)) }
+            }
+            if (isGuest) addAll(GuestListening.recent.value)
+            runCatching { addAll(OfflineStore.list().map(OfflineStore::toLocalTrack)) }
         }
+        val ctx = com.music.spotui.data.local.TrackIdentity.ResolutionContext(
+            localTracks = localTracks,
+            playlistItems = LocalPlaylists.allItemsSnapshot(includeAdditions = !isGuest),
+            hasAudioPermission = hasPerm,
+        )
         tracks.mapNotNull { t ->
-            val fromId = if (t.key.startsWith("local:")) t.key.removePrefix("local:").toLongOrNull()?.let { byId[it] } else null
-            fromId ?: t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { id ->
+            val fromLocal = com.music.spotui.data.local.TrackIdentity.resolveLocalTrack(
+                key = t.key,
+                mediaUri = t.mediaUri,
+                mediaStoreId = t.mediaStoreId,
+                spotifyTrackId = t.spotifyTrackId,
+                ctx = ctx,
+            )
+            fromLocal ?: t.spotifyTrackId.takeIf { it.isNotBlank() }?.let { id ->
                 ExtensionAudio.localTrack(
                     SongsModel(0, t.name, "", t.subtitle, t.coverUri, "spotify:track:$id", id),
                 )

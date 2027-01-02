@@ -468,6 +468,7 @@ internal fun ImmersiveDailyMixContent(
             itemsIndexed(mix.tracks, key = { index, track -> "${track.key}:$index" }) { index, track ->
                 val song = LocalMixPlayback.toSongsModel(track, index)
                 val isCurrent = currentUri.isNotBlank() && (currentUri == song.url || currentUri == track.key ||
+                    track.mediaStoreId?.let { currentUri == "local:$it" } == true ||
                     track.localTrack?.let { currentUri == "local:${it.id}" } == true)
                 ImmersiveSongRow(
                     song = song,
