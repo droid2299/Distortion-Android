@@ -541,6 +541,19 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         }
     }
 
+    /** Last time the host reported network recovery or interface handoff (Wi-Fi <-> cellular). */
+    @Volatile private var networkRestoredAt = 0L
+
+    /**
+     * Called by the host when connectivity returns or switches interfaces (Wi-Fi <-> mobile data):
+     * wakes the stall watcher immediately so a buffering/hung stream recovers in seconds instead
+     * of waiting out the full [BUFFERING_STALL_MS] window.
+     */
+    fun onNetworkRestored() {
+        networkRestoredAt = System.currentTimeMillis()
+        wake.trySend(Unit)
+    }
+
     /**
      * Hard reset invoked when the user taps "Restart the player" (Issue #115):
      * clears trapped ad flags, held picks, and stale intent so the restarted page never stays
@@ -796,7 +809,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             val tickMs = if (quiet) WATCH_IDLE_TICK_MS else WATCH_TICK_MS
             val lookIn = if (dueAt > 0) (dueAt - System.currentTimeMillis()).coerceIn(DUE_TICK_MIN_MS, tickMs) else tickMs
             dueAt = 0L
-            if (withTimeoutOrNull(lookIn) { wake.receive() } != null)
+            if (withTimeoutOrNull(lookIn) { wake.receive() } != null && _adPlaying.value)
                 delay(AD_PLAYING_SKIP_MS + 50)
             tick++
             // Repairs held (a sign-in page open, playback limited): nothing is judged, not even a
@@ -1018,17 +1031,17 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             val waiting = media != null && (media.paused || media.readyState in 0 until HAVE_FUTURE_DATA)
             _stalled.value = stillSince != 0L && (waiting || now - stillSince >= WATCH_TICK_MS)
             val silent = silentSince != 0L && now - silentSince >= SILENT_MS
-            val reason = s?.let { stallOf(it, now, pausedByUser) } ?: (if (silent) SILENT else null)
+            val reason = s?.let { stallOf(it, now, pausedByUser, networkRestoredAt) } ?: (if (silent) SILENT else null)
             if (repairsHeld()) { key = null; attempts = 0; continue }
             // A song heard again: a reload for a stale token may be tried again from the first gap.
-            if (playingHere && moved) authReloads = 0
+            if (playingHere && moved) { authReloads = 0; networkRestoredAt = 0L }
             // A silent song repaired once is not silent for [SILENT_MS] after the repair, which
             // reset its count: its attempt is kept while its element still stands, so the next
             // look reloads (reported, 2.3.0: "attempt 1" every 8 s for 4.5 minutes, a seek refused
             // each time, never a reload).
             if (s == null || reason == null) { if (!silentKept(key, s?.item?.uri, heardHere && !moved)) { key = null; attempts = 0 }; continue }
             val k = "${s.item?.uri}|$reason"
-            val wait = when (reason) { "past the end" -> END_STUCK_MS; SILENT -> 0L; else -> STUCK_MS }
+            val wait = when (reason) { "past the end", RECONNECT_BUFFERING -> END_STUCK_MS; SILENT -> 0L; else -> STUCK_MS }
             if (k != key) { key = k; since = now; attempts = 0; if (reason != SILENT) { dueAt = now + wait; continue } }
             if (now - since < wait) { dueAt = since + wait; continue }
             since = now
@@ -1525,8 +1538,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             }
             adState = s
             adStateAt = System.currentTimeMillis()
-            if (!_adPlaying.value) wake.trySend(Unit)
+            val wasAd = _adPlaying.value
             _adPlaying.value = true
+            if (!wasAd) wake.trySend(Unit)
             intent = intent?.copy(adSeen = true)
             _state.value = lastTrackState?.copy(isBuffering = true) ?: s.copy(item = null)
             showIntent()
@@ -2747,6 +2761,11 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         private const val DUE_TICK_MIN_MS = 500L
         /** Buffering longer than this on one song is a stall, not a slow network. */
         const val BUFFERING_STALL_MS = 25_000L
+        /** Fast buffering recovery threshold right after network drop/handoff recovery. */
+        const val RECONNECT_BUFFERING_STALL_MS = 4_000L
+        /** Window after network recovery where fast buffering stall detection applies. */
+        const val RECONNECT_WINDOW_MS = 30_000L
+        const val RECONNECT_BUFFERING = "buffering-after-reconnect"
         /** An ad still there after a reload: tries at playing on before the next reload. */
         const val AD_SKIPS_AFTER_RELOAD = 2
         /** An ad break the page has said nothing about for this long is read again (see [watchStalls]). */
@@ -2794,7 +2813,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
         fun onwardTarget(s: PlayerState, nextUp: List<NowPlaying>): String? = onwardItem(s, nextUp)?.uri
 
-        fun stallOf(s: PlayerState, now: Long, userPaused: Boolean): String? {
+        fun stallOf(s: PlayerState, now: Long, userPaused: Boolean, networkRestoredAt: Long = 0L): String? {
             val item = s.item ?: return null
             // Episodes stall exactly like songs once their duration is known (a podcast playing
             // silent with a frozen progress bar is the same bug); only ads are left out, their
@@ -2804,7 +2823,13 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 val atEnd = s.positionMs >= item.durationMs - 2_000
                 return if (atEnd && s.next != null && !userPaused) "paused at the end" else null
             }
-            if (s.isBuffering) return if (now - s.timestampMs > BUFFERING_STALL_MS - STUCK_MS) "buffering" else null
+            if (s.isBuffering) {
+                if (networkRestoredAt > 0L && now - networkRestoredAt in 0..RECONNECT_WINDOW_MS) {
+                    val sinceReconnectOrBuffer = now - maxOf(s.timestampMs, networkRestoredAt)
+                    if (sinceReconnectOrBuffer >= RECONNECT_BUFFERING_STALL_MS) return RECONNECT_BUFFERING
+                }
+                return if (now - s.timestampMs > BUFFERING_STALL_MS - STUCK_MS) "buffering" else null
+            }
             val clock = s.positionMs + ((now - s.timestampMs) * s.speed).toLong()
             return if (clock > item.durationMs + 1_500) "past the end" else null
         }

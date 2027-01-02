@@ -75,6 +75,16 @@ object LocalPlayer {
         // the main player has them and the fade follows its play state.
         .setAudioAttributes(audioAttributes, main && !mirrorActive)
         .setHandleAudioBecomingNoisy(main)
+        .setLoadControl(
+            androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    LocalPlayerResiliencePolicy.MIN_BUFFER_MS,
+                    LocalPlayerResiliencePolicy.MAX_BUFFER_MS,
+                    LocalPlayerResiliencePolicy.BUFFER_FOR_PLAYBACK_MS,
+                    LocalPlayerResiliencePolicy.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                )
+                .build(),
+        )
         .apply { if (main) setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK) }
         // Downloaded songs are encrypted files: the player reads them through the decrypting source.
         // An extension's songs go through the media cache (see ExtStreamCache).
@@ -200,6 +210,7 @@ object LocalPlayer {
             // A station that plays on for a while has its reconnect tries back (see reconnectRadio).
             handler.removeCallbacks(radioSteady)
             if (isPlaying && current()?.isRadio == true) handler.postDelayed(radioSteady, RADIO_STEADY_MS)
+            if (isPlaying) cancelStreamReconnect(resetRetries = true)
         }
         override fun onPlaybackSuppressionReasonChanged(reason: Int) =
             log("suppressed: ${if (reason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) "no" else "reason $reason"}")
@@ -213,6 +224,7 @@ object LocalPlayer {
             }
             // Anything but the transition the fade itself makes (a skip, a tap in the queue) ends the fade.
             if (!startingFade) endFade()
+            cancelStreamReconnect(resetRetries = true)
             planned = null; preparationFailures = 0; planningPair = null; segueWork = null
             // From a station to a song or back: a station's repeat is off (see applyRepeat).
             applyRepeat(p)
@@ -241,6 +253,30 @@ object LocalPlayer {
             if (item.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) return
             val t = track ?: return
             val noAudio = com.music.spotui.extensions.AudioRoute.isNoAudio(error)
+            val httpStatus = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
+            // Spotty cellular/network dropout mid-song: reconnect at the saved position with bounded backoff.
+            if (!noAudio &&
+                LocalPlayerResiliencePolicy.isTransientNetworkError(error.errorCode, httpStatus) &&
+                streamNetworkRetries < LocalPlayerResiliencePolicy.STREAM_RECONNECT_MAX_TRIES
+            ) {
+                streamNetworkRetries++
+                val at = p.currentPosition.coerceAtLeast(0L)
+                val waitMs = LocalPlayerResiliencePolicy.backoffMs(streamNetworkRetries)
+                log("${t.title}: transient network error (${error.errorCodeName}), reconnecting at ${at}ms in ${waitMs}ms (try $streamNetworkRetries/${LocalPlayerResiliencePolicy.STREAM_RECONNECT_MAX_TRIES})")
+                cancelStreamReconnect(resetRetries = false)
+                val reconnect = Runnable {
+                    streamReconnect = null
+                    if (exo === p && p.currentMediaItem?.localConfiguration?.uri == item && p.playWhenReady) {
+                        p.seekTo(p.currentMediaItemIndex, at)
+                        p.prepare()
+                        p.play()
+                    }
+                }
+                streamReconnect = reconnect
+                handler.postDelayed(reconnect, waitMs)
+                return
+            }
+            cancelStreamReconnect(resetRetries = true)
             // No extension had it (the data source already asked twice): Spotify, no new ask.
             val again = errors.alreadyRetried(item.toString())
             if (!noAudio && !again) {
@@ -473,6 +509,7 @@ object LocalPlayer {
         // A station is a queue of its own: no Spotify songs after it, and its reconnect tries start afresh.
         val isStation = list.singleOrNull()?.isRadio == true
         radioRetries = 0; handler.removeCallbacks(radioSteady)
+        cancelStreamReconnect(resetRetries = true)
         // Spotify's queued songs (the account's: maybe queued on another device or install) play first.
         val (all, fromSpotify) = if (isStation || adaptiveSet || com.music.spotui.data.GuestSession.active) list to emptyList<LocalTrack>() else QueueSync.withSpotifyQueue(list, index.coerceIn(0, list.lastIndex))
         tracks.clear(); tracks.addAll(all); unshuffled = null
@@ -525,6 +562,7 @@ object LocalPlayer {
         SongPlayer.unmuteMirror()
         forgetRadio(); continues = false; deletedDownloads.clear()
         handler.removeCallbacks(radioSteady)
+        cancelStreamReconnect(resetRetries = true)
         exo?.let { it.stop(); it.clearMediaItems() }
         tracks.clear(); unshuffled = null
         queued.clear(); playingQueued = null; radioSongs.clear()
@@ -1968,6 +2006,14 @@ object LocalPlayer {
      * and drops at once gives up after [RADIO_TRIES] instead of retrying every second for good.
      */
     private var radioRetries = 0
+    private var streamNetworkRetries = 0
+    private var streamReconnect: Runnable? = null
+
+    private fun cancelStreamReconnect(resetRetries: Boolean = true) {
+        streamReconnect?.let { handler.removeCallbacks(it) }
+        streamReconnect = null
+        if (resetRetries) streamNetworkRetries = 0
+    }
     private const val RADIO_TRIES = 5
     private const val RADIO_STEADY_MS = 30_000L
     private val radioSteady = Runnable { radioRetries = 0 }
