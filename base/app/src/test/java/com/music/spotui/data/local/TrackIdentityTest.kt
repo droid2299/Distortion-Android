@@ -38,6 +38,26 @@ import java.time.ZonedDateTime
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class TrackIdentityTest {
+    @Test
+    fun identicalIdsOnDifferentVolumesRequireExactRecording() {
+        fun track(volume: String) = LocalTrack(
+            42L, Uri.parse("content://media/$volume/audio/media/42"),
+            "One", "Artist", "", 5000, Uri.EMPTY, mediaStoreId = 42,
+        )
+        val primary = track("external_primary")
+        val card = track("abcd-1234")
+        val context = TrackIdentity.ResolutionContext(listOf(primary, card))
+        val cardKey = TrackIdentity.canonicalKeyOf(card)
+        assertEquals("local:ms:42", TrackIdentity.canonicalKeyOf(primary))
+        assertEquals("local:uri:${card.uri}", cardKey)
+        assertEquals(card, TrackIdentity.resolveLocalTrack(cardKey, mediaStoreId = 42, ctx = context))
+        assertEquals(primary, TrackIdentity.resolveLocalTrack("local:ms:42", primary.uri.toString(), ctx = context))
+        assertNull(TrackIdentity.resolveLocalTrack("local:ms:42", ctx = context))
+        assertNull(TrackIdentity.resolveLocalTrack("local:42", ctx = context))
+        assertNull(TrackIdentity.resolveLocalTrack(cardKey, ctx = TrackIdentity.ResolutionContext(listOf(primary))))
+        assertNull(TrackIdentity.resolveLocalTrack(cardKey, ctx = TrackIdentity.ResolutionContext(listOf(card), hasAudioPermission = false)))
+    }
+
 
     private val zone = ZoneId.of("UTC")
     private val now = ZonedDateTime.of(2026, 12, 10, 20, 0, 0, 0, zone).toInstant().toEpochMilli()
