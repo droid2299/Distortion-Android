@@ -81,25 +81,41 @@ class ListenTrackerTest {
         // Play for 20s and pause -> under 30s threshold, must NOT flush yet.
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
         elapsed += 20_000L
+        wall += 20_000L
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
         assertEquals(0, recorded.size)
 
-        // Resume and play 15s more (total 35s), then pause -> flushes immediately so process kill won't lose it.
+        // Resume and play 15s more (total 35s), then pause -> flushes 35s checkpoint immediately so process kill won't lose it.
         elapsed += 10_000L
+        wall += 10_000L
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
         elapsed += 15_000L
+        wall += 15_000L
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
         assertEquals(1, recorded.size)
         assertEquals("Last Track", recorded[0].first.title)
         assertEquals(35_000L, recorded[0].first.playedMs)
+        assertEquals(1_700_000_000_000L, recorded[0].first.atMs)
+        assertTrue(recorded[0].first.occurrenceId.isNotBlank())
 
-        // Resume same track, pause again, and switch tracks -> must NOT double-count Track 1.
+        // Resume same track for 45s, pause again, and switch tracks -> emits cumulative 80s update
+        // for the SAME occurrenceId and original timestamp, and folding produces 1 record of 80000ms.
         elapsed += 5_000L
+        wall += 5_000L
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
         elapsed += 45_000L
+        wall += 45_000L
         tracker.update("spotify:track:1", first, ListenHistory.Source.SPOTIFY, isPlaying = false, isGuest = false)
         tracker.update("spotify:track:2", second, ListenHistory.Source.SPOTIFY, isPlaying = true, isGuest = false)
-        assertEquals(1, recorded.size)
+        assertEquals(2, recorded.size)
+        assertEquals(recorded[0].first.occurrenceId, recorded[1].first.occurrenceId)
+        assertEquals(1_700_000_000_000L, recorded[1].first.atMs)
+        assertEquals(80_000L, recorded[1].first.playedMs)
+
+        val folded = ListenHistory.foldByOccurrence(recorded.map { it.first })
+        assertEquals(1, folded.size)
+        assertEquals(80_000L, folded.single().playedMs)
+        assertEquals(1_700_000_000_000L, folded.single().atMs)
     }
 
     @Test

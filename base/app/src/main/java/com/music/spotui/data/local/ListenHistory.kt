@@ -53,6 +53,8 @@ object ListenHistory {
         val mediaUri: String = "",
         /** Additive MediaStore numeric _ID when known for a device audio file (never an occurrence hash). */
         val mediaStoreId: Long? = null,
+        /** Additive stable occurrence ID so pause/resume checkpoints replace in-place with cumulative [playedMs]. */
+        val occurrenceId: String = "",
     )
 
     /**
@@ -150,6 +152,7 @@ object ListenHistory {
         .apply {
             if (listen.mediaUri.isNotBlank()) put("mediaUri", listen.mediaUri)
             listen.mediaStoreId?.takeIf { it >= 0L }?.let { put("mediaStoreId", it) }
+            if (listen.occurrenceId.isNotBlank()) put("occ", listen.occurrenceId)
         }
         .toString()
 
@@ -163,12 +166,14 @@ object ListenHistory {
         } else {
             null
         }
+        val occurrenceId = if (o.has("occ") && !o.isNull("occ")) o.optString("occ") else ""
         Listen(
             o.getLong("at"), o.getString("key"), o.getString("title"), artist, o.optString("album"),
             o.optString("cover"), o.getLong("ms"), Source.valueOf(o.optString("src", "SPOTIFY")),
             artists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()), o.optString("trackId"),
             mediaUri = mediaUri,
             mediaStoreId = mediaStoreId,
+            occurrenceId = occurrenceId,
         )
     }.getOrNull()
 
@@ -199,6 +204,7 @@ object ListenHistory {
         val cover = optStringStrict("cover")
         val trackId = optStringStrict("trackId")
         val mediaUri = optStringStrict("mediaUri")
+        val occurrenceId = optStringStrict("occ")
         val mediaStoreId: Long? = if (!o.has("mediaStoreId") || o.isNull("mediaStoreId")) {
             null
         } else {
@@ -234,7 +240,39 @@ object ListenHistory {
             spotifyTrackId = trackId,
             mediaUri = mediaUri,
             mediaStoreId = mediaStoreId,
+            occurrenceId = occurrenceId,
         )
+    }
+
+    /** Merges a later checkpoint for the same [Listen.occurrenceId], preserving original [Listen.atMs] and monotonic [Listen.playedMs]. */
+    internal fun mergeOccurrenceCheckpoint(existing: Listen, incoming: Listen): Listen = existing.copy(
+        playedMs = maxOf(existing.playedMs, incoming.playedMs),
+        cover = incoming.cover.ifBlank { existing.cover },
+        spotifyTrackId = existing.spotifyTrackId.ifBlank { incoming.spotifyTrackId },
+        mediaUri = existing.mediaUri.ifBlank { incoming.mediaUri },
+        mediaStoreId = existing.mediaStoreId ?: incoming.mediaStoreId,
+    )
+
+    /** Collapses duplicate [Listen.occurrenceId] rows in-place while preserving original order and timestamps. */
+    internal fun foldByOccurrence(listens: List<Listen>): List<Listen> {
+        if (listens.size <= 1) return listens
+        val out = ArrayList<Listen>(listens.size)
+        val indexByOcc = HashMap<String, Int>()
+        for (item in listens) {
+            val occ = item.occurrenceId
+            if (occ.isBlank()) {
+                out.add(item)
+                continue
+            }
+            val existingIdx = indexByOcc[occ]
+            if (existingIdx == null) {
+                indexByOcc[occ] = out.size
+                out.add(item)
+            } else {
+                out[existingIdx] = mergeOccurrenceCheckpoint(out[existingIdx], item)
+            }
+        }
+        return out
     }
 
     fun record(listen: Listen, guest: Boolean = false, expectedOwnerKey: String? = null) {
@@ -273,6 +311,49 @@ object ListenHistory {
                         claimFailedKey != null || parkFailedOwner != null
                     ) {
                         app.myspoti.host.android.Logbook.log("listen history write blocked: account owner mismatch")
+                        return
+                    }
+                }
+            }
+            val occ = listen.occurrenceId
+            if (occ.isNotBlank() && f.isFile) {
+                val existingLines = runCatching { f.readLines() }.getOrNull()
+                if (existingLines != null) {
+                    var matchedIdx = -1
+                    var existingListen: Listen? = null
+                    for (i in existingLines.lastIndex downTo 0) {
+                        val parsed = parseLine(existingLines[i]) ?: continue
+                        if (parsed.occurrenceId == occ) {
+                            matchedIdx = i
+                            existingListen = parsed
+                            break
+                        }
+                    }
+                    if (matchedIdx >= 0 && existingListen != null) {
+                        val merged = mergeOccurrenceCheckpoint(existingListen, listen)
+                        if (merged == existingListen) return
+                        val updatedLines = existingLines.toMutableList()
+                        updatedLines[matchedIdx] = serialize(merged)
+                        val payload = updatedLines.filter { it.isNotBlank() }.joinToString("\n", postfix = "\n")
+                        val replaced = runCatching { writeTextSafely(f, payload, sync = false) }
+                        if (replaced.isFailure) {
+                            app.myspoti.host.android.Logbook.log("listen history checkpoint not updated: ${replaced.exceptionOrNull()?.message}")
+                            return
+                        }
+                        changed()
+                        fun updateLoaded(current: List<Listen>?): List<Listen>? = current?.let { list ->
+                            val idx = list.indexOfLast { it.occurrenceId == occ }
+                            if (idx >= 0) list.toMutableList().apply { this[idx] = merged } else list + merged
+                        }
+                        if (guest) loadedGuest = updateLoaded(loadedGuest) else loaded = updateLoaded(loaded)
+                        val currentSize = if (guest) loadedGuest?.size ?: 0 else loaded?.size ?: 0
+                        val needsCompact = f.length() > MAX_BYTES || currentSize > MAX_ENTRIES
+                        if (needsCompact) {
+                            val kept = compactFileLocked(f, MAX_ENTRIES, MAX_BYTES)
+                            if (kept != null) {
+                                if (guest) loadedGuest = kept else loaded = kept
+                            }
+                        }
                         return
                     }
                 }
@@ -537,8 +618,9 @@ object ListenHistory {
                 lastNonBlankMalformed = true
             }
         }
+        val folded = foldByOccurrence(parsed)
         val truncatedByIncompleteWrite = hasNul || (missingTrailingNewline && lastNonBlankMalformed)
-        val truncatedByCap = parsed.size >= MAX_ENTRIES || rawBytes.size.toLong() >= MAX_BYTES
+        val truncatedByCap = folded.size >= MAX_ENTRIES || rawBytes.size.toLong() >= MAX_BYTES
         val truncated = truncatedByIncompleteWrite || truncatedByCap || compacted
         val status = when {
             truncated -> HistoryReadStatus.TRUNCATED
@@ -546,7 +628,7 @@ object ListenHistory {
             else -> HistoryReadStatus.OK
         }
         HistoryReadResult(
-            listens = parsed,
+            listens = folded,
             status = status,
             malformedLineCount = malformedCount,
             truncated = truncated,
@@ -569,7 +651,7 @@ object ListenHistory {
         changed()
     }
 
-    private fun read(f: File): List<Listen> = f.readLines().mapNotNull(::parseLine)
+    private fun read(f: File): List<Listen> = foldByOccurrence(f.readLines().mapNotNull(::parseLine))
 
     private fun deleteActiveLocked(): Boolean {
         val active = file ?: return false
@@ -632,7 +714,7 @@ object ListenHistory {
 
     private fun mergedListens(target: File, incoming: List<Listen>, replace: Boolean): List<Listen> {
         val base = if (!replace && target.isFile) read(target) else emptyList()
-        return (base + incoming).distinctBy { it.atMs to it.key }.sortedBy { it.atMs }
+        return foldByOccurrence(base + incoming).distinctBy { it.atMs to it.key }.sortedBy { it.atMs }
     }
 
     /** Called under the restore fence so the merge base cannot change before import. */
@@ -741,12 +823,14 @@ object ListenHistory {
         }
     }
 
-    /** Deduplicates JSONL lines by exact line and parsed `(atMs, key)` while preserving order. */
+    /** Deduplicates JSONL lines by exact line, `occurrenceId` checkpoint, and parsed `(atMs, key)` while preserving order. */
     private fun mergeHistoryBytes(existing: ByteArray, incoming: ByteArray): ByteArray {
         val existingLines = String(existing, Charsets.UTF_8).lines().filter { it.isNotBlank() }
         val incomingLines = String(incoming, Charsets.UTF_8).lines().filter { it.isNotBlank() }
         val seenRaw = HashSet<String>(existingLines.size + incomingLines.size)
         val seenEventKeys = HashSet<String>(existingLines.size + incomingLines.size)
+        val occIndex = HashMap<String, Int>()
+        val occParsed = HashMap<String, Listen>()
         val merged = ArrayList<String>(existingLines.size + incomingLines.size)
 
         fun appendUnique(lines: List<String>) {
@@ -754,6 +838,18 @@ object ListenHistory {
                 if (!seenRaw.add(line)) continue
                 val parsed = parseLine(line)
                 if (parsed != null) {
+                    if (parsed.occurrenceId.isNotBlank()) {
+                        val existingIdx = occIndex[parsed.occurrenceId]
+                        if (existingIdx != null) {
+                            val prev = occParsed[parsed.occurrenceId]!!
+                            val updated = mergeOccurrenceCheckpoint(prev, parsed)
+                            occParsed[parsed.occurrenceId] = updated
+                            merged[existingIdx] = serialize(updated)
+                            continue
+                        }
+                        occIndex[parsed.occurrenceId] = merged.size
+                        occParsed[parsed.occurrenceId] = parsed
+                    }
                     val eventKey = "${parsed.atMs}|${parsed.key}"
                     if (!seenEventKeys.add(eventKey)) continue
                 }

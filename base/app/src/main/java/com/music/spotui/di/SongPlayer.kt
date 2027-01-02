@@ -807,7 +807,7 @@ object SongPlayer {
         )
         pushNotification(song, liked)
         saveLastTrack(song, uri, liked, s.contextUri.orEmpty(), s.contextName.orEmpty(), queue = spotifyQueueOf(id))
-        trackListen(uri, song, com.music.spotui.data.local.ListenHistory.Source.SPOTIFY, playing, callbackGeneration)
+        trackListen(uri, song, com.music.spotui.data.local.ListenHistory.Source.SPOTIFY, playing && !isBuffering, callbackGeneration)
         // A song never asked about (the one restored at launch is not a change): its state is asked
         // once, not read as "not liked" until the next song. A failed ask is not repeated by every state.
         if (!trackChanged && library[uri] == null) refreshCurrentLiked(fromState = true)
@@ -3251,11 +3251,12 @@ object SongPlayer {
                 else com.music.spotui.data.local.ListenHistory.Source.LOCAL
             val mediaUri = com.music.spotui.data.local.TrackIdentity.mediaUriOf(t)
             val mediaStoreId = com.music.spotui.data.local.TrackIdentity.mediaStoreIdOf(t)
+            val activelyPlaying = isPlaying && LocalPlayer.isPlaying()
             trackListen(
                 key = "local:${t.id}",
                 song = song,
                 source = source,
-                isPlaying = isPlaying,
+                isPlaying = activelyPlaying,
                 generation = callbackGeneration,
                 mediaUri = mediaUri,
                 mediaStoreId = mediaStoreId,
