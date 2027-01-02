@@ -109,7 +109,7 @@ object LocalMusic {
                 val id = c.getLong(iId)
                 val volume = if (iVolume >= 0) c.getString(iVolume) else null
                 val source = when (volume) {
-                    null, "", MediaStore.VOLUME_EXTERNAL_PRIMARY -> collection
+                    null, "" -> collection
                     else -> MediaStore.Audio.Media.getContentUri(volume)
                 }
                 val artist = c.getString(iArtist)?.takeIf { it != MediaStore.UNKNOWN_STRING }.orEmpty()

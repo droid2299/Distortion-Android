@@ -288,7 +288,7 @@ object TrackIdentity {
             return NormalizedListenIdentity(
                 canonicalKey = "local:ms:$explicitMsId",
                 spotifyTrackId = "",
-                mediaUri = explicitUri.ifBlank { "content://media/external/audio/media/$explicitMsId" },
+                mediaUri = explicitUri,
                 mediaStoreId = explicitMsId,
             )
         }
@@ -308,7 +308,7 @@ object TrackIdentity {
                 return NormalizedListenIdentity(
                     canonicalKey = "local:ms:$msId",
                     spotifyTrackId = "",
-                    mediaUri = "content://media/external/audio/media/$msId",
+                    mediaUri = "",
                     mediaStoreId = msId,
                 )
             }
@@ -391,10 +391,10 @@ object TrackIdentity {
     ): LocalTrack? {
         // A supplied volume takes precedence over a bare numeric ID, even if the card was ejected.
         val exact = normalizeMediaUri(mediaUri).ifBlank {
-            normalizeMediaUri(key.removePrefix("local:uri:")).ifBlank {
-                cachedLocalTrack?.let(::mediaUriOf).orEmpty()
-            }
+            normalizeMediaUri(key.removePrefix("local:uri:"))
         }
+        val keyUri = normalizeMediaUri(key.removePrefix("local:uri:"))
+        if (mediaStoreIdFromUri(keyUri) != null && keyUri != exact) return null
         val uriId = mediaStoreIdFromUri(exact)
         if (uriId != null) {
             if (!ctx.hasAudioPermission || (mediaStoreId != null && mediaStoreId != uriId)) return null
@@ -458,6 +458,8 @@ object TrackIdentity {
         if (cachedLocalTrack != null) {
             val cachedUri = runCatching { cachedLocalTrack.uri.toString() }.getOrDefault("")
             if (!ctx.hasAudioPermission && requiresAudioPermission(cachedUri)) return null
+            val cachedMedia = mediaUriOf(cachedLocalTrack)
+            if (mediaStoreIdFromUri(cachedMedia) != null) return ctx.accessibleByUri[cachedMedia]
             val cachedMsId = mediaStoreIdOf(cachedLocalTrack)
             if (cachedMsId != null) {
                 return ctx.accessibleByMediaStoreId[cachedMsId]

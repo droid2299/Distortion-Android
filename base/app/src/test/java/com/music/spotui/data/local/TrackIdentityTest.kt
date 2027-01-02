@@ -54,10 +54,44 @@ class TrackIdentityTest {
         assertEquals(primary, TrackIdentity.resolveLocalTrack("local:ms:42", primary.uri.toString(), ctx = context))
         assertNull(TrackIdentity.resolveLocalTrack("local:ms:42", ctx = context))
         assertNull(TrackIdentity.resolveLocalTrack("local:42", ctx = context))
+        assertNull(TrackIdentity.resolveLocalTrack("local:42", cachedLocalTrack = primary, ctx = context))
+        val listen = ListenHistory.Listen(
+            atMs = 1000L, key = "local:ms:42", title = "One", artist = "Artist", album = "", cover = "",
+            playedMs = 5000L, source = ListenHistory.Source.LOCAL,
+        )
+        for (id in listOf(null, 42L)) {
+            val identity = TrackIdentity.normalizeListen(listen.copy(mediaStoreId = id), context)
+            assertEquals("", identity.mediaUri)
+            assertNull(TrackIdentity.resolveLocalTrack(
+                identity.canonicalKey, identity.mediaUri, identity.mediaStoreId, ctx = context,
+            ))
+        }
         assertNull(TrackIdentity.resolveLocalTrack(cardKey, ctx = TrackIdentity.ResolutionContext(listOf(primary))))
         assertNull(TrackIdentity.resolveLocalTrack(cardKey, ctx = TrackIdentity.ResolutionContext(listOf(card), hasAudioPermission = false)))
     }
 
+
+    @Test
+    fun changingVolumesFlushesThePriorRecordingEvenWhenIdsMatch() {
+        var elapsed = 1000L
+        val recorded = mutableListOf<ListenHistory.Listen>()
+        val tracker = ListenTracker(
+            elapsedRealtime = { elapsed }, currentTimeMillis = { now + elapsed },
+            onRecord = { listen, _ -> recorded += listen },
+        )
+        val song = SongsModel(42, "Title", "", "Artist", "", "local:42", durationMs = 180000)
+        fun report(volume: String, playing: Boolean) {
+            tracker.update("local:42", song, ListenHistory.Source.LOCAL, playing, true,
+                mediaUri = "content://media/$volume/audio/media/42", mediaStoreId = 42L)
+        }
+        report("external", true)
+        elapsed += 45000
+        report("abcd-1234", true)
+        elapsed += 45000
+        report("abcd-1234", false)
+        assertEquals(listOf("local:ms:42", "local:uri:content://media/abcd-1234/audio/media/42"),
+            recorded.map { TrackIdentity.canonicalRecordingKey(it) })
+    }
 
     private val zone = ZoneId.of("UTC")
     private val now = ZonedDateTime.of(2026, 12, 10, 20, 0, 0, 0, zone).toInstant().toEpochMilli()
