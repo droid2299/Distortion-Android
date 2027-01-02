@@ -25,9 +25,37 @@ object VocalBalance {
     const val NEUTRAL = 0.0f
     const val KARAOKE_PRESET = -0.85f
     const val PODCAST_BOOST_PRESET = 0.75f
+    const val STEP_COUNT = 20
+    const val STEP_PERCENT = 5
+    const val NEAR_ZERO_SNAP = 0.04f
 
     @Volatile
     var current: Float = NEUTRAL
+
+    /**
+     * Normalizes a vocal balance value into discrete 5% integer steps in `[-20, +20]`,
+     * preserving the near-zero snap (`|v| < 0.04f -> 0`) so bit-exact bypass engages reliably.
+     */
+    fun normalizeStep(value: Float): Int {
+        if (!value.isFinite()) return 0
+        val clamped = value.coerceIn(MIN, MAX)
+        if (abs(clamped) < NEAR_ZERO_SNAP) return 0
+        return (clamped * STEP_COUNT).roundToInt().coerceIn(-STEP_COUNT, STEP_COUNT)
+    }
+
+    /** Converts a normalized integer step in `[-20, +20]` to its canonical float value. */
+    fun stepToFloat(step: Int): Float =
+        step.coerceIn(-STEP_COUNT, STEP_COUNT) / STEP_COUNT.toFloat()
+
+    /** Returns the canonical stepped float value for [value]. */
+    fun normalize(value: Float): Float = stepToFloat(normalizeStep(value))
+
+    /** Returns the signed percentage (`-100..100` in 5% steps) matching [normalizeStep]. */
+    fun toPercent(value: Float): Int = normalizeStep(value) * STEP_PERCENT
+
+    /** Returns true only when [balance] and [presetValue] match the exact same normalized step. */
+    fun isPresetSelected(balance: Float, presetValue: Float): Boolean =
+        normalizeStep(balance) == normalizeStep(presetValue)
 }
 
 /**
