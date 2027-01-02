@@ -539,6 +539,39 @@ object SongPlayer {
             state.updateSongState("", "", "", false, 0, 0, "")
             state.likeState.value = false
         }
+        com.music.spotui.widget.NowPlayingWidget.clearSession(runCatching { Graph.app }.getOrNull())
+    }
+
+    internal fun sessionGeneration(): Int = sessionGen.get()
+
+    internal fun widgetSessionStamp(): com.music.spotui.widget.NowPlayingWidget.SessionStamp =
+        com.music.spotui.widget.NowPlayingWidget.SessionStamp(
+            accountGeneration = SessionActions.generation,
+            playerGeneration = sessionGen.get(),
+            guestMode = com.music.spotui.data.GuestSession.active,
+        )
+
+    /**
+     * True when a verified active playback session can own widget state and receive widget controls:
+     * active local playback (signed-in or guest) or a signed-in session with live playback state.
+     * False after logout, during account switches, or in guest mode before playback starts.
+     */
+    internal fun hasActiveWidgetSession(context: Context): Boolean {
+        if (SessionActions.switching.value) return false
+        if (com.music.spotui.data.GuestSession.active) {
+            return LocalPlayer.active.value && LocalPlayer.current() != null
+        }
+        if (SessionActions.signedOut.value) return false
+        val loggedIn = context.applicationContext
+            .getSharedPreferences("myspoti_prefs", Context.MODE_PRIVATE)
+            .getBoolean("LoggedIn", false)
+        if (!loggedIn) return false
+        if (LocalPlayer.active.value && LocalPlayer.current() != null) return true
+        return _nowPlaying.value.uri.isNotBlank() ||
+            currentTrackId.isNotBlank() ||
+            playing ||
+            routing ||
+            adState.value
     }
 
     private fun trackIdOf(uri: String) = uri.removePrefix(SPOTIFY_TRACK_PREFIX).takeIf { uri.startsWith(SPOTIFY_TRACK_PREFIX) }.orEmpty()
@@ -618,11 +651,18 @@ object SongPlayer {
             shuffle = isShuffleOn(),
             episode = !ad && isEpisode,
         ))
-        com.music.spotui.widget.NowPlayingWidget.show(Graph.app,
-            title = title,
-            artist = artist,
-            coverUrl = cover,
-            playing = isPlaying() && !ad)
+        if (hasActiveWidgetSession(Graph.app)) {
+            com.music.spotui.widget.NowPlayingWidget.show(
+                context = Graph.app,
+                title = title,
+                artist = artist,
+                coverUrl = cover,
+                playing = isPlaying() && !ad,
+                sessionStamp = widgetSessionStamp(),
+            )
+        } else {
+            com.music.spotui.widget.NowPlayingWidget.clearSession(Graph.app)
+        }
     }
 
     /** The hidden songs ("Not interested") skipped in a row; one met twice means the list holds nothing else. */

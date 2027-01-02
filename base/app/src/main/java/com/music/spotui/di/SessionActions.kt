@@ -58,6 +58,7 @@ object SessionActions {
         // Freeze session updates and seal the listen tracker BEFORE stopping playback or parking/clearing history.
         app.getSharedPreferences("myspoti_prefs", android.content.Context.MODE_PRIVATE)
             .edit().putBoolean("LoggedIn", false).remove("CurrentAccountName").apply()
+        com.music.spotui.widget.NowPlayingWidget.clearSession(app)
         SongPlayer.sealListenSession(
             retiredGeneration = leavingGeneration,
             flushEligible = !forget,
@@ -179,6 +180,7 @@ object SessionActions {
         val account = com.music.spotui.data.api.ProfileCache.id
         val key = account?.let { com.music.spotui.data.offline.OfflineAccounts.keyOf(it) } ?: MyspotiRuntime.host.accounts.list.value.current?.key
         generation++
+        com.music.spotui.widget.NowPlayingWidget.clearSession(runCatching { Graph.app }.getOrNull())
         SongPlayer.sealListenSession(
             retiredGeneration = leavingGeneration,
             flushEligible = true,

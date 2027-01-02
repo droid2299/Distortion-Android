@@ -17,8 +17,10 @@ object GuestSession {
     }
 
     fun set(context: Context, enabled: Boolean) {
+        val changed = active != enabled
         active = enabled
         context.getSharedPreferences("distortion_session", Context.MODE_PRIVATE).edit().putBoolean("guest", enabled).apply()
+        if (changed) com.music.spotui.widget.NowPlayingWidget.clearSession(context)
     }
 }
 
