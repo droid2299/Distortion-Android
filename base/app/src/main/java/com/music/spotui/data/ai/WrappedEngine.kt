@@ -418,11 +418,6 @@ object WrappedEngine {
         )
     }
 
-    private fun canonicalTrackId(
-        listen: ListenHistory.Listen,
-        identityContext: TrackIdentity.ResolutionContext = TrackIdentity.ResolutionContext.EMPTY,
-    ): String = TrackIdentity.canonicalRecordingKey(listen, identityContext)
-
     internal fun computeLongestDayStreak(dates: Set<LocalDate>): Int {
         if (dates.isEmpty()) return 0
         val sorted = dates.sorted()

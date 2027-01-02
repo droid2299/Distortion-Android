@@ -88,11 +88,11 @@ object TrackIdentity {
     fun canonicalKeyFromUri(rawUri: String?): String? {
         val trimmed = rawUri?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
-        val sp = spotifyIdFromUri(trimmed)
-        if (sp.isNotBlank()) return "spotify:track:$sp"
-        val msId = mediaStoreIdFromUri(trimmed)
-        if (msId != null) return "local:ms:$msId"
         val norm = normalizeMediaUri(trimmed)
+        val sp = spotifyIdFromUri(trimmed).ifBlank { spotifyIdFromUri(norm) }
+        if (sp.isNotBlank()) return "spotify:track:$sp"
+        val msId = mediaStoreIdFromUri(norm) ?: mediaStoreIdFromUri(trimmed)
+        if (msId != null) return "local:ms:$msId"
         if (norm.isNotEmpty()) return "local:uri:$norm"
         return null
     }
@@ -255,12 +255,13 @@ object TrackIdentity {
             )
         }
 
-        val explicitMsId = listen.mediaStoreId?.takeIf { it >= 0L }
-            ?: mediaStoreIdFromUri(listen.mediaUri)
-            ?: mediaStoreIdFromUri(listen.key)
         val explicitUri = normalizeMediaUri(listen.mediaUri).ifBlank {
             if (listen.key.contains("://")) normalizeMediaUri(listen.key) else ""
         }
+        val explicitMsId = listen.mediaStoreId?.takeIf { it >= 0L }
+            ?: mediaStoreIdFromUri(explicitUri)
+            ?: mediaStoreIdFromUri(listen.mediaUri)
+            ?: mediaStoreIdFromUri(listen.key)
         if (explicitMsId != null) {
             return NormalizedListenIdentity(
                 canonicalKey = "local:ms:$explicitMsId",

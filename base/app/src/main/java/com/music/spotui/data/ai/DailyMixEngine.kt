@@ -134,7 +134,6 @@ object DailyMixEngine {
         if (isGuest && grouped.size < MIN_TRACKS_FOR_CLUSTERS && guestSupplement.isNotEmpty()) {
             guestSupplement.forEachIndexed { idx, track ->
                 val rawUri = runCatching { track.uri.toString() }.getOrDefault("")
-                if (!identityContext.hasAudioPermission && TrackIdentity.requiresAudioPermission(rawUri)) return@forEachIndexed
                 val spId = TrackIdentity.spotifyIdFromUri(rawUri)
                 val synthetic = ListenHistory.Listen(
                     atMs = nowMs - (idx + 1) * 4 * 3_600_000L,

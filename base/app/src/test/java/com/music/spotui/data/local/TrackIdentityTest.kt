@@ -1,6 +1,7 @@
 package com.music.spotui.data.local
 
 import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
 import com.music.spotui.data.ai.DailyMixEngine
 import com.music.spotui.data.ai.GeneratedPlaybackEngine
 import com.music.spotui.data.ai.GeneratedTrackItem
@@ -480,5 +481,98 @@ class TrackIdentityTest {
             "Legacy hash matching both a playlist occurrence and an unrelated MediaStore ID must stay unavailable",
             TrackIdentity.resolveLocalTrack(key = "local:$occHash", ctx = ctx),
         )
+    }
+
+    @Test
+    fun tcBug012A_localPrefixedMediaStoreUriCollapsesConsistentlyToCanonicalMediaStoreKey() {
+        val prefixed = "local:content://media/external/audio/media/42"
+        assertEquals("local:ms:42", TrackIdentity.canonicalKeyFromUri(prefixed))
+        val listen = ListenHistory.Listen(
+            atMs = now - 300_000L,
+            key = prefixed,
+            title = "Prefixed Song",
+            artist = "Local Band",
+            album = "Album",
+            cover = "",
+            playedMs = 180_000L,
+            source = ListenHistory.Source.LOCAL,
+            mediaUri = prefixed,
+        )
+        val norm = TrackIdentity.normalizeListen(listen)
+        assertEquals("local:ms:42", norm.canonicalKey)
+        assertEquals(42L, norm.mediaStoreId)
+        assertEquals("content://media/external/audio/media/42", norm.mediaUri)
+    }
+
+    @Test
+    fun tcBug012B_dailyMixRetainsUnpermittedGuestSupplementRowsWithNullLocalTrack() {
+        val tracks = (1L..4L).map { id -> deviceTrack(id, "Track $id", "Artist $id") }
+        val noPermCtx = TrackIdentity.ResolutionContext(
+            localTracks = tracks,
+            hasAudioPermission = false,
+        )
+        val snap = DailyMixEngine.generate(
+            listens = emptyList(),
+            isGuest = true,
+            nowMs = now,
+            zone = zone,
+            guestSupplement = tracks,
+            identityContext = noPermCtx,
+        )
+        val daylist = snap.daylist
+        assertNotNull(daylist)
+        assertTrue(daylist!!.tracks.isNotEmpty())
+        assertTrue(
+            "Unpermitted content:// tracks must retain unavailable state (localTrack == null)",
+            daylist.tracks.all { it.localTrack == null },
+        )
+    }
+
+    @Test
+    fun tcBug012A_listeningBackupRoundTripPreservesAdditiveMediaIdentityAndLegacyLines() = kotlinx.coroutines.runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        ListenHistory.init(ctx)
+        LocalPlaylists.init(ctx)
+        try {
+            val withMedia = ListenHistory.Listen(
+                atMs = now - 2_000_000L,
+                key = "local:123456",
+                title = "Playlist Song",
+                artist = "Local Band",
+                album = "Local Album",
+                cover = "",
+                playedMs = 180_000L,
+                source = ListenHistory.Source.LOCAL,
+                artists = listOf("Local Band"),
+                mediaUri = "content://media/external/audio/media/42",
+                mediaStoreId = 42L,
+            )
+            val legacy = ListenHistory.Listen(
+                atMs = now - 1_000_000L,
+                key = "local:999",
+                title = "Legacy Song",
+                artist = "Old Band",
+                album = "Old Album",
+                cover = "",
+                playedMs = 120_000L,
+                source = ListenHistory.Source.LOCAL,
+                artists = listOf("Old Band"),
+            )
+            ListenHistory.importListens(listOf(withMedia, legacy), guest = true, replace = true)
+            val snapshot = ListeningBackup.createSnapshot(ctx, isGuest = true)
+            val archiveBytes = ListeningBackup.encrypt(snapshot, "bug012-pass", iterations = 10_000)
+
+            ListenHistory.importListens(emptyList(), guest = true, replace = true)
+            assertTrue(ListenHistory.allGuest().isEmpty())
+
+            val decrypted = ListeningBackup.decrypt(archiveBytes, "bug012-pass")
+            ListeningBackup.restoreSnapshot(ctx, decrypted, isGuest = true, mode = BackupRestoreMode.REPLACE)
+            val restored = ListenHistory.allGuest()
+            assertEquals(2, restored.size)
+            assertEquals(withMedia, restored.first { it.key == "local:123456" })
+            assertEquals(legacy, restored.first { it.key == "local:999" })
+        } finally {
+            ListenHistory.importListens(emptyList(), guest = true, replace = true)
+        }
     }
 }
