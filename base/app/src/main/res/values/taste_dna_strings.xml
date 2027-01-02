@@ -9,6 +9,11 @@
     <string name="taste_dna_nickname_label">Card nickname</string>
     <string name="taste_dna_qr_cd">Offline Taste DNA QR code</string>
     <string name="taste_dna_qr_hint">100% offline code — zero account IDs or servers. Let a friend scan this QR or paste your code.</string>
+    <string name="taste_dna_export_reduced_artist_one">Compact share code: 1 lower-ranked artist omitted so the QR stays scannable.</string>
+    <string name="taste_dna_export_reduced_artists">Compact share code: %1$d lower-ranked artists omitted so the QR stays scannable.</string>
+    <string name="taste_dna_export_reduced_artist_one_and_text">Compact share code: 1 lower-ranked artist omitted and card label shortened so the QR stays scannable.</string>
+    <string name="taste_dna_export_reduced_artists_and_text">Compact share code: %1$d lower-ranked artists omitted and card label shortened so the QR stays scannable.</string>
+    <string name="taste_dna_export_reduced_text">Compact share code: card label shortened slightly so the QR stays scannable.</string>
     <string name="taste_dna_copy_code">Copy code</string>
     <string name="taste_dna_share_card">Share card</string>
     <string name="taste_dna_copied_toast">Taste DNA code copied</string>

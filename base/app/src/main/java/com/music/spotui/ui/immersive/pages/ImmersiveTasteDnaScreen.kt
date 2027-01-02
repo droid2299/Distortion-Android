@@ -69,6 +69,26 @@ import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.expressivePress
 import kotlinx.coroutines.launch
 
+internal fun formatExportDisclosure(
+    context: Context,
+    export: com.music.spotui.data.ai.TasteDnaExport,
+): String? {
+    val textTrimmed = export.trimmedNickname || export.trimmedArchetype
+    return when {
+        export.omittedArtistCount == 1 && textTrimmed ->
+            context.getString(R.string.taste_dna_export_reduced_artist_one_and_text)
+        export.omittedArtistCount > 1 && textTrimmed ->
+            context.getString(R.string.taste_dna_export_reduced_artists_and_text, export.omittedArtistCount)
+        export.omittedArtistCount == 1 ->
+            context.getString(R.string.taste_dna_export_reduced_artist_one)
+        export.omittedArtistCount > 1 ->
+            context.getString(R.string.taste_dna_export_reduced_artists, export.omittedArtistCount)
+        textTrimmed ->
+            context.getString(R.string.taste_dna_export_reduced_text)
+        else -> null
+    }
+}
+
 @Composable
 fun ImmersiveTasteDnaScreen(
     navController: NavController,
@@ -86,7 +106,9 @@ fun ImmersiveTasteDnaScreen(
         profile = TasteDnaEngine.computeForSession(isGuest, nickname)
     }
 
-    val myCode = remember(profile) { TasteDnaEngine.encode(profile) }
+    val export = remember(profile) { TasteDnaEngine.encodeDetailed(profile) }
+    val myCode = export.code
+    val exportDisclosure = remember(export) { formatExportDisclosure(ctx, export) }
 
     fun compareCode(raw: String) {
         val decoded = TasteDnaEngine.decode(raw)
@@ -100,15 +122,16 @@ fun ImmersiveTasteDnaScreen(
     }
 
     ImmersiveTasteDnaContent(
-        profile = profile,
+        profile = export.exportedProfile,
         myCode = myCode,
         nickname = nickname,
         friendCodeInput = friendCodeInput,
         matchResult = matchResult,
         errorMessage = errorMessage,
+        exportDisclosure = exportDisclosure,
         onBack = { navController.popBackStack() },
         onNicknameChange = {
-            nickname = it.take(24)
+            nickname = TasteDnaEngine.limitNickname(it)
             TasteDnaEngine.saveNickname(ctx, nickname)
         },
         onCopyCode = {
@@ -118,7 +141,7 @@ fun ImmersiveTasteDnaScreen(
         },
         onShareDna = {
             scope.launch {
-                TasteDnaShareCard.shareDna(ctx, profile, myCode, ctx.getString(R.string.taste_dna_title))
+                TasteDnaShareCard.shareDna(ctx, export.exportedProfile, myCode, ctx.getString(R.string.taste_dna_title))
             }
         },
         onFriendCodeChange = { friendCodeInput = it },
@@ -166,6 +189,7 @@ internal fun ImmersiveTasteDnaContent(
     onCompareFriendCode: () -> Unit,
     onScanFriendQr: () -> Unit,
     onShareMatch: (TasteMatchResult) -> Unit,
+    exportDisclosure: String? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -358,6 +382,14 @@ internal fun ImmersiveTasteDnaContent(
                             color = scheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
+                        if (!exportDisclosure.isNullOrBlank()) {
+                            Text(
+                                text = exportDisclosure,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.primary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

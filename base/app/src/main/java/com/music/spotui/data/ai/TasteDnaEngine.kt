@@ -4,6 +4,8 @@ import android.content.Context
 import com.music.spotui.data.local.ListenHistory
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZoneId
@@ -35,6 +37,21 @@ data class TasteDnaProfile(
     val archetype: String,
 )
 
+/**
+ * Result of encoding a [TasteDnaProfile] into a bounded `DSTDNA1:` offline share payload (BUG-027).
+ * [exportedProfile] always matches what [TasteDnaEngine.decode] reconstructs from [code].
+ */
+data class TasteDnaExport(
+    val code: String,
+    val exportedProfile: TasteDnaProfile,
+    val trimmedNickname: Boolean = false,
+    val trimmedArchetype: Boolean = false,
+    val omittedArtistCount: Int = 0,
+) {
+    val wasReduced: Boolean
+        get() = trimmedNickname || trimmedArchetype || omittedArtistCount > 0
+}
+
 data class TasteMatchResult(
     val scorePercent: Int,
     val artistOverlapPercent: Int,
@@ -54,8 +71,98 @@ enum class MatchHeadline {
 
 object TasteDnaEngine {
     const val CODE_PREFIX = "DSTDNA1:"
-    private const val MAX_CODE_LENGTH = 1400
+    const val MAX_CODE_LENGTH = 1400
     private const val MAX_ARTISTS = 10
+    private const val MAX_NICKNAME_CODE_POINTS = 24
+    private const val MAX_ARCHETYPE_CODE_POINTS = 32
+
+    /**
+     * Strips unpaired UTF-16 surrogates and caps [text] to at most [maxCodePoints] whole Unicode
+     * scalar values so emoji and supplementary characters are never split mid-surrogate.
+     */
+    fun truncateByCodePoints(text: String, maxCodePoints: Int): String {
+        if (maxCodePoints <= 0 || text.isEmpty()) return ""
+        val sb = StringBuilder(text.length)
+        var i = 0
+        var count = 0
+        while (i < text.length && count < maxCodePoints) {
+            val ch = text[i]
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < text.length && Character.isLowSurrogate(text[i + 1])) {
+                    sb.append(ch).append(text[i + 1])
+                    i += 2
+                    count++
+                } else {
+                    // Drop unpaired high surrogate
+                    i++
+                }
+            } else if (Character.isLowSurrogate(ch)) {
+                // Drop unpaired low surrogate
+                i++
+            } else {
+                sb.append(ch)
+                i++
+                count++
+            }
+        }
+        return sb.toString()
+    }
+
+    /** Strips unpaired UTF-16 surrogates without truncating identity text. */
+    internal fun sanitizeUnicode(text: String): String {
+        if (text.isEmpty()) return ""
+        var needsClean = false
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < text.length && Character.isLowSurrogate(text[i + 1])) {
+                    i += 2
+                } else {
+                    needsClean = true
+                    break
+                }
+            } else if (Character.isLowSurrogate(ch)) {
+                needsClean = true
+                break
+            } else {
+                i++
+            }
+        }
+        if (!needsClean) return text
+        val sb = StringBuilder(text.length)
+        i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < text.length && Character.isLowSurrogate(text[i + 1])) {
+                    sb.append(ch).append(text[i + 1])
+                    i += 2
+                } else {
+                    i++
+                }
+            } else if (Character.isLowSurrogate(ch)) {
+                i++
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    internal fun codePointLength(text: String): Int = text.codePointCount(0, text.length)
+
+    /** Safe whole-codepoint cap for nickname text input. */
+    fun limitNickname(raw: String): String = truncateByCodePoints(raw, MAX_NICKNAME_CODE_POINTS)
+
+    /**
+     * Strips lone surrogates, trims leading/trailing whitespace, caps to [maxCodePoints] whole
+     * Unicode scalar values, and trims any trailing whitespace exposed at the truncation boundary
+     * so `encodeDetailed().exportedProfile` and `decode()` agree identically (BUG-027).
+     */
+    private fun cleanBoundedText(raw: String, maxCodePoints: Int, fallback: String): String =
+        truncateByCodePoints(sanitizeUnicode(raw).trim(), maxCodePoints).trimEnd().ifBlank { fallback }
 
     fun computeForSession(
         isGuest: Boolean,
@@ -80,7 +187,7 @@ object TasteDnaEngine {
             LocalAudioFeatureIndex.lookup(trackKey = key, spotifyTrackId = spotifyId)
         },
     ): TasteDnaProfile {
-        val cleanName = nickname.trim().take(24).ifBlank { "Listener" }
+        val cleanName = cleanBoundedText(nickname, MAX_NICKNAME_CODE_POINTS, "Listener")
         if (listens.isEmpty()) {
             return TasteDnaProfile(
                 nickname = cleanName,
@@ -93,12 +200,12 @@ object TasteDnaEngine {
             )
         }
 
-        // 1) Top artists (case-insensitive merge, preserving most common casing)
+        // 1) Top artists (case-insensitive merge, preserving most common casing; never silently truncate identity)
         val artistCounts = LinkedHashMap<String, Pair<String, Int>>()
         for (listen in listens) {
             val candidates = listen.artists
                 .flatMap { it.split(",") }
-                .map { it.trim() }
+                .map { sanitizeUnicode(it).trim() }
                 .filter { it.isNotEmpty() }
                 .distinctBy { it.lowercase() }
             for (artist in candidates) {
@@ -113,7 +220,7 @@ object TasteDnaEngine {
         val topMax = (rankedArtists.firstOrNull()?.second ?: 1).coerceAtLeast(1)
         val topArtists = rankedArtists.map { (name, count) ->
             val scaledWeight = ((count.toFloat() / topMax) * 100f).roundToInt().coerceIn(5, 100)
-            TasteArtistWeight(name = name.take(32), weight = scaledWeight)
+            TasteArtistWeight(name = name, weight = scaledWeight)
         }
 
         // 2) 4-quadrant local listening clock: Morning (5..11), Afternoon (12..17), Evening (18..22), Late Night (23..4)
@@ -178,29 +285,160 @@ object TasteDnaEngine {
         else -> "Evening Devotee"
     }
 
-    /** Encodes a compact, URL-safe, offline share code (`DSTDNA1:...`). */
-    fun encode(profile: TasteDnaProfile): String {
-        val artistsArr = JSONArray()
-        profile.topArtists.take(MAX_ARTISTS).forEach { artist ->
-            artistsArr.put(JSONArray().put(artist.name.take(32)).put(artist.weight.coerceIn(1, 100)))
+    /**
+     * Encodes a compact, URL-safe, offline share code (`DSTDNA1:...`) guaranteed to fit within
+     * [MAX_CODE_LENGTH] (1400) characters and round-trip cleanly through [decode].
+     */
+    fun encode(profile: TasteDnaProfile): String = encodeDetailed(profile).code
+
+    /**
+     * Encodes [profile] while measuring the final URL-safe unpadded `DSTDNA1:` code length against
+     * [MAX_CODE_LENGTH] (1400). Reduces optional text (`archetype`, then `nickname`) by whole
+     * Unicode code points first, then omits lowest-ranked artists without ever truncating an
+     * included artist's identity. Returns the exact [TasteDnaExport.exportedProfile] matching the
+     * encoded payload alongside reduction disclosure flags (BUG-027).
+     */
+    fun encodeDetailed(profile: TasteDnaProfile): TasteDnaExport {
+        val rawNickname = sanitizeUnicode(profile.nickname).trim()
+        val initialNickname = cleanBoundedText(rawNickname, MAX_NICKNAME_CODE_POINTS, "Friend")
+        val initialNickTrimmed = rawNickname.isNotEmpty() && initialNickname != rawNickname
+
+        val rawArchetype = sanitizeUnicode(profile.archetype).trim()
+        val initialArchetype = cleanBoundedText(rawArchetype, MAX_ARCHETYPE_CODE_POINTS, "Music Lover")
+        val initialArchTrimmed = rawArchetype.isNotEmpty() && initialArchetype != rawArchetype
+
+        val clock = if (profile.clockQuadrants.size == 4) {
+            profile.clockQuadrants.map { it.coerceIn(0, 100) }
+        } else {
+            listOf(25, 25, 25, 25)
         }
-        val clockArr = JSONArray()
-        val q = if (profile.clockQuadrants.size == 4) profile.clockQuadrants else listOf(25, 25, 25, 25)
-        q.forEach { clockArr.put(it.coerceIn(0, 100)) }
+        val explorer = profile.explorerScore.coerceIn(0, 100)
+        val totalListens = profile.totalListens.coerceAtLeast(0)
+        val bpm = profile.avgBpm?.coerceIn(40, 240)
 
-        val jsonObj = JSONObject()
-            .put("n", profile.nickname.take(24))
-            .put("a", artistsArr)
-            .put("c", clockArr)
-            .put("e", profile.explorerScore.coerceIn(0, 100))
-            .put("t", profile.totalListens.coerceAtLeast(0))
-            .put("k", profile.archetype.take(32))
-        profile.avgBpm?.let { jsonObj.put("b", it.coerceIn(40, 240)) }
-        val json = jsonObj.toString()
+        // Never silently truncate artist identities; sanitize lone surrogates and keep up to MAX_ARTISTS.
+        val allCandidateArtists = profile.topArtists
+            .mapNotNull { artist ->
+                val clean = sanitizeUnicode(artist.name).trim()
+                if (clean.isEmpty()) null else TasteArtistWeight(clean, artist.weight.coerceIn(1, 100))
+            }
+            .take(MAX_ARTISTS)
+        val overflowArtists = (profile.topArtists.count { sanitizeUnicode(it.name).trim().isNotEmpty() } - allCandidateArtists.size)
+            .coerceAtLeast(0)
 
-        val encoded = Base64.getUrlEncoder().withoutPadding()
-            .encodeToString(json.toByteArray(StandardCharsets.UTF_8))
-        return "$CODE_PREFIX$encoded"
+        fun serialize(nick: String, arch: String, artists: List<TasteArtistWeight>): String {
+            val artistsArr = JSONArray()
+            artists.forEach { artist ->
+                artistsArr.put(JSONArray().put(artist.name).put(artist.weight))
+            }
+            val clockArr = JSONArray()
+            clock.forEach { clockArr.put(it) }
+            val jsonObj = JSONObject()
+                .put("n", nick)
+                .put("a", artistsArr)
+                .put("c", clockArr)
+                .put("e", explorer)
+                .put("t", totalListens)
+                .put("k", arch)
+            bpm?.let { jsonObj.put("b", it) }
+            val encoded = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(jsonObj.toString().toByteArray(StandardCharsets.UTF_8))
+            return "$CODE_PREFIX$encoded"
+        }
+
+        // Try keeping the maximum number of intact artists; for a given artist count k, first check
+        // full optional text, then reduce optional text (archetype then nickname) by whole code
+        // points. If even minimal optional text cannot fit k artists, omit the lowest-ranked artist
+        // and re-attempt with full optional text so optional metadata is not needlessly mangled.
+        for (artistCount in allCandidateArtists.size downTo 0) {
+            val keptArtists = allCandidateArtists.take(artistCount)
+            val omitted = overflowArtists + (allCandidateArtists.size - artistCount)
+
+            var nick = initialNickname
+            var arch = initialArchetype
+            var code = serialize(nick, arch, keptArtists)
+            if (code.length <= MAX_CODE_LENGTH) {
+                return TasteDnaExport(
+                    code = code,
+                    exportedProfile = TasteDnaProfile(
+                        nickname = nick,
+                        topArtists = keptArtists,
+                        clockQuadrants = clock,
+                        explorerScore = explorer,
+                        avgBpm = bpm,
+                        totalListens = totalListens,
+                        archetype = arch,
+                    ),
+                    trimmedNickname = initialNickTrimmed,
+                    trimmedArchetype = initialArchTrimmed,
+                    omittedArtistCount = omitted,
+                )
+            }
+
+            // Can reducing optional text (archetype, then nickname) by whole code points make k artists fit?
+            val minNick = if (codePointLength(nick) > 1) truncateByCodePoints(nick, 1) else nick
+            val minArch = if (codePointLength(arch) > 1) truncateByCodePoints(arch, 1) else arch
+            val minimalCode = serialize(minNick, minArch, keptArtists)
+            if (minimalCode.length > MAX_CODE_LENGTH && artistCount > 0) {
+                // Reducing optional text alone cannot fit k artists — omit the lowest-ranked artist next.
+                continue
+            }
+
+            // Shrink archetype by whole code points first
+            var archCp = codePointLength(arch)
+            while (code.length > MAX_CODE_LENGTH && archCp > 1) {
+                archCp--
+                arch = truncateByCodePoints(initialArchetype, archCp).trimEnd()
+                if (arch.isEmpty()) arch = truncateByCodePoints(initialArchetype, 1)
+                code = serialize(nick, arch, keptArtists)
+            }
+            // Then shrink nickname by whole code points if still needed
+            var nickCp = codePointLength(nick)
+            while (code.length > MAX_CODE_LENGTH && nickCp > 1) {
+                nickCp--
+                nick = truncateByCodePoints(initialNickname, nickCp).trimEnd()
+                if (nick.isEmpty()) nick = truncateByCodePoints(initialNickname, 1)
+                code = serialize(nick, arch, keptArtists)
+            }
+
+            if (code.length <= MAX_CODE_LENGTH) {
+                return TasteDnaExport(
+                    code = code,
+                    exportedProfile = TasteDnaProfile(
+                        nickname = nick,
+                        topArtists = keptArtists,
+                        clockQuadrants = clock,
+                        explorerScore = explorer,
+                        avgBpm = bpm,
+                        totalListens = totalListens,
+                        archetype = arch,
+                    ),
+                    trimmedNickname = initialNickTrimmed || nick != initialNickname,
+                    trimmedArchetype = initialArchTrimmed || arch != initialArchetype,
+                    omittedArtistCount = omitted,
+                )
+            }
+        }
+
+        // Fallback for pathological 0-artist input with multi-byte 1-codepoint edge case
+        val fallbackNick = "Friend"
+        val fallbackArch = "Music Lover"
+        val fallbackCode = serialize(fallbackNick, fallbackArch, emptyList())
+        return TasteDnaExport(
+            code = fallbackCode,
+            exportedProfile = TasteDnaProfile(
+                nickname = fallbackNick,
+                topArtists = emptyList(),
+                clockQuadrants = clock,
+                explorerScore = explorer,
+                avgBpm = bpm,
+                totalListens = totalListens,
+                archetype = fallbackArch,
+            ),
+            trimmedNickname = fallbackNick != rawNickname,
+            trimmedArchetype = fallbackArch != rawArchetype,
+            omittedArtistCount = overflowArtists + allCandidateArtists.size,
+        )
     }
 
     /** Decodes a friend's offline `DSTDNA1:...` code safely, returning null on invalid input. */
@@ -212,13 +450,17 @@ object TasteDnaEngine {
 
         return runCatching {
             val bytes = Base64.getUrlDecoder().decode(payload)
-            val o = JSONObject(String(bytes, StandardCharsets.UTF_8))
-            val name = o.optString("n").trim().take(24).ifBlank { "Friend" }
+            val utf8Decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            val jsonText = utf8Decoder.decode(ByteBuffer.wrap(bytes)).toString()
+            val o = JSONObject(jsonText)
+            val name = cleanBoundedText(o.optString("n"), MAX_NICKNAME_CODE_POINTS, "Friend")
             val aArr = o.optJSONArray("a") ?: JSONArray()
             val artists = buildList {
                 for (i in 0 until min(aArr.length(), MAX_ARTISTS)) {
                     val pair = aArr.optJSONArray(i) ?: continue
-                    val aName = pair.optString(0).trim().take(32)
+                    val aName = sanitizeUnicode(pair.optString(0)).trim()
                     val weight = pair.optInt(1, 50).coerceIn(1, 100)
                     if (aName.isNotEmpty()) add(TasteArtistWeight(aName, weight))
                 }
@@ -236,7 +478,7 @@ object TasteDnaEngine {
                 null
             }
             val listens = o.optInt("t", 0).coerceAtLeast(0)
-            val archetype = o.optString("k").trim().take(32).ifBlank { "Music Lover" }
+            val archetype = cleanBoundedText(o.optString("k"), MAX_ARCHETYPE_CODE_POINTS, "Music Lover")
 
             TasteDnaProfile(
                 nickname = name,
@@ -325,7 +567,8 @@ object TasteDnaEngine {
             .getString("nickname", "").orEmpty()
 
     fun saveNickname(context: Context, name: String) {
+        val cleaned = truncateByCodePoints(sanitizeUnicode(name).trim(), MAX_NICKNAME_CODE_POINTS).trimEnd()
         context.getSharedPreferences("taste_dna_prefs", Context.MODE_PRIVATE)
-            .edit().putString("nickname", name.trim().take(24)).apply()
+            .edit().putString("nickname", cleaned).apply()
     }
 }
