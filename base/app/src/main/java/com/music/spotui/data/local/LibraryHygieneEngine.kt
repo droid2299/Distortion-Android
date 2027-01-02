@@ -663,11 +663,19 @@ object LibraryHygieneEngine {
         if (entries.isEmpty()) return@withContext CleanupOutcome()
         onProgress?.invoke(0, entries.size)
         // Provider reads stay outside the store lock. New or changed anchors fail closed.
-        val metadataLists = entries.filter { it.matchKind == DuplicateMatchKind.POSSIBLE_METADATA }
-            .mapTo(HashSet()) { it.playlistId }
-        val verified = if (metadataLists.isEmpty()) emptySet() else LocalPlaylists.list()
-            .filter { it.id in metadataLists }.flatMap { it.items }.map { it.uri }.distinct()
-            .filterTo(HashSet()) { uriPresence(it) == UriPresence.EXISTS }
+        val metadata = entries.filter { it.matchKind == DuplicateMatchKind.POSSIBLE_METADATA }
+            .groupBy { it.playlistId }
+        val verified = HashSet<String>()
+        if (metadata.isNotEmpty()) {
+            for (playlist in LocalPlaylists.list()) {
+                val selected = metadata[playlist.id] ?: continue
+                val wanted = selected.mapTo(HashSet()) { fingerprint(it.title, it.artist) }
+                playlist.items.asSequence()
+                    .filter { fingerprint(it.title, it.artist) in wanted }
+                    .map { it.uri }.distinct()
+                    .filterTo(verified) { uriPresence(it) == UriPresence.EXISTS }
+            }
+        }
         val requests = entries.map {
             LocalPlaylists.RemovalRequest(
                 playlistId = it.playlistId,
