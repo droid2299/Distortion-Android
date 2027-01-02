@@ -1,6 +1,11 @@
 package com.music.spotui.data.ai
 
 import com.music.spotui.data.local.ListenHistory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -13,6 +18,8 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Base64
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class TasteDnaEngineTest {
 
@@ -314,5 +321,149 @@ class TasteDnaEngineTest {
         assertEquals("Distinct >32-char artists sharing a 32-char prefix must not collide as shared", emptyList<String>(), match.sharedArtists)
         assertEquals(0, match.artistOverlapPercent)
         assertEquals(listOf(artistB), match.discoveriesFromFriend)
+    }
+
+    @Test
+    fun tcBug028A_loadForSessionLoadsOnceOnIoAggregatesOnDefaultAndWithNicknameCopiesWithoutReload() = runBlocking {
+        TasteDnaEngine.clearSessionCache()
+        val ioExec = Executors.newSingleThreadExecutor { r -> Thread(r, "dna-io-test") }
+        val compExec = Executors.newSingleThreadExecutor { r -> Thread(r, "dna-compute-test") }
+        val ioDisp = ioExec.asCoroutineDispatcher()
+        val compDisp = compExec.asCoroutineDispatcher()
+        try {
+            val base = Instant.parse("2026-12-10T20:00:00Z").toEpochMilli()
+            val tenThousand = List(10_000) { idx ->
+                val artist = "Artist ${idx % 25}"
+                ListenHistory.Listen(
+                    atMs = base + idx * 1_000L,
+                    key = "k${idx % 200}",
+                    title = "Track ${idx % 200}",
+                    artist = artist,
+                    album = "Album",
+                    cover = "",
+                    playedMs = 180_000L,
+                    source = ListenHistory.Source.LOCAL,
+                    artists = listOf(artist),
+                )
+            }
+            val historyLoads = AtomicInteger(0)
+            var historyThread = ""
+            var lookupThread = ""
+            val key = TasteDnaLoadKey(
+                sessionKey = TasteDnaSessionKey(isGuest = true, ownerKey = "guest", sessionGeneration = 1L),
+                historyRevision = 7L,
+            )
+
+            val first = TasteDnaEngine.loadForSession(
+                key = key,
+                zoneId = ZoneOffset.UTC,
+                ioDispatcher = ioDisp,
+                computeDispatcher = compDisp,
+                historyLoader = {
+                    historyThread = Thread.currentThread().name
+                    historyLoads.incrementAndGet()
+                    tenThousand
+                },
+                featureLookup = { _, _ ->
+                    if (lookupThread.isEmpty()) lookupThread = Thread.currentThread().name
+                    null
+                },
+            )
+            assertTrue("History must be read on IO dispatcher, got $historyThread", historyThread.startsWith("dna-io-test"))
+            assertTrue("Aggregation must run on Default/compute dispatcher, got $lookupThread", lookupThread.startsWith("dna-compute-test"))
+            assertEquals(1, historyLoads.get())
+            assertEquals(10_000, first.totalListens)
+
+            // Re-requesting the same (sessionKey, historyRevision) — e.g. rotation — hits cache with 0 extra loads.
+            val cached = TasteDnaEngine.loadForSession(
+                key = key,
+                zoneId = ZoneOffset.UTC,
+                ioDispatcher = ioDisp,
+                computeDispatcher = compDisp,
+                historyLoader = {
+                    historyLoads.incrementAndGet()
+                    tenThousand
+                },
+                featureLookup = { _, _ -> null },
+            )
+            assertEquals(1, historyLoads.get())
+            assertEquals(first, cached)
+
+            // Typing 20 characters only copies nickname — zero history reloads, zero re-aggregation.
+            var current = cached
+            val typed = StringBuilder()
+            for (i in 1..20) {
+                typed.append(('a' + (i - 1) % 26))
+                current = TasteDnaEngine.withNickname(current, typed.toString(), isGuest = true)
+            }
+            assertEquals(1, historyLoads.get())
+            assertEquals(typed.toString(), current.nickname)
+            assertEquals(first.topArtists, current.topArtists)
+            assertEquals(first.clockQuadrants, current.clockQuadrants)
+            assertEquals(10_000, current.totalListens)
+
+            // Advancing historyRevision triggers exactly one fresh load.
+            val nextRevKey = key.copy(historyRevision = 8L)
+            TasteDnaEngine.loadForSession(
+                key = nextRevKey,
+                zoneId = ZoneOffset.UTC,
+                ioDispatcher = ioDisp,
+                computeDispatcher = compDisp,
+                historyLoader = {
+                    historyLoads.incrementAndGet()
+                    tenThousand.take(5)
+                },
+                featureLookup = { _, _ -> null },
+            )
+            assertEquals(2, historyLoads.get())
+        } finally {
+            TasteDnaEngine.clearSessionCache()
+            ioExec.shutdownNow()
+            compExec.shutdownNow()
+        }
+    }
+
+    @Test
+    fun tcBug028B_clearSessionCachePreventsInFlightRetiredSessionFromRepopulatingCache() = runBlocking {
+        TasteDnaEngine.clearSessionCache()
+        val ioExec = Executors.newSingleThreadExecutor { r -> Thread(r, "dna-io-b") }
+        val compExec = Executors.newSingleThreadExecutor { r -> Thread(r, "dna-comp-b") }
+        try {
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val keyA = TasteDnaLoadKey(
+                sessionKey = TasteDnaSessionKey(isGuest = false, ownerKey = "acctA", sessionGeneration = 1L),
+                historyRevision = 1L,
+            )
+            val jobA = async {
+                TasteDnaEngine.loadForSession(
+                    key = keyA,
+                    zoneId = ZoneOffset.UTC,
+                    ioDispatcher = ioExec.asCoroutineDispatcher(),
+                    computeDispatcher = compExec.asCoroutineDispatcher(),
+                    historyLoader = {
+                        entered.complete(Unit)
+                        release.await()
+                        sampleListens(listOf("Daft Punk"), hourUtc = 21)
+                    },
+                    featureLookup = { _, _ -> null },
+                )
+            }
+            entered.await()
+            // Session switches while loadA is in flight -> clearSessionCache bumps cacheEpoch.
+            TasteDnaEngine.clearSessionCache()
+            release.complete(Unit)
+            jobA.await()
+            yield()
+
+            assertNull(
+                "Retired session load finishing after clearSessionCache must not repopulate cache",
+                TasteDnaEngine.cachedFor(keyA),
+            )
+        } finally {
+            TasteDnaEngine.clearSessionCache()
+            ioExec.shutdownNow()
+            compExec.shutdownNow()
+        }
     }
 }

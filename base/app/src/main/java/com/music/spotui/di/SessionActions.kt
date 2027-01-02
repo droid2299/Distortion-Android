@@ -9,9 +9,11 @@ import kotlinx.coroutines.flow.StateFlow
 
 /** Session-wide actions the screens trigger. */
 object SessionActions {
-    @Volatile
-    internal var generation = 0L
-        private set
+    private val _generation = MutableStateFlow(0L)
+    internal val generationState: StateFlow<Long> = _generation
+    internal var generation: Long
+        get() = _generation.value
+        private set(value) { _generation.value = value }
 
     private val _signedOut = MutableStateFlow(false)
     /** True from a logout until the next sign-in: the activity shows the login page, then starts over. */
@@ -76,6 +78,7 @@ object SessionActions {
         com.music.spotui.data.api.Api.HomeCache.clear()
         com.music.spotui.data.api.Api.LikedCache.tracks = null
         com.music.spotui.data.api.TopStats.clear()
+        com.music.spotui.data.ai.TasteDnaEngine.clearSessionCache()
         com.music.spotui.data.api.ProfileCache.clearSession()
         // Likes kept for later stay this account's, sent when it signs in again; the next account gets none.
         com.music.spotui.data.LibraryOutbox.signedOut()
@@ -185,6 +188,7 @@ object SessionActions {
             ownerKey = key,
         )
         com.music.spotui.data.local.ListenHistory.markSessionUnverified()
+        com.music.spotui.data.ai.TasteDnaEngine.clearSessionCache()
         Logbook.log("session lost without a sign-out: the account is read again at the next session")
         com.music.spotui.data.api.ProfileCache.clearSession()
         com.music.spotui.data.LibraryOutbox.signedOut()
