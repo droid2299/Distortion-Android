@@ -63,7 +63,7 @@ object EqualizerPref {
         private set
     var spatialWidth by mutableStateOf(p.getFloat("spatial_width", Spatial.DEFAULT_WIDTH).coerceIn(Spatial.MIN_WIDTH, Spatial.MAX_WIDTH))
         private set
-    var vocalBalance by mutableStateOf(p.getFloat("vocal_balance", VocalBalance.NEUTRAL).coerceIn(VocalBalance.MIN, VocalBalance.MAX))
+    var vocalBalance by mutableStateOf(VocalBalance.normalize(p.getFloat("vocal_balance", VocalBalance.NEUTRAL)))
         private set
     @Volatile private var adaptiveOffset: FloatArray? = null
 
@@ -180,11 +180,15 @@ object EqualizerPref {
 
     /** Real-time karaoke vocal reduction (-1f) to vocal/podcast boost (+1f), gliding smoothly. */
     fun setVocalBalance(c: Context, value: Float, save: Boolean = true) {
-        val clamped = value.coerceIn(VocalBalance.MIN, VocalBalance.MAX)
-        // Snap near-zero values cleanly to 0f so bit-exact bypass engages reliably.
-        vocalBalance = if (kotlin.math.abs(clamped) < 0.04f) VocalBalance.NEUTRAL else clamped
+        // Normalize to discrete 5% integer steps while keeping the near-zero snap to 0f.
+        vocalBalance = VocalBalance.normalize(value)
         push()
         if (save) prefs(c).edit().putFloat("vocal_balance", vocalBalance).apply()
+    }
+
+    internal fun reloadVocalBalance(c: Context) {
+        vocalBalance = VocalBalance.normalize(prefs(c).getFloat("vocal_balance", VocalBalance.NEUTRAL))
+        push()
     }
 
     /** Hands the curve, vocal balance, and width to the players' audio stages (read on their audio threads). */

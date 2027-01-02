@@ -50,7 +50,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -460,10 +463,12 @@ internal fun VocalBalanceExpressiveCard(
     onPresetClick: (Float) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val pct = kotlin.math.round(balance * 100f).toInt()
+    val normalizedStep = VocalBalance.normalizeStep(balance)
+    val normalizedBalance = VocalBalance.stepToFloat(normalizedStep)
+    val pct = normalizedStep * VocalBalance.STEP_PERCENT
     val statusText = when {
-        pct <= -5 -> stringResource(R.string.vocal_balance_state_karaoke, pct)
-        pct >= 5 -> stringResource(R.string.vocal_balance_state_boost, pct)
+        normalizedStep < 0 -> stringResource(R.string.vocal_balance_state_karaoke, pct)
+        normalizedStep > 0 -> stringResource(R.string.vocal_balance_state_boost, pct)
         else -> stringResource(R.string.vocal_balance_state_balanced)
     }
     val badgeShape = MaterialShapes.Cookie7Sided.toShape()
@@ -512,6 +517,7 @@ internal fun VocalBalanceExpressiveCard(
                 Surface(
                     shape = CircleShape,
                     color = scheme.onSecondaryContainer.copy(alpha = 0.14f),
+                    modifier = Modifier.testTag("vocal_balance_status"),
                 ) {
                     Text(
                         text = statusText,
@@ -528,27 +534,29 @@ internal fun VocalBalanceExpressiveCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val presets = listOf(
-                    R.string.vocal_balance_preset_karaoke to VocalBalance.KARAOKE_PRESET,
-                    R.string.vocal_balance_preset_balanced to VocalBalance.NEUTRAL,
-                    R.string.vocal_balance_preset_podcast to VocalBalance.PODCAST_BOOST_PRESET,
+                    Triple(R.string.vocal_balance_preset_karaoke, VocalBalance.KARAOKE_PRESET, "vocal_balance_preset_karaoke"),
+                    Triple(R.string.vocal_balance_preset_balanced, VocalBalance.NEUTRAL, "vocal_balance_preset_balanced"),
+                    Triple(R.string.vocal_balance_preset_podcast, VocalBalance.PODCAST_BOOST_PRESET, "vocal_balance_preset_podcast"),
                 )
-                presets.forEach { (labelRes, presetValue) ->
-                    val selected = kotlin.math.abs(balance - presetValue) < 0.08f
+                presets.forEach { (labelRes, presetValue, tag) ->
+                    val isSelected = VocalBalance.isPresetSelected(normalizedBalance, presetValue)
                     val interaction = remember { MutableInteractionSource() }
                     Surface(
-                        onClick = { onPresetClick(presetValue) },
-                        shape = RoundedCornerShape(if (selected) 16.dp else 999.dp),
-                        color = if (selected) scheme.primary else scheme.surfaceContainerLowest.copy(alpha = 0.75f),
+                        onClick = { onPresetClick(VocalBalance.normalize(presetValue)) },
+                        shape = RoundedCornerShape(if (isSelected) 16.dp else 999.dp),
+                        color = if (isSelected) scheme.primary else scheme.surfaceContainerLowest.copy(alpha = 0.75f),
                         interactionSource = interaction,
                         modifier = Modifier
                             .weight(1f)
+                            .testTag(tag)
+                            .semantics { selected = isSelected }
                             .expressivePress(interaction),
                     ) {
                         Text(
                             text = stringResource(labelRes),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (selected) scheme.onPrimary else scheme.onSurface,
+                            color = if (isSelected) scheme.onPrimary else scheme.onSurface,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -560,14 +568,15 @@ internal fun VocalBalanceExpressiveCard(
 
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ThinSlider(
-                    value = ((balance - VocalBalance.MIN) / (VocalBalance.MAX - VocalBalance.MIN)).coerceIn(0f, 1f),
+                    value = ((normalizedBalance - VocalBalance.MIN) / (VocalBalance.MAX - VocalBalance.MIN)).coerceIn(0f, 1f),
                     onValueChange = { frac ->
                         val raw = VocalBalance.MIN + frac * (VocalBalance.MAX - VocalBalance.MIN)
-                        val stepped = kotlin.math.round(raw * 20f) / 20f
-                        onBalanceChange(stepped)
+                        onBalanceChange(VocalBalance.normalize(raw))
                     },
                     onValueChangeFinished = onBalanceCommit,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vocal_balance_slider"),
                     activeColor = scheme.primary,
                 )
                 Row(

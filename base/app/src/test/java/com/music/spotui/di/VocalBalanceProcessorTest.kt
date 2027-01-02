@@ -103,6 +103,39 @@ class VocalBalanceProcessorTest {
         assertTrue("Expected peak ($maxPeak) <= 1.0f", maxPeak <= 1.0f)
     }
 
+    @Test
+    fun tcBug035a_normalizedIntegerStepsDistinguishAdjacentFivePercentStepsFromPresets() {
+        // +5% (0.05f) is step +1, NOT Balanced (0), and does not snap to 0.
+        assertEquals(0, VocalBalance.normalizeStep(VocalBalance.NEUTRAL))
+        assertEquals(1, VocalBalance.normalizeStep(0.05f))
+        assertEquals(5, VocalBalance.toPercent(0.05f))
+        assertFalse(VocalBalance.isPresetSelected(0.05f, VocalBalance.NEUTRAL))
+        assertFalse(VocalBalance.isPresetSelected(-0.05f, VocalBalance.NEUTRAL))
+        assertTrue(VocalBalance.isPresetSelected(VocalBalance.NEUTRAL, VocalBalance.NEUTRAL))
+
+        // Near-zero snap (< 0.04f) still snaps cleanly to 0 for bit-exact bypass.
+        assertEquals(0, VocalBalance.normalizeStep(0.03f))
+        assertEquals(0f, VocalBalance.normalize(-0.03f), 0f)
+        assertTrue(VocalBalance.isPresetSelected(0.03f, VocalBalance.NEUTRAL))
+        assertEquals(0, VocalBalance.normalizeStep(Float.NaN))
+        assertEquals(0, VocalBalance.normalizeStep(Float.POSITIVE_INFINITY))
+
+        // -80% (-0.80f, step -16) must NOT select Karaoke (-85%, -0.85f, step -17).
+        assertEquals(-16, VocalBalance.normalizeStep(-0.80f))
+        assertEquals(-17, VocalBalance.normalizeStep(VocalBalance.KARAOKE_PRESET))
+        assertFalse(VocalBalance.isPresetSelected(-0.80f, VocalBalance.KARAOKE_PRESET))
+        assertFalse(VocalBalance.isPresetSelected(-0.90f, VocalBalance.KARAOKE_PRESET))
+        assertTrue(VocalBalance.isPresetSelected(-0.85f, VocalBalance.KARAOKE_PRESET))
+        assertTrue(VocalBalance.isPresetSelected(-0.84999996f, VocalBalance.KARAOKE_PRESET))
+
+        // Podcast Boost (+75%, step +15) selects only itself and not +/-5% neighbors.
+        assertTrue(VocalBalance.isPresetSelected(VocalBalance.PODCAST_BOOST_PRESET, VocalBalance.PODCAST_BOOST_PRESET))
+        assertFalse(VocalBalance.isPresetSelected(0.70f, VocalBalance.PODCAST_BOOST_PRESET))
+        assertFalse(VocalBalance.isPresetSelected(0.80f, VocalBalance.PODCAST_BOOST_PRESET))
+        assertFalse(VocalBalance.isPresetSelected(VocalBalance.PODCAST_BOOST_PRESET, VocalBalance.NEUTRAL))
+        assertFalse(VocalBalance.isPresetSelected(VocalBalance.KARAOKE_PRESET, VocalBalance.PODCAST_BOOST_PRESET))
+    }
+
     private fun generateCenteredSine(frames: Int, freqHz: Double, amp: Float): FloatArray {
         val samples = FloatArray(frames * 2)
         for (i in 0 until frames) {
