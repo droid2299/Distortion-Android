@@ -315,4 +315,116 @@ class TasteDnaEngineTest {
         assertEquals(0, match.artistOverlapPercent)
         assertEquals(listOf(artistB), match.discoveriesFromFriend)
     }
+
+    @Test
+    fun tcBug029A_preservesCommaInStructuredArtistCreditWhileKeepingSeparateCreditsDistinct() {
+        val base = Instant.parse("2026-12-10T20:00:00Z").toEpochMilli()
+        val listens = listOf(
+            ListenHistory.Listen(
+                atMs = base,
+                key = "k1",
+                title = "EARFQUAKE",
+                artist = "Tyler, The Creator",
+                album = "IGOR",
+                cover = "",
+                playedMs = 180_000L,
+                source = ListenHistory.Source.SPOTIFY,
+                artists = listOf("Tyler, The Creator"),
+            ),
+            ListenHistory.Listen(
+                atMs = base + 60_000L,
+                key = "k2",
+                title = "See You Again",
+                artist = "Tyler, The Creator",
+                album = "Flower Boy",
+                cover = "",
+                playedMs = 180_000L,
+                source = ListenHistory.Source.SPOTIFY,
+                artists = listOf("Tyler, The Creator"),
+            ),
+            ListenHistory.Listen(
+                atMs = base + 120_000L,
+                key = "k3",
+                title = "Collab",
+                artist = "A, B",
+                album = "Single",
+                cover = "",
+                playedMs = 180_000L,
+                source = ListenHistory.Source.SPOTIFY,
+                artists = listOf("A", "B"),
+            ),
+        )
+        val profile = TasteDnaEngine.computeDna(
+            listens = listens,
+            nickname = "Test",
+            zoneId = ZoneOffset.UTC,
+            featureLookup = { _, _ -> null },
+        )
+        assertEquals(
+            listOf("Tyler, The Creator", "A", "B"),
+            profile.topArtists.map { it.name },
+        )
+        assertEquals(100, profile.topArtists[0].weight)
+        assertEquals(50, profile.topArtists[1].weight)
+        assertEquals(50, profile.topArtists[2].weight)
+    }
+
+    @Test
+    fun tcBug029B_mergesCaseVariantsPreservingDisplayFormAndDropsBlankArtists() {
+        val base = Instant.parse("2026-12-10T21:00:00Z").toEpochMilli()
+        val listens = listOf(
+            ListenHistory.Listen(
+                atMs = base,
+                key = "k1",
+                title = "Track 1",
+                artist = "daft punk",
+                album = "Album",
+                cover = "",
+                playedMs = 180_000L,
+                source = ListenHistory.Source.LOCAL,
+                artists = listOf("daft punk", "   ", ""),
+            ),
+            ListenHistory.Listen(
+                atMs = base + 60_000L,
+                key = "k2",
+                title = "Track 2",
+                artist = "Daft Punk",
+                album = "Album",
+                cover = "",
+                playedMs = 180_000L,
+                source = ListenHistory.Source.LOCAL,
+                artists = listOf("Daft Punk"),
+            ),
+            ListenHistory.Listen(
+                atMs = base + 120_000L,
+                key = "k3",
+                title = "Track 3",
+                artist = "Daft Punk",
+                album = "Album",
+                cover = "",
+                playedMs = 180_000L,
+                source = ListenHistory.Source.LOCAL,
+                artists = listOf("Daft Punk"),
+            ),
+            ListenHistory.Listen(
+                atMs = base + 180_000L,
+                key = "k4",
+                title = "Blank Track",
+                artist = "   ",
+                album = "Album",
+                cover = "",
+                playedMs = 180_000L,
+                source = ListenHistory.Source.LOCAL,
+                artists = listOf("", "  "),
+            ),
+        )
+        val profile = TasteDnaEngine.computeDna(
+            listens = listens,
+            nickname = "Case",
+            zoneId = ZoneOffset.UTC,
+            featureLookup = { _, _ -> null },
+        )
+        assertEquals(listOf(TasteArtistWeight("Daft Punk", 100)), profile.topArtists)
+        assertTrue(profile.topArtists.none { it.name.isBlank() })
+    }
 }

@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Base64
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -200,23 +201,42 @@ object TasteDnaEngine {
             )
         }
 
-        // 1) Top artists (case-insensitive merge, preserving most common casing; never silently truncate identity)
-        val artistCounts = LinkedHashMap<String, Pair<String, Int>>()
+        // 1) Top artists: count structured nonblank credits directly without re-splitting commas (BUG-029),
+        // fallback to ListenHistory.artistsOf only when structured credits are absent, and merge case
+        // variants while preserving the most common display form.
+        val artistTotals = LinkedHashMap<String, Int>()
+        val artistVariantCounts = LinkedHashMap<String, LinkedHashMap<String, Int>>()
         for (listen in listens) {
-            val candidates = listen.artists
-                .flatMap { it.split(",") }
+            val structured = listen.artists
                 .map { sanitizeUnicode(it).trim() }
                 .filter { it.isNotEmpty() }
-                .distinctBy { it.lowercase() }
+            val candidates = (if (structured.isNotEmpty()) {
+                structured
+            } else {
+                ListenHistory.artistsOf(sanitizeUnicode(listen.artist), emptyList())
+            })
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase(Locale.ROOT) }
             for (artist in candidates) {
-                val key = artist.lowercase()
-                val prev = artistCounts[key]
-                artistCounts[key] = if (prev == null) artist to 1 else prev.first to (prev.second + 1)
+                val key = artist.lowercase(Locale.ROOT)
+                artistTotals[key] = (artistTotals[key] ?: 0) + 1
+                val variants = artistVariantCounts.getOrPut(key) { LinkedHashMap() }
+                variants[artist] = (variants[artist] ?: 0) + 1
             }
         }
-        val rankedArtists = artistCounts.values
-            .sortedByDescending { it.second }
+        val rankedArtists = artistTotals.entries
+            .sortedByDescending { it.value }
             .take(MAX_ARTISTS)
+            .map { (key, count) ->
+                val variants = artistVariantCounts[key].orEmpty()
+                val displayName = variants.entries
+                    .maxWithOrNull(
+                        compareBy<Map.Entry<String, Int>> { it.value }
+                            .thenBy { entry -> if (entry.key != entry.key.lowercase(Locale.ROOT)) 1 else 0 },
+                    )?.key ?: key
+                displayName to count
+            }
         val topMax = (rankedArtists.firstOrNull()?.second ?: 1).coerceAtLeast(1)
         val topArtists = rankedArtists.map { (name, count) ->
             val scaledWeight = ((count.toFloat() / topMax) * 100f).roundToInt().coerceIn(5, 100)

@@ -19,4 +19,13 @@ class ListenHistoryArtistsTest {
         assertEquals(2, top.first().count)
         assertEquals(setOf("A", "B", "C"), top.map { it.name }.toSet())
     }
+
+    @Test
+    fun defaultArtistsPreservesCommaInArtistNameAndOmitsBlank() {
+        val comma = ListenHistory.Listen(0, "k1", "EARFQUAKE", "Tyler, The Creator", "IGOR", "", 60_000, ListenHistory.Source.SPOTIFY)
+        assertEquals(listOf("Tyler, The Creator"), comma.artists)
+
+        val blank = ListenHistory.Listen(0, "k2", "Untitled", "   ", "", "", 60_000, ListenHistory.Source.LOCAL)
+        assertEquals(emptyList<String>(), blank.artists)
+    }
 }
