@@ -1,13 +1,18 @@
 package com.music.spotui.data.ai
 
 import com.music.spotui.data.local.ListenHistory
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZoneOffset
+import java.util.Base64
 
 class TasteDnaEngineTest {
 
@@ -98,5 +103,185 @@ class TasteDnaEngineTest {
         assertNull(TasteDnaEngine.decode(""))
         assertNull(TasteDnaEngine.decode("NOTACODE:12345"))
         assertNull(TasteDnaEngine.decode("DSTDNA1:!!!not-base64!!!"))
+    }
+
+    private fun assertNoBrokenSurrogates(s: String) {
+        var i = 0
+        while (i < s.length) {
+            val ch = s[i]
+            if (Character.isHighSurrogate(ch)) {
+                assertTrue("Unpaired high surrogate at index $i", i + 1 < s.length && Character.isLowSurrogate(s[i + 1]))
+                i += 2
+            } else {
+                assertFalse("Unpaired low surrogate at index $i", Character.isLowSurrogate(ch))
+                i++
+            }
+        }
+    }
+
+    @Test
+    fun tcBug027A_tenMultiByteCjkArtistsStayWithin1400BudgetDecodeCleanlyAndPreserveArtistIdentity() {
+        // Exact spec baseline: 10 names each 31 copies of 音 + 1 digit, weight 100, Listener,
+        // clock [25, 25, 25, 25], e=50, t=10, archetype Daylight Nomad.
+        val cjkArtists = (0..9).map { digit ->
+            TasteArtistWeight(name = "音".repeat(31) + digit.toString(), weight = 100)
+        }
+        val profile = TasteDnaProfile(
+            nickname = "Listener",
+            topArtists = cjkArtists,
+            clockQuadrants = listOf(25, 25, 25, 25),
+            explorerScore = 50,
+            avgBpm = null,
+            totalListens = 10,
+            archetype = "Daylight Nomad",
+        )
+
+        val export = TasteDnaEngine.encodeDetailed(profile)
+        assertTrue(export.code.startsWith(TasteDnaEngine.CODE_PREFIX))
+        assertTrue(
+            "Exported code length ${export.code.length} must fit <= ${TasteDnaEngine.MAX_CODE_LENGTH}",
+            export.code.length <= TasteDnaEngine.MAX_CODE_LENGTH,
+        )
+        val payload = export.code.removePrefix(TasteDnaEngine.CODE_PREFIX)
+        assertTrue("Payload must be unpadded URL-safe Base64", payload.matches(Regex("^[A-Za-z0-9_-]+$")))
+        assertTrue("Must disclose reduction when lowest-ranked artists are omitted", export.wasReduced)
+        assertTrue("Expected at least 1 lowest-ranked artist omitted", export.omittedArtistCount >= 1)
+        assertEquals(10 - export.omittedArtistCount, export.exportedProfile.topArtists.size)
+
+        // Included artist identities must NEVER be truncated; lowest ranks are omitted instead.
+        export.exportedProfile.topArtists.forEachIndexed { idx, artist ->
+            assertEquals("Artist #$idx must remain intact", cjkArtists[idx].name, artist.name)
+            assertNoBrokenSurrogates(artist.name)
+        }
+
+        // Round-trip: decode(code) must match exportedProfile preview exactly.
+        val decoded = TasteDnaEngine.decode(export.code)
+        assertNotNull("Every exported code must decode cleanly", decoded)
+        assertEquals("Preview exportedProfile must match decoded payload", export.exportedProfile, decoded)
+    }
+
+    @Test
+    fun tcBug027B_emojiEscapedQuotesExact1400And1401BoundaryAndLegacyCode() {
+        // 1. Emoji + escaped quotes + backslashes: never split surrogate pairs and always decode cleanly.
+        val emojiNick = "🎵🔥🎧🎸🎹🥁🎺🎻🎷🪕🪘🎤".repeat(2) // 24 emoji = 48 UTF-16 chars, 96 UTF-8 bytes
+        val emojiArch = "✨🌙🎶💫".repeat(8) // 32 emoji = 64 UTF-16 chars, 128 UTF-8 bytes
+        val quotedArtists = (1..8).map { i ->
+            TasteArtistWeight("""Artist "$i" \ "音音音音音音音音音音音音音音音音音音音音音音音音" 🎵""", 100 - i)
+        }
+        val emojiProfile = TasteDnaProfile(
+            nickname = emojiNick,
+            topArtists = quotedArtists,
+            clockQuadrants = listOf(10, 20, 30, 40),
+            explorerScore = 75,
+            avgBpm = 118,
+            totalListens = 40,
+            archetype = emojiArch,
+        )
+        val emojiExport = TasteDnaEngine.encodeDetailed(emojiProfile)
+        assertTrue(emojiExport.code.length <= TasteDnaEngine.MAX_CODE_LENGTH)
+        assertNoBrokenSurrogates(emojiExport.exportedProfile.nickname)
+        assertNoBrokenSurrogates(emojiExport.exportedProfile.archetype)
+        emojiExport.exportedProfile.topArtists.forEach { assertNoBrokenSurrogates(it.name) }
+        val decodedEmoji = TasteDnaEngine.decode(emojiExport.code)
+        assertNotNull(decodedEmoji)
+        assertEquals(emojiExport.exportedProfile, decodedEmoji)
+
+        // 2. When reducing optional text alone suffices to fit <= 1400, keep ALL artists intact.
+        val optionalShrinkArtists = (0..8).map { i ->
+            TasteArtistWeight("音".repeat(30) + i.toString(), 100 - i)
+        }
+        val optionalShrinkProfile = TasteDnaProfile(
+            nickname = "🎵".repeat(24),
+            topArtists = optionalShrinkArtists,
+            clockQuadrants = listOf(25, 25, 25, 25),
+            explorerScore = 50,
+            avgBpm = null,
+            totalListens = 9,
+            archetype = "🎧".repeat(32),
+        )
+        val shrinkExport = TasteDnaEngine.encodeDetailed(optionalShrinkProfile)
+        assertTrue(shrinkExport.code.length <= TasteDnaEngine.MAX_CODE_LENGTH)
+        assertEquals("Reducing optional text first should preserve all 9 artists", 0, shrinkExport.omittedArtistCount)
+        assertTrue(shrinkExport.trimmedArchetype || shrinkExport.trimmedNickname)
+        assertNoBrokenSurrogates(shrinkExport.exportedProfile.nickname)
+        assertNoBrokenSurrogates(shrinkExport.exportedProfile.archetype)
+        assertEquals(shrinkExport.exportedProfile, TasteDnaEngine.decode(shrinkExport.code))
+
+        // 3. Exact 1400 vs 1401 character boundary on decoder.
+        // Payload length = 1400 - 8 ("DSTDNA1:") = 1392 Base64 chars = exactly 1044 raw UTF-8 bytes!
+        fun makeExactLengthCode(targetTotalLength: Int): String {
+            val baseJson = """{"n":"Boundary","a":[["Daft Punk",100]],"c":[25,25,25,25],"e":50,"t":5,"k":"Daylight Nomad","pad":""}"""
+            val prefixLen = TasteDnaEngine.CODE_PREFIX.length
+            val b64Target = targetTotalLength - prefixLen
+            // Base64 unpadded length L = ceil(n * 4 / 3): pick raw byte count n whose unpadded b64 length == b64Target
+            val rawBytesTarget = (b64Target * 3) / 4
+            val padCount = rawBytesTarget - baseJson.toByteArray(StandardCharsets.UTF_8).size
+            val paddedJson = baseJson.replace("\"pad\":\"\"", "\"pad\":\"${"x".repeat(padCount)}\"")
+            val b64 = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(paddedJson.toByteArray(StandardCharsets.UTF_8))
+            return "${TasteDnaEngine.CODE_PREFIX}$b64"
+        }
+
+        val exact1400 = makeExactLengthCode(1400)
+        assertEquals(1400, exact1400.length)
+        val decoded1400 = TasteDnaEngine.decode(exact1400)
+        assertNotNull("Exact 1400-char valid code must be accepted", decoded1400)
+        assertEquals("Boundary", decoded1400!!.nickname)
+
+        val exact1401 = makeExactLengthCode(1402) // 1394 b64 chars (valid b64 length; 1393 mod 4 == 1 is impossible in b64)
+        assertTrue(exact1401.length > TasteDnaEngine.MAX_CODE_LENGTH)
+        assertNull("Over-limit code (>1400 chars) must be rejected", TasteDnaEngine.decode(exact1401))
+        assertNull("1401-char input must be rejected", TasteDnaEngine.decode(exact1400 + "A"))
+
+        // 4. Malformed UTF-8 bytes inside valid Base64 must be rejected (no U+FFFD replacement).
+        val badUtf8 = byteArrayOf('{'.code.toByte(), '"'.code.toByte(), 'n'.code.toByte(), '"'.code.toByte(), ':'.code.toByte(), '"'.code.toByte(), 0xC3.toByte(), 0x28.toByte(), '"'.code.toByte(), '}'.code.toByte())
+        val badUtf8Code = TasteDnaEngine.CODE_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(badUtf8)
+        assertNull("Invalid UTF-8 payload must be rejected", TasteDnaEngine.decode(badUtf8Code))
+
+        // 5. Valid legacy DSTDNA1 example must still be accepted.
+        val legacyJson = JSONObject()
+            .put("n", "LegacyUser")
+            .put("a", JSONArray().put(JSONArray().put("Daft Punk").put(100)))
+            .put("c", JSONArray(listOf(10, 20, 30, 40)))
+            .put("e", 65)
+            .put("b", 122)
+            .put("t", 18)
+            .put("k", "Midnight Explorer")
+            .toString()
+        val legacyCode = TasteDnaEngine.CODE_PREFIX +
+            Base64.getUrlEncoder().withoutPadding().encodeToString(legacyJson.toByteArray(StandardCharsets.UTF_8))
+        val legacyDecoded = TasteDnaEngine.decode(legacyCode)
+        assertNotNull("Valid legacy code must be accepted", legacyDecoded)
+        assertEquals("LegacyUser", legacyDecoded!!.nickname)
+        assertEquals(122, legacyDecoded.avgBpm)
+        assertEquals(listOf("Daft Punk"), legacyDecoded.topArtists.map { it.name })
+    }
+
+    @Test
+    fun tcBug027_computeDnaAndCompareNeverSilentlyTruncateArtistIdentity() {
+        val artistA = "The Very Long Experimental Collective — Studio Alpha"
+        val artistB = "The Very Long Experimental Collective — Studio Beta"
+        assertEquals(artistA.take(32), artistB.take(32))
+
+        val mine = TasteDnaEngine.computeDna(
+            listens = sampleListens(listOf(artistA, artistA), hourUtc = 20),
+            nickname = "Me",
+            zoneId = ZoneOffset.UTC,
+            featureLookup = { _, _ -> null },
+        )
+        val friend = TasteDnaEngine.computeDna(
+            listens = sampleListens(listOf(artistB, artistB), hourUtc = 20),
+            nickname = "Friend",
+            zoneId = ZoneOffset.UTC,
+            featureLookup = { _, _ -> null },
+        )
+
+        assertEquals(listOf(artistA), mine.topArtists.map { it.name })
+        assertEquals(listOf(artistB), friend.topArtists.map { it.name })
+
+        val match = TasteDnaEngine.compareDna(mine, friend)
+        assertEquals("Distinct >32-char artists sharing a 32-char prefix must not collide as shared", emptyList<String>(), match.sharedArtists)
+        assertEquals(0, match.artistOverlapPercent)
+        assertEquals(listOf(artistB), match.discoveriesFromFriend)
     }
 }

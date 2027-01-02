@@ -86,7 +86,17 @@ fun ImmersiveTasteDnaScreen(
         profile = TasteDnaEngine.computeForSession(isGuest, nickname)
     }
 
-    val myCode = remember(profile) { TasteDnaEngine.encode(profile) }
+    val export = remember(profile) { TasteDnaEngine.encodeDetailed(profile) }
+    val myCode = export.code
+    val exportDisclosure = when {
+        export.omittedArtistCount == 1 ->
+            stringResource(R.string.taste_dna_export_reduced_artist_one)
+        export.omittedArtistCount > 1 ->
+            stringResource(R.string.taste_dna_export_reduced_artists, export.omittedArtistCount)
+        export.trimmedNickname || export.trimmedArchetype ->
+            stringResource(R.string.taste_dna_export_reduced_text)
+        else -> null
+    }
 
     fun compareCode(raw: String) {
         val decoded = TasteDnaEngine.decode(raw)
@@ -100,15 +110,16 @@ fun ImmersiveTasteDnaScreen(
     }
 
     ImmersiveTasteDnaContent(
-        profile = profile,
+        profile = export.exportedProfile,
         myCode = myCode,
         nickname = nickname,
         friendCodeInput = friendCodeInput,
         matchResult = matchResult,
         errorMessage = errorMessage,
+        exportDisclosure = exportDisclosure,
         onBack = { navController.popBackStack() },
         onNicknameChange = {
-            nickname = it.take(24)
+            nickname = TasteDnaEngine.limitNickname(it)
             TasteDnaEngine.saveNickname(ctx, nickname)
         },
         onCopyCode = {
@@ -118,7 +129,7 @@ fun ImmersiveTasteDnaScreen(
         },
         onShareDna = {
             scope.launch {
-                TasteDnaShareCard.shareDna(ctx, profile, myCode, ctx.getString(R.string.taste_dna_title))
+                TasteDnaShareCard.shareDna(ctx, export.exportedProfile, myCode, ctx.getString(R.string.taste_dna_title))
             }
         },
         onFriendCodeChange = { friendCodeInput = it },
@@ -166,6 +177,7 @@ internal fun ImmersiveTasteDnaContent(
     onCompareFriendCode: () -> Unit,
     onScanFriendQr: () -> Unit,
     onShareMatch: (TasteMatchResult) -> Unit,
+    exportDisclosure: String? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -358,6 +370,14 @@ internal fun ImmersiveTasteDnaContent(
                             color = scheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
+                        if (!exportDisclosure.isNullOrBlank()) {
+                            Text(
+                                text = exportDisclosure,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.primary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

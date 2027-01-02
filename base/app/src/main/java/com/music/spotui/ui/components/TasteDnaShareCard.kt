@@ -32,27 +32,33 @@ object TasteDnaShareCard {
         sizePx: Int = 512,
         fgColor: Int = Color.BLACK,
         bgColor: Int = Color.WHITE,
-    ): Bitmap? = runCatching {
-        val matrix = QRCodeWriter().encode(
-            content,
-            BarcodeFormat.QR_CODE,
-            sizePx,
-            sizePx,
-            mapOf(EncodeHintType.MARGIN to 1),
-        )
-        val w = matrix.width
-        val h = matrix.height
-        val pixels = IntArray(w * h)
-        for (y in 0 until h) {
-            val rowOffset = y * w
-            for (x in 0 until w) {
-                pixels[rowOffset + x] = if (matrix.get(x, y)) fgColor else bgColor
+    ): Bitmap? {
+        if (content.isBlank() || content.length > com.music.spotui.data.ai.TasteDnaEngine.MAX_CODE_LENGTH) return null
+        return runCatching {
+            val matrix = QRCodeWriter().encode(
+                content,
+                BarcodeFormat.QR_CODE,
+                sizePx,
+                sizePx,
+                mapOf(
+                    EncodeHintType.MARGIN to 1,
+                    EncodeHintType.CHARACTER_SET to "UTF-8",
+                ),
+            )
+            val w = matrix.width
+            val h = matrix.height
+            val pixels = IntArray(w * h)
+            for (y in 0 until h) {
+                val rowOffset = y * w
+                for (x in 0 until w) {
+                    pixels[rowOffset + x] = if (matrix.get(x, y)) fgColor else bgColor
+                }
             }
-        }
-        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
-            setPixels(pixels, 0, w, 0, 0, w, h)
-        }
-    }.getOrNull()
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                setPixels(pixels, 0, w, 0, 0, w, h)
+            }
+        }.getOrNull()
+    }
 
     suspend fun shareDna(
         context: Context,
