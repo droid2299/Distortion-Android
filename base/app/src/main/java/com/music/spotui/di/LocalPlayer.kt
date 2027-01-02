@@ -1,5 +1,8 @@
 package com.music.spotui.di
 
+import com.music.spotui.data.ai.GeneratedPlaybackEngine
+import com.music.spotui.data.ai.GeneratedSessionTracker
+
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.mutableStateOf
@@ -176,7 +179,7 @@ object LocalPlayer {
             val station = current()?.takeIf { it.isRadio }
             if (state == Player.STATE_ENDED && station != null) { reconnectRadio(p, station); return }
             if (state == Player.STATE_ENDED && !playAgain(p)) {
-                if (com.music.spotui.data.ai.GeneratedPlaybackEngine.onLocalQueueEnded(Graph.app)) return
+                if (GeneratedPlaybackEngine.onLocalQueueEnded(Graph.app)) return
                 AdaptiveSetSession.ended()
                 atEnd(p)
             }
@@ -219,6 +222,7 @@ object LocalPlayer {
         // starts at once instead of waiting for the extension when this one ends.
         // The last one starting asks what goes on after it (see continueIfLast).
         override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+            if (exo === p) current()?.let { GeneratedSessionTracker.onLocalTransition(p.currentMediaItemIndex, it) }
             if (p.isPlaying && com.music.spotui.data.GuestSession.active && exo === p) {
                 current()?.let(com.music.spotui.data.local.GuestListening::record)
             }
@@ -490,11 +494,10 @@ object LocalPlayer {
      * queue, it goes on after its last song as Spotify's does (see continueIfLast). [paused]: the song
      * is put there paused (another source picked for it while it was paused), the user's play starts it.
      */
-    fun play(list: List<LocalTrack>, index: Int, shuffle: Boolean = false, context: String? = null, contextUri: String = "", startMs: Long = 0L, continues: Boolean = false, paused: Boolean = false, adaptiveSet: Boolean = false) {
+    fun play(list: List<LocalTrack>, index: Int, shuffle: Boolean = false, context: String? = null, contextUri: String = "", startMs: Long = 0L, continues: Boolean = false, paused: Boolean = false, adaptiveSet: Boolean = false, generatedToken: Long? = null) {
         if (list.isEmpty()) return
-        if (!com.music.spotui.data.ai.GeneratedPlaybackEngine.isDispatchingGenerated()) {
-            com.music.spotui.data.ai.GeneratedSessionTracker.clear()
-        }
+        if (generatedToken == null) GeneratedPlaybackEngine.cancelSession()
+        else if (!GeneratedPlaybackEngine.currentRequest(generatedToken)) return
         if (!adaptiveSet) AdaptiveSetSession.stop()
         adaptiveQueue = adaptiveSet
         // Another song picked: repeat once was for the song left.
@@ -1106,6 +1109,7 @@ object LocalPlayer {
         d.setAudioAttributes(audioAttributes, !mirrorActive); d.setHandleAudioBecomingNoisy(true)
         mainListener = listenerFor(d).also(d::addListener)
         exo = d
+        current()?.let { GeneratedSessionTracker.onLocalTransition(d.currentMediaItemIndex, it) }
         if (d.isPlaying && com.music.spotui.data.GuestSession.active) {
             current()?.let(com.music.spotui.data.local.GuestListening::record)
         }
@@ -1529,7 +1533,7 @@ object LocalPlayer {
     fun setGain(gain: Float) { if (outgoing == null && mix == null) exo?.volume = gain }
     fun pause() { if (CastPlayback.active) CastPlayback.pause() else exo?.pause() }
     fun next() {
-        if (com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)) {
+        if (GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)) {
             com.music.spotui.extensions.Extensions.skipAsked("forward")
             return
         }
@@ -1560,7 +1564,7 @@ object LocalPlayer {
         }
     }
     fun previous() {
-        if (position() <= 3000 && com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, -1)) {
+        if (position() <= 3000 && GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, -1)) {
             com.music.spotui.extensions.Extensions.skipAsked("backward")
             return
         }

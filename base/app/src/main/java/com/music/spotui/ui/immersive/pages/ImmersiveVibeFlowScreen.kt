@@ -104,6 +104,7 @@ internal fun ImmersiveVibeFlowScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var unavailable by remember { mutableStateOf<Set<String>>(emptySet()) }
     var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = Energy Curve DJ, 1 = Match This Vibe
     var selectedArc by rememberSaveable { mutableStateOf(FlowArc.WAVE) }
     var skipAware by rememberSaveable { mutableStateOf(true) }
@@ -126,6 +127,7 @@ internal fun ImmersiveVibeFlowScreen(
         onSelectArc = { selectedArc = it },
         onToggleSkipAware = { skipAware = !skipAware },
         onSelectSeed = { selectedSeedKey = it.key },
+        unavailableKeys = unavailable,
         onPlay = { title, tracks, index, shuffle ->
             scope.launch {
                 val ordered = if (shuffle && skipAware) shuffler.rankUpcoming(tracks.shuffled())
@@ -133,7 +135,8 @@ internal fun ImmersiveVibeFlowScreen(
                 else tracks
                 val result = playVibeTracks(context, title, ordered, if (shuffle) 0 else index, isGuest)
                 when (result) {
-                    is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
+                    is PlaybackStartResult.Started -> unavailable = result.unavailableKeys.toSet()
+                    PlaybackStartResult.Cancelled -> Unit
                     PlaybackStartResult.BlockedDataSaver ->
                         Toast.makeText(context, R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
                     is PlaybackStartResult.Unavailable, is PlaybackStartResult.TimedOut, is PlaybackStartResult.Failed ->
@@ -170,6 +173,7 @@ internal fun ImmersiveVibeFlowContent(
     onSelectSeed: (VibeTrack) -> Unit,
     onPlay: (title: String, tracks: List<VibeTrack>, index: Int, shuffle: Boolean) -> Unit,
     onSaveLocal: (title: String, tracks: List<VibeTrack>) -> Unit,
+    unavailableKeys: Set<String> = emptySet(),
 ) {
     val reduceMotion = rememberReduceMotion()
     val scheme = MaterialTheme.colorScheme
@@ -343,7 +347,9 @@ internal fun ImmersiveVibeFlowContent(
                     val song = vibeTrackToSong(track, index)
                     val isCurrent = currentUri.isNotBlank() && (currentUri == song.url || currentUri == track.key)
                     ImmersiveSongRow(
-                        song = song,
+                        song = if (track.key in unavailableKeys) {
+                        song.copy(singer = stringResource(R.string.ai_mix_play_failed))
+                    } else song,
                         playing = isCurrent && playingNow,
                         current = isCurrent,
                         trackNumber = index + 1,

@@ -1,5 +1,7 @@
 package com.music.spotui.di
 
+import com.music.spotui.data.ai.GeneratedPlaybackEngine
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -699,6 +701,18 @@ object SongPlayer {
         val predicted = getCurrentPosition()
         playing = resolvePlaying(s.isPaused)
         bufferingState.value = waiting(s)
+        GeneratedPlaybackEngine.onSpotifyState(uri, s.isPaused, isBuffering)
+        if (wasPlaying && !wasBuffering && durationMs > 0 && predicted >= durationMs - 1000 &&
+            !adState.value && !s.isBuffering && !LocalPlayer.active.value
+        ) {
+            val previousUri = _nowPlaying.value.uri
+            val token = GeneratedPlaybackEngine.spotifyBoundary(previousUri, uri, s.isPaused, s.positionMs)
+            if (token != null) main.post {
+                if (GeneratedPlaybackEngine.currentRequest(token)) {
+                    GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)
+                }
+            }
+        }
         SpeakerKeepAlive.set(playing && _activeDevice.value == null)
         val lengthBefore = durationMs
         durationMs = item?.durationMs ?: 0L
@@ -1238,11 +1252,11 @@ object SongPlayer {
     fun playSong(
         song: String, context: Context? = null, contextUri: String? = null, order: List<String>? = null, positionMs: Long? = null,
         songs: List<SongsModel>? = null, askExtensions: Boolean = true, alone: Boolean = false,
+        generatedToken: Long? = null,
     ) {
         userActed()
-        if (!com.music.spotui.data.ai.GeneratedPlaybackEngine.isDispatchingGenerated()) {
-            com.music.spotui.data.ai.GeneratedSessionTracker.clear()
-        }
+        if (generatedToken == null) GeneratedPlaybackEngine.cancelSession()
+        else if (!GeneratedPlaybackEngine.currentRequest(generatedToken)) return
         // Data saver on mobile data: Spotify can't stream, only downloads and Local Files play.
         if (com.music.spotui.data.DataSaver.active) {
             main.post {
@@ -1253,9 +1267,9 @@ object SongPlayer {
         val routedId = if (song.startsWith("episode:")) null else spotifyTrackIdForPlayback(song)
         if (askExtensions && com.music.spotui.extensions.AudioRoute.asks(routedId, com.music.spotui.extensions.Extensions.hasAudioSource())) {
             val ctx = if (alone) "" else (contextUri ?: contextRegistry[song]).orEmpty()
-            val shuffle = isShuffleOn()
-            playThroughExtensions(routedId!!, songs?.firstOrNull { it.spotifyTrackId == routedId }, knownContextName(ctx), { playSong(song, context, contextUri, order, positionMs, askExtensions = false, alone = alone) }) { isLatest, shown ->
-                com.music.spotui.extensions.ExtensionAudio.route(routedId, songs, knownContextName(ctx), shuffle, ctx, isLatest, shown, positionMs ?: 0L)
+            val shuffle = generatedToken == null && isShuffleOn()
+            playThroughExtensions(routedId!!, songs?.firstOrNull { it.spotifyTrackId == routedId }, knownContextName(ctx), { playSong(song, context, contextUri, order, positionMs, songs = songs, askExtensions = false, alone = alone, generatedToken = generatedToken) }) { isLatest, shown ->
+                com.music.spotui.extensions.ExtensionAudio.route(routedId, songs, knownContextName(ctx), shuffle, ctx, isLatest, shown, positionMs ?: 0L, generatedToken)
             }
             return
         }
@@ -1869,7 +1883,7 @@ object SongPlayer {
         app.myspoti.host.android.Logbook.log("next asked by $by")
         userActed()
         Haptics.click()
-        if (com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)) return
+        if (GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)) return
         if (LocalPlayer.active.value) { LocalPlayer.next(); return }
         cancelRepeatOnce("next")
         com.music.spotui.extensions.Extensions.skipAsked("forward")
@@ -2076,7 +2090,7 @@ object SongPlayer {
         app.myspoti.host.android.Logbook.log("previous asked by $by")
         userActed()
         Haptics.click()
-        if (getCurrentPosition() <= 3_000 && com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, -1)) return
+        if (getCurrentPosition() <= 3_000 && GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, -1)) return
         if (LocalPlayer.active.value) { LocalPlayer.previous(); return }
         cancelRepeatOnce("previous")
         if (getCurrentPosition() <= 3_000) com.music.spotui.extensions.Extensions.skipAsked("backward")

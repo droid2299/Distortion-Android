@@ -98,6 +98,7 @@ internal fun ImmersiveMoodsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var unavailable by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedMood by rememberSaveable { mutableStateOf<TrackMood?>(null) }
 
     val tagged by produceState<List<TaggedTrack>?>(null, isGuest) {
@@ -109,12 +110,14 @@ internal fun ImmersiveMoodsScreen(
         selectedMood = selectedMood,
         onBack = { navController.popBackStack() },
         onSelectMood = { mood -> selectedMood = if (selectedMood == mood) null else mood },
+        unavailableKeys = unavailable,
         onPlay = { moodLabel, list, index, shuffle ->
             scope.launch {
                 val ordered = if (shuffle) list.shuffled() else list
                 val result = playMoodTracks(context, moodLabel, ordered, if (shuffle) 0 else index, isGuest)
                 when (result) {
-                    is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
+                    is PlaybackStartResult.Started -> unavailable = result.unavailableKeys.toSet()
+                    PlaybackStartResult.Cancelled -> Unit
                     PlaybackStartResult.BlockedDataSaver ->
                         Toast.makeText(context, R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
                     is PlaybackStartResult.Unavailable, is PlaybackStartResult.TimedOut, is PlaybackStartResult.Failed ->
@@ -133,6 +136,7 @@ internal fun ImmersiveMoodsContent(
     onBack: () -> Unit,
     onSelectMood: (TrackMood) -> Unit,
     onPlay: (label: String, tracks: List<TaggedTrack>, index: Int, shuffle: Boolean) -> Unit,
+    unavailableKeys: Set<String> = emptySet(),
 ) {
     val scheme = MaterialTheme.colorScheme
     val reduceMotion = rememberReduceMotion()
@@ -300,7 +304,9 @@ internal fun ImmersiveMoodsContent(
                         val song = moodTrackToSong(track, index)
                         val isCurrent = currentUri.isNotBlank() && (currentUri == song.url || currentUri == track.key)
                         ImmersiveSongRow(
-                            song = song,
+                            song = if (track.key in unavailableKeys) {
+                        song.copy(singer = stringResource(R.string.ai_mix_play_failed))
+                    } else song,
                             playing = isCurrent && playingNow,
                             current = isCurrent,
                             onClick = { onPlay(moodLabel, shown, index, false) },

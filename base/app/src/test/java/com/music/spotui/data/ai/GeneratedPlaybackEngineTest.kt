@@ -27,6 +27,60 @@ class GeneratedPlaybackEngineTest {
         GeneratedTrackItem(key = "local:$id", title = title, artist = "Artist", album = "Album", coverUri = "", localTrack = local(id, title))
 
     @Test
+    fun startupNeedsMatchingPlayingMediaAndLiveSession() {
+        val engine = GeneratedPlaybackEngine
+        assertFalse(engine.matchesPlayback("a", "a", false))
+        assertFalse(engine.matchesPlayback("a", "b", true))
+        assertFalse(engine.matchesPlayback("a", null, true))
+        assertTrue(engine.matchesPlayback("a", "a", true))
+        GeneratedSessionTracker.clear()
+        assertFalse(GeneratedSessionTracker.isRevisionActive("mix", listOf("a"), true, "mix", "", "") { "" })
+    }
+
+    @Test
+    fun automaticTransitionsDriveBothDirectionsAndOnlyBridgeCompletedRuns() {
+        val tracks = listOf(localItem(1), localItem(2), spItem("c"), spItem("d"), localItem(5))
+        val plan = GeneratedPlaybackEngine.plan(
+            "mix", tracks, 0, tracks.map { it.localTrack }, false,
+        ) as GeneratedPlaybackPlan.MixedQueue
+        val tracker = GeneratedSessionTracker
+        val engine = GeneratedPlaybackEngine
+        try {
+            tracker.markStarted("mix", plan.sessionRevision, plan, 0, 1)
+            tracker.onLocalTransition(1, local(2))
+            assertEquals(1, tracker.activeMixedIndex)
+            assertEquals(2, plan.nextIndex(tracker.activeMixedIndex))
+            assertEquals(0, plan.previousIndex(tracker.activeMixedIndex))
+            tracker.onLocalTransition(0, local(99))
+            assertEquals(1, tracker.activeMixedIndex)
+            tracker.markStarted("mix", plan.sessionRevision, plan, 2, 3)
+            engine.onSpotifyState("spotify:track:d", false, true)
+            assertEquals(2, tracker.activeMixedIndex)
+            engine.onSpotifyState("spotify:track:d", false, false)
+            assertEquals(3, tracker.activeMixedIndex)
+            assertEquals(4, plan.nextIndex(tracker.activeMixedIndex))
+            assertEquals(2, plan.previousIndex(tracker.activeMixedIndex))
+            val last = "spotify:track:d"
+            assertNull(engine.spotifyBoundary(last, last, true, 9000))
+            val token = requireNotNull(engine.spotifyBoundary(last, "", true, 0))
+            engine.cancelSession()
+            assertFalse(engine.currentRequest(token))
+        } finally {
+            engine.cancelSession()
+        }
+    }
+
+    @Test
+    fun spotifyOnlyQueueRetainsUnavailableSiblingKeys() {
+        val missing = localItem(2).copy(localTrack = null)
+        val plan = GeneratedPlaybackEngine.plan(
+            "mix", listOf(spItem("a"), missing, spItem("c")), 2, listOf(null, null, null), false,
+        ) as GeneratedPlaybackPlan.SpotifyQueue
+        assertEquals(listOf(missing.key), plan.unavailableKeys)
+        assertEquals("spotify:track:c", plan.selected.url)
+    }
+
+    @Test
     fun arch001_goldenTraceParityAcrossDailyMixVibeFlowMoodsAndAiDj() {
         val daily = listOf("a", "b", "c").map { id ->
             DailyMixTrack(id, "Title $id", "Artist", listOf("Artist"), "Album", "", id, ListenHistory.Source.SPOTIFY, 1, 1.0)

@@ -114,6 +114,7 @@ internal fun ImmersiveAiDjScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var unavailable by remember { mutableStateOf<Set<String>>(emptySet()) }
     val aiStatus = remember(context) { OnDeviceAiCapability.inspect(context) }
 
     var prompt by rememberSaveable { mutableStateOf("") }
@@ -155,12 +156,14 @@ internal fun ImmersiveAiDjScreen(
         result = result,
         libraryEmpty = candidates != null && candidates!!.isEmpty(),
         onBack = { navController.popBackStack() },
+        unavailableKeys = unavailable,
         onPlay = { title, tracks, index, shuffle ->
             scope.launch {
                 val ordered = if (shuffle) tracks.shuffled() else tracks
                 val result = playDjTracks(context, title, ordered, if (shuffle) 0 else index, isGuest)
                 when (result) {
-                    is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
+                    is PlaybackStartResult.Started -> unavailable = result.unavailableKeys.toSet()
+                    PlaybackStartResult.Cancelled -> Unit
                     PlaybackStartResult.BlockedDataSaver ->
                         Toast.makeText(context, R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
                     is PlaybackStartResult.Unavailable, is PlaybackStartResult.TimedOut, is PlaybackStartResult.Failed ->
@@ -211,6 +214,7 @@ internal fun ImmersiveAiDjContent(
     onBack: () -> Unit,
     onPlay: (title: String, tracks: List<DjCandidate>, index: Int, shuffle: Boolean) -> Unit,
     onSaveLocal: (title: String, tracks: List<DjCandidate>) -> Unit,
+    unavailableKeys: Set<String> = emptySet(),
 ) {
     val scheme = MaterialTheme.colorScheme
     val reduce = rememberReduceMotion()
@@ -625,7 +629,9 @@ internal fun ImmersiveAiDjContent(
                         c.mediaStoreId?.let { currentUri == "local:$it" } == true ||
                         c.localTrack?.let { currentUri == "local:${it.id}" } == true)
                     ImmersiveSongRow(
-                        song = song,
+                        song = if (c.key in unavailableKeys) {
+                        song.copy(singer = stringResource(R.string.ai_mix_play_failed))
+                    } else song,
                         playing = isCurrent && playingNow,
                         current = isCurrent,
                         onClick = { onPlay(result.title, candidateList, index, false) },
