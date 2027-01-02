@@ -74,7 +74,7 @@ object LocalMusic {
         cache?.takeIf { !refresh }?.let { return@withContext it }
         val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         val projection = arrayOf(
-            MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.VOLUME_NAME, MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.TRACK,
             MediaStore.Audio.Media.IS_PODCAST, MediaStore.Audio.Media.IS_AUDIOBOOK,
@@ -94,6 +94,7 @@ object LocalMusic {
             selection,
             null, "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC",
         )?.use { c ->
+            val iVolume = c.getColumnIndex(MediaStore.Audio.Media.VOLUME_NAME)
             val iId = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
             val iTitle = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
             val iArtist = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
@@ -106,15 +107,20 @@ object LocalMusic {
             val iBook = c.getColumnIndex(MediaStore.Audio.Media.IS_AUDIOBOOK)
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
+                val volume = if (iVolume >= 0) c.getString(iVolume) else null
+                val source = when (volume) {
+                    null, "" -> collection
+                    else -> MediaStore.Audio.Media.getContentUri(volume)
+                }
                 val artist = c.getString(iArtist)?.takeIf { it != MediaStore.UNKNOWN_STRING }.orEmpty()
                 out += LocalTrack(
                     id = id,
-                    uri = ContentUris.withAppendedId(collection, id),
+                    uri = ContentUris.withAppendedId(source, id),
                     title = c.getString(iTitle).orEmpty(),
                     artist = artist,
                     album = c.getString(iAlbum).orEmpty(),
                     durationMs = c.getLong(iDur),
-                    artUri = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), c.getLong(iAlbumId)),
+                    artUri = ContentUris.withAppendedId(Uri.parse("content://media/${source.pathSegments.first()}/audio/albumart"), c.getLong(iAlbumId)),
                     folder = if (iPath >= 0) c.getString(iPath).orEmpty() else "",
                     trackNo = if (iTrack >= 0 && !c.isNull(iTrack)) c.getInt(iTrack).coerceAtLeast(0) else 0,
                     speech = (iPodcast >= 0 && c.getInt(iPodcast) != 0) || (iBook >= 0 && c.getInt(iBook) != 0),

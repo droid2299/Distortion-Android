@@ -7,6 +7,7 @@ import com.music.spotui.automix.AutoMix
 import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.ListenHistory
 import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.TrackIdentity
 import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.data.local.spotifyId
 import com.music.spotui.data.offline.OfflineStore
@@ -358,21 +359,21 @@ object MoodTagStore {
         val pinned = synchronized(lock) { ensureLoaded(context).toMap() }
         val listens = if (isGuest) ListenHistory.allGuest() else ListenHistory.all()
         val zone = ZoneId.systemDefault()
-        val peakHourByKey = listens
-            .groupBy { l -> l.spotifyId().takeIf { it.isNotBlank() }?.let { "spotify:track:$it" } ?: l.key }
-            .mapValues { (_, events) ->
-                events.groupingBy { Instant.ofEpochMilli(it.atMs).atZone(zone).hour }
-                    .eachCount().maxByOrNull { it.value }?.key
-            }
-
         val localTracks = buildList {
             if (isGuest) addAll(GuestListening.recent.value)
             runCatching { addAll(OfflineStore.list().map(OfflineStore::toLocalTrack)) }
             if (LocalMusic.hasPermission(context)) {
                 runCatching { addAll(LocalMusic.tracks(context)) }
             }
-        }.distinctBy { it.id }
-        val localById = localTracks.associateBy { it.id }
+        }.distinctBy(TrackIdentity::canonicalKeyOf)
+        val identities = TrackIdentity.ResolutionContext(localTracks, hasAudioPermission = LocalMusic.hasPermission(context))
+        val peakHourByKey = listens
+            .groupBy { l -> TrackIdentity.canonicalRecordingKey(l, identities) }
+            .mapValues { (_, events) ->
+                events.groupingBy { Instant.ofEpochMilli(it.atMs).atZone(zone).hour }
+                    .eachCount().maxByOrNull { it.value }?.key
+            }
+
         val downloadsBySpId = runCatching {
             OfflineStore.list().associate { it.trackId to OfflineStore.toLocalTrack(it) }
         }.getOrDefault(emptyMap())
@@ -384,18 +385,20 @@ object MoodTagStore {
         for (listen in listens.asReversed()) {
             if (listen.title.isBlank()) continue
             val sp = listen.spotifyId()
-            val canonical = if (sp.isNotBlank()) "spotify:track:$sp" else listen.key
+            val identity = TrackIdentity.normalizeListen(listen, identities)
+            if (identity.ambiguousLegacyHash) continue
+            val canonical = identity.canonicalKey
             if (out.containsKey(canonical)) continue
-            val local = if (listen.key.startsWith("local:")) {
-                listen.key.removePrefix("local:").toLongOrNull()?.let { localById[it] }
-            } else downloadsBySpId[sp]
+            val local = if (sp.isNotBlank()) downloadsBySpId[sp] else TrackIdentity.resolveLocalTrack(
+                canonical, identity.mediaUri, identity.mediaStoreId, ctx = identities,
+            )
             val (moods, conf, src) = MoodClassifier.classify(
                 title = listen.title,
                 album = listen.album,
                 folder = local?.folder.orEmpty(),
                 acoustic = cachedAcoustic(local?.uri),
                 peakHour = peakHourByKey[canonical],
-                pinnedMoods = pinned[canonical].orEmpty(),
+                pinnedMoods = (pinned[canonical] ?: pinned[listen.key]).orEmpty(),
             )
             out[canonical] = TaggedTrack(
                 key = canonical,
@@ -415,7 +418,7 @@ object MoodTagStore {
         for (track in localTracks) {
             if (out.size >= 300) break
             val sp = if (track.uri.scheme == "myspoti-ext") track.uri.lastPathSegment.orEmpty() else ""
-            val canonical = if (sp.isNotBlank()) "spotify:track:$sp" else "local:${track.id}"
+            val canonical = TrackIdentity.canonicalKeyOf(track)
             if (out.containsKey(canonical)) continue
             val (moods, conf, src) = MoodClassifier.classify(
                 title = track.title,

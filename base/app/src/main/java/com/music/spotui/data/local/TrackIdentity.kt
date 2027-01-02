@@ -20,7 +20,7 @@ import com.music.spotui.extensions.ExtensionAudio
  */
 object TrackIdentity {
     private val MEDIASTORE_AUDIO_REGEX = Regex(
-        """^content://media/[^/]+/audio/media/(\d+)(?:[?#].*)?$""",
+        """^content://media/([^/]+)/audio/media/(\d+)(?:[?#].*)?$""",
         RegexOption.IGNORE_CASE,
     )
     private val EXT_TRACK_REGEX = Regex(
@@ -37,7 +37,7 @@ object TrackIdentity {
         val trimmed = rawUri?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
         val match = MEDIASTORE_AUDIO_REGEX.matchEntire(trimmed) ?: return null
-        return match.groupValues[1].toLongOrNull()?.takeIf { it >= 0L }
+        return match.groupValues[2].toLongOrNull()?.takeIf { it >= 0L }
     }
 
     /** Extracts a Spotify track ID from `spotify:track:<id>` or `myspoti-ext://track/<id>`. */
@@ -61,11 +61,19 @@ object TrackIdentity {
         }
         if (!s.contains("://")) return ""
         val msId = mediaStoreIdFromUri(s)
-        if (msId != null) return "content://media/external/audio/media/$msId"
+        if (msId != null) {
+            val volume = MEDIASTORE_AUDIO_REGEX.matchEntire(s)!!.groupValues[1].lowercase()
+            val canonicalVolume = if (volume == "external_primary") "external" else volume
+            return "content://media/$canonicalVolume/audio/media/$msId"
+        }
         return s
     }
 
     /** True when [rawUri] points to shared Android content storage requiring audio read permission. */
+    // Keep existing primary keys. A removable or internal volume needs the full URI.
+    private fun scopedMedia(uri: String) =
+        mediaStoreIdFromUri(uri) != null && !uri.startsWith("content://media/external/")
+
     fun requiresAudioPermission(rawUri: String?): Boolean {
         val norm = normalizeMediaUri(rawUri)
         return norm.startsWith("content://", ignoreCase = true)
@@ -91,6 +99,7 @@ object TrackIdentity {
         val norm = normalizeMediaUri(trimmed)
         val sp = spotifyIdFromUri(trimmed).ifBlank { spotifyIdFromUri(norm) }
         if (sp.isNotBlank()) return "spotify:track:$sp"
+        if (scopedMedia(norm)) return "local:uri:$norm"
         val msId = mediaStoreIdFromUri(norm) ?: mediaStoreIdFromUri(trimmed)
         if (msId != null) return "local:ms:$msId"
         if (norm.isNotEmpty()) return "local:uri:$norm"
@@ -102,9 +111,10 @@ object TrackIdentity {
         val rawUri = runCatching { track.uri.toString() }.getOrDefault("")
         val sp = spotifyIdFromUri(rawUri)
         if (sp.isNotBlank()) return "spotify:track:$sp"
+        val norm = normalizeMediaUri(rawUri)
+        if (scopedMedia(norm)) return "local:uri:$norm"
         val msId = mediaStoreIdOf(track)
         if (msId != null) return "local:ms:$msId"
-        val norm = normalizeMediaUri(rawUri)
         if (norm.isNotEmpty()) return "local:uri:$norm"
         return "local:${track.id}"
     }
@@ -130,6 +140,7 @@ object TrackIdentity {
         val accessibleByUri: Map<String, LocalTrack>
         val accessibleByTrackId: Map<Long, LocalTrack>
         val accessibleBySpotifyId: Map<String, LocalTrack>
+        private val ambiguousIds = HashSet<Long>()
         private val playlistProofsByHash: Map<Long, LegacyProof>
 
         init {
@@ -144,7 +155,10 @@ object TrackIdentity {
                 val msId = mediaStoreIdOf(track)
                 val normUri = mediaUriOf(track)
                 val sp = spotifyIdFromUri(rawUri)
-                if (msId != null) byMs.putIfAbsent(msId, track)
+                if (msId != null) {
+                    val previous = byMs.putIfAbsent(msId, track)
+                    if (previous != null && mediaUriOf(previous) != normUri) ambiguousIds.add(msId)
+                }
                 if (normUri.isNotEmpty()) byUri.putIfAbsent(normUri, track)
                 if (sp.isNotBlank()) bySp.putIfAbsent(sp, track)
                 if (track.occurrenceKey.isBlank()) {
@@ -152,6 +166,10 @@ object TrackIdentity {
                 }
             }
 
+            for (id in ambiguousIds) {
+                byMs.remove(id)
+                byId.remove(id)
+            }
             accessibleByMediaStoreId = byMs
             accessibleByUri = byUri
             accessibleByTrackId = byId
@@ -210,6 +228,7 @@ object TrackIdentity {
         }
 
         fun proveLegacyHash(legacyId: Long): LegacyProof {
+            if (legacyId in ambiguousIds) return LegacyProof.Ambiguous
             playlistProofsByHash[legacyId]?.let { return it }
             val direct = accessibleByMediaStoreId[legacyId] ?: accessibleByTrackId[legacyId]
             if (direct != null) {
@@ -256,7 +275,10 @@ object TrackIdentity {
         }
 
         val explicitUri = normalizeMediaUri(listen.mediaUri).ifBlank {
-            if (listen.key.contains("://")) normalizeMediaUri(listen.key) else ""
+            if (listen.key.contains("://")) normalizeMediaUri(listen.key.removePrefix("local:uri:")) else ""
+        }
+        if (scopedMedia(explicitUri)) {
+            return NormalizedListenIdentity("local:uri:$explicitUri", "", explicitUri, mediaStoreIdFromUri(explicitUri))
         }
         val explicitMsId = listen.mediaStoreId?.takeIf { it >= 0L }
             ?: mediaStoreIdFromUri(explicitUri)
@@ -266,7 +288,7 @@ object TrackIdentity {
             return NormalizedListenIdentity(
                 canonicalKey = "local:ms:$explicitMsId",
                 spotifyTrackId = "",
-                mediaUri = explicitUri.ifBlank { "content://media/external/audio/media/$explicitMsId" },
+                mediaUri = explicitUri,
                 mediaStoreId = explicitMsId,
             )
         }
@@ -286,7 +308,7 @@ object TrackIdentity {
                 return NormalizedListenIdentity(
                     canonicalKey = "local:ms:$msId",
                     spotifyTrackId = "",
-                    mediaUri = "content://media/external/audio/media/$msId",
+                    mediaUri = "",
                     mediaStoreId = msId,
                 )
             }
@@ -367,6 +389,17 @@ object TrackIdentity {
             }.getOrNull()
         },
     ): LocalTrack? {
+        // A supplied volume takes precedence over a bare numeric ID, even if the card was ejected.
+        val exact = normalizeMediaUri(mediaUri).ifBlank {
+            normalizeMediaUri(key.removePrefix("local:uri:"))
+        }
+        val keyUri = normalizeMediaUri(key.removePrefix("local:uri:"))
+        if (mediaStoreIdFromUri(keyUri) != null && keyUri != exact) return null
+        val uriId = mediaStoreIdFromUri(exact)
+        if (uriId != null) {
+            if (!ctx.hasAudioPermission || (mediaStoreId != null && mediaStoreId != uriId)) return null
+            return ctx.accessibleByUri[exact]
+        }
         // 1. Explicit MediaStore ID (strictly requires audio permission).
         val explicitMsId = mediaStoreId?.takeIf { it >= 0L }
             ?: mediaStoreIdFromUri(mediaUri)
@@ -412,6 +445,7 @@ object TrackIdentity {
                     }
                     is LegacyProof.Unique -> {
                         if (!ctx.hasAudioPermission && requiresAudioPermission(proof.mediaUri)) return null
+                        if (mediaStoreIdFromUri(proof.mediaUri) != null) return ctx.accessibleByUri[proof.mediaUri]
                         proof.mediaStoreId?.let { ctx.accessibleByMediaStoreId[it] }
                             ?: proof.mediaUri.takeIf { it.isNotEmpty() }?.let { ctx.accessibleByUri[it] }
                             ?: ctx.accessibleByTrackId[numericId]
@@ -424,6 +458,8 @@ object TrackIdentity {
         if (cachedLocalTrack != null) {
             val cachedUri = runCatching { cachedLocalTrack.uri.toString() }.getOrDefault("")
             if (!ctx.hasAudioPermission && requiresAudioPermission(cachedUri)) return null
+            val cachedMedia = mediaUriOf(cachedLocalTrack)
+            if (mediaStoreIdFromUri(cachedMedia) != null) return ctx.accessibleByUri[cachedMedia]
             val cachedMsId = mediaStoreIdOf(cachedLocalTrack)
             if (cachedMsId != null) {
                 return ctx.accessibleByMediaStoreId[cachedMsId]
