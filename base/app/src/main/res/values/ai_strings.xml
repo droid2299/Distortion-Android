@@ -10,6 +10,12 @@
     <string name="ai_mix_saved_local">Saved as a local playlist</string>
     <string name="ai_mix_saved_spotify_partial">Saved %1$d tracks to Spotify (%2$d local or duplicate skipped)</string>
     <string name="ai_mix_save_failed">Could not save this mix</string>
+    <string name="ai_mix_save_retry_known">Playlist created, but adding tracks failed — tap Save again to finish</string>
+    <string name="ai_mix_reconcile_title">Playlist may already exist</string>
+    <string name="ai_mix_reconcile_body">Spotify didn’t confirm whether “%1$s” was created. Check your library before creating another copy.</string>
+    <string name="ai_mix_reconcile_cancel">Check library first</string>
+    <string name="ai_mix_reconcile_create_new">Create anyway</string>
+    <string name="ai_mix_save_session_changed">Account changed — reopen this screen before saving</string>
     <string name="ai_mix_play_failed">No playable source available for this track</string>
     <string name="ai_mix_not_found">This mix has refreshed — reopen from Home</string>
     <string name="ai_mix_track_count">%1$d songs</string>

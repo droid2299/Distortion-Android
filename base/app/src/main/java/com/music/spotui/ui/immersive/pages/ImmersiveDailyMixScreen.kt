@@ -185,6 +185,101 @@ internal fun ImmersiveDailyMixScreen(
     }
     val nowPlaying = SongPlayer.nowPlaying.value
     val activeTrackedRevision by GeneratedSessionTracker.activeRevisionState.collectAsState()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val screenSessionGen = remember(currentMix.id, currentMix.tracks) {
+        com.music.spotui.di.SessionActions.generation
+    }
+    val screenAccountId = remember(currentMix.id, currentMix.tracks) {
+        com.music.spotui.data.api.ProfileCache.id?.trim()?.ifBlank { null }
+    }
+    var saving by remember(currentMix.id, currentMix.tracks) { mutableStateOf(false) }
+    var pendingReconcile by remember(currentMix.id, currentMix.tracks) {
+        mutableStateOf<LocalMixPlayback.SpotifySaveOutcome.NeedsUserReconciliation?>(null)
+    }
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                saving = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun launchSpotifySave() {
+        if (saving || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+        saving = true
+        scope.launch {
+            var navigated = false
+            try {
+                when (val outcome = LocalMixPlayback.saveAsSpotifyPlaylistOutcome(
+                    scope = "daily_mix:${currentMix.id}",
+                    name = currentMix.title,
+                    tracks = currentMix.tracks,
+                    sessionGeneration = screenSessionGen,
+                    accountId = screenAccountId,
+                )) {
+                    is LocalMixPlayback.SpotifySaveOutcome.Saved -> {
+                        if (outcome.omittedCount > 0) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.ai_mix_saved_spotify_partial, outcome.savedCount, outcome.omittedCount),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                            navigated = true
+                            navController.navigate(playlistRoute(outcome.uri.substringAfterLast(':'), currentMix.title))
+                        }
+                    }
+                    LocalMixPlayback.SpotifySaveOutcome.AlreadyInFlight -> Unit
+                    is LocalMixPlayback.SpotifySaveOutcome.RetryableFailure -> {
+                        Toast.makeText(context, R.string.ai_mix_save_retry_known, Toast.LENGTH_LONG).show()
+                    }
+                    is LocalMixPlayback.SpotifySaveOutcome.NeedsUserReconciliation -> {
+                        pendingReconcile = outcome
+                    }
+                    LocalMixPlayback.SpotifySaveOutcome.SessionChanged -> {
+                        Toast.makeText(context, R.string.ai_mix_save_session_changed, Toast.LENGTH_SHORT).show()
+                    }
+                    LocalMixPlayback.SpotifySaveOutcome.NoEligibleTracks,
+                    is LocalMixPlayback.SpotifySaveOutcome.PreconditionFailure -> {
+                        Toast.makeText(context, R.string.ai_mix_save_failed, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } finally {
+                if (!navigated) saving = false
+            }
+        }
+    }
+
+    pendingReconcile?.let { pending ->
+        val scheme = MaterialTheme.colorScheme
+        ImmersiveAlertDialog(
+            onDismissRequest = { pendingReconcile = null },
+            title = { Text(stringResource(R.string.ai_mix_reconcile_title), color = scheme.onSurface) },
+            text = { Text(stringResource(R.string.ai_mix_reconcile_body, pending.title), color = scheme.onSurfaceVariant) },
+            dismissButton = {
+                TextButton(onClick = { pendingReconcile = null }) {
+                    Text(stringResource(R.string.ai_mix_reconcile_cancel), color = scheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingReconcile = null
+                    if (LocalMixPlayback.confirmAmbiguousCreateRetry(pending.draftKey)) {
+                        launchSpotifySave()
+                    } else {
+                        Toast.makeText(context, R.string.ai_mix_save_session_changed, Toast.LENGTH_SHORT).show()
+                    }
+                }) {
+                    Text(stringResource(R.string.ai_mix_reconcile_create_new), color = scheme.primary)
+                }
+            },
+        )
+    }
+
     val playingHere = activeTrackedRevision.let {
         GeneratedSessionTracker.isRevisionActive(
             mixTitle = currentMix.title,
@@ -228,35 +323,30 @@ internal fun ImmersiveDailyMixScreen(
         onPause = { SongPlayer.pause() },
         onResume = { SongPlayer.play() },
         onSaveLocal = {
+            if (saving || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@ImmersiveDailyMixContent
+            saving = true
             scope.launch {
-                val id = LocalMixPlayback.saveAsLocalPlaylist(context, currentMix.title, currentMix.tracks)
-                if (id != null) {
-                    Toast.makeText(context, R.string.ai_mix_saved_local, Toast.LENGTH_SHORT).show()
-                    navController.navigate(localPlaylistRoute(id))
-                } else {
-                    Toast.makeText(context, R.string.ai_mix_save_failed, Toast.LENGTH_SHORT).show()
+                var navigated = false
+                try {
+                    val id = LocalMixPlayback.saveAsLocalPlaylist(context, currentMix.title, currentMix.tracks)
+                    if (id != null) {
+                        Toast.makeText(context, R.string.ai_mix_saved_local, Toast.LENGTH_SHORT).show()
+                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                            navigated = true
+                            navController.navigate(localPlaylistRoute(id))
+                        }
+                    } else {
+                        Toast.makeText(context, R.string.ai_mix_save_failed, Toast.LENGTH_SHORT).show()
+                    }
+                } finally {
+                    if (!navigated) saving = false
                 }
             }
         },
         onSaveSpotify = if (!isGuest && currentMix.tracks.any { it.spotifyTrackId.isNotBlank() }) {
-            {
-                scope.launch {
-                    val saved = LocalMixPlayback.saveAsSpotifyPlaylistDetailed(currentMix.title, currentMix.tracks)
-                    if (saved != null) {
-                        if (saved.omittedCount > 0) {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.ai_mix_saved_spotify_partial, saved.savedCount, saved.omittedCount),
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                        navController.navigate(playlistRoute(saved.uri.substringAfterLast(':'), currentMix.title))
-                    } else {
-                        Toast.makeText(context, R.string.ai_mix_save_failed, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
+            { launchSpotifySave() }
         } else null,
+        saving = saving,
     )
 }
 
@@ -274,6 +364,7 @@ internal fun ImmersiveDailyMixContent(
     onResume: () -> Unit,
     onSaveLocal: () -> Unit,
     onSaveSpotify: (() -> Unit)?,
+    saving: Boolean = false,
     unavailableKeys: Set<String> = emptySet(),
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -443,6 +534,7 @@ internal fun ImmersiveDailyMixContent(
                         }
                         FilledTonalIconButton(
                             onClick = { if (onSaveSpotify != null && !isGuest) onSaveSpotify() else onSaveLocal() },
+                            enabled = !saving,
                             shape = RoundedCornerShape(18.dp),
                             interactionSource = saveInteraction,
                             modifier = Modifier.size(52.dp).expressivePress(saveInteraction),

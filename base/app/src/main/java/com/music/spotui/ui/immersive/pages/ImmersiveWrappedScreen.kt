@@ -96,7 +96,6 @@ import com.music.spotui.data.ai.WrappedEngine
 import com.music.spotui.data.ai.WrappedPeriod
 import com.music.spotui.data.ai.WrappedRankItem
 import com.music.spotui.data.ai.WrappedReport
-import com.music.spotui.data.api.SpotifyPlaylistDraft
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.LocalMusic
@@ -126,8 +125,115 @@ internal fun ImmersiveWrappedScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var period by rememberSaveable { mutableStateOf(WrappedPeriod.MONTH) }
     var busy by remember { mutableStateOf(false) }
+    val screenSessionGen = remember(period, isGuest) { com.music.spotui.di.SessionActions.generation }
+    val screenAccountId = remember(period, isGuest) {
+        com.music.spotui.data.api.ProfileCache.id?.trim()?.ifBlank { null }
+    }
+    var pendingReconcile by remember(period) {
+        mutableStateOf<Pair<WrappedReport, com.music.spotui.data.ai.LocalMixPlayback.SpotifySaveOutcome.NeedsUserReconciliation>?>(null)
+    }
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                busy = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun launchWrappedSave(r: WrappedReport) {
+        if (busy || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+        busy = true
+        scope.launch {
+            var navigated = false
+            try {
+                val title = "Distortion Wrapped · ${r.period.displayLabel}"
+                if (!isGuest) {
+                    val ids = r.topTracks.map { it.spotifyTrackId }.filter { it.isNotBlank() }.distinct()
+                    if (ids.isNotEmpty()) {
+                        when (val outcome = com.music.spotui.data.ai.LocalMixPlayback.saveIdsToSpotify(
+                            scope = "wrapped:${r.period.name}",
+                            name = title,
+                            orderedIds = ids,
+                            totalSourceCount = r.topTracks.size,
+                            makePrivate = true,
+                            sessionGeneration = screenSessionGen,
+                            accountId = screenAccountId,
+                        )) {
+                            is com.music.spotui.data.ai.LocalMixPlayback.SpotifySaveOutcome.Saved -> {
+                                if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                                    navigated = true
+                                    navController.navigate(playlistRoute(outcome.uri.substringAfterLast(':'), title))
+                                }
+                                return@launch
+                            }
+                            com.music.spotui.data.ai.LocalMixPlayback.SpotifySaveOutcome.AlreadyInFlight -> return@launch
+                            is com.music.spotui.data.ai.LocalMixPlayback.SpotifySaveOutcome.RetryableFailure -> {
+                                Toast.makeText(context, R.string.ai_mix_save_retry_known, Toast.LENGTH_LONG).show()
+                                return@launch
+                            }
+                            is com.music.spotui.data.ai.LocalMixPlayback.SpotifySaveOutcome.NeedsUserReconciliation -> {
+                                pendingReconcile = r to outcome
+                                return@launch
+                            }
+                            com.music.spotui.data.ai.LocalMixPlayback.SpotifySaveOutcome.SessionChanged -> {
+                                Toast.makeText(context, R.string.ai_mix_save_session_changed, Toast.LENGTH_SHORT).show()
+                                return@launch
+                            }
+                            is com.music.spotui.data.ai.LocalMixPlayback.SpotifySaveOutcome.PreconditionFailure -> {
+                                Toast.makeText(context, R.string.wrapped_save_failed, Toast.LENGTH_SHORT).show()
+                                return@launch
+                            }
+                            com.music.spotui.data.ai.LocalMixPlayback.SpotifySaveOutcome.NoEligibleTracks -> Unit
+                        }
+                    }
+                }
+                val localId = saveWrappedAsLocalPlaylist(context, title, r.topTracks, isGuest = isGuest)
+                if (localId != null) {
+                    Toast.makeText(context, R.string.wrapped_saved_local, Toast.LENGTH_SHORT).show()
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                        navigated = true
+                        navController.navigate(localPlaylistRoute(localId))
+                    }
+                } else {
+                    Toast.makeText(context, R.string.wrapped_save_failed, Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                if (!navigated) busy = false
+            }
+        }
+    }
+
+    pendingReconcile?.let { (r, pending) ->
+        val scheme = MaterialTheme.colorScheme
+        com.music.spotui.ui.immersive.sheets.ImmersiveAlertDialog(
+            onDismissRequest = { pendingReconcile = null },
+            title = { Text(stringResource(R.string.ai_mix_reconcile_title), color = scheme.onSurface) },
+            text = { Text(stringResource(R.string.ai_mix_reconcile_body, pending.title), color = scheme.onSurfaceVariant) },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingReconcile = null }) {
+                    Text(stringResource(R.string.ai_mix_reconcile_cancel), color = scheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    pendingReconcile = null
+                    if (com.music.spotui.data.ai.LocalMixPlayback.confirmAmbiguousCreateRetry(pending.draftKey)) {
+                        launchWrappedSave(r)
+                    } else {
+                        Toast.makeText(context, R.string.ai_mix_save_session_changed, Toast.LENGTH_SHORT).show()
+                    }
+                }) {
+                    Text(stringResource(R.string.ai_mix_reconcile_create_new), color = scheme.primary)
+                }
+            },
+        )
+    }
 
     val report by produceState<WrappedReport?>(null, period, isGuest) {
         value = null
@@ -162,32 +268,7 @@ internal fun ImmersiveWrappedScreen(
                 }
             }
         },
-        onSavePlaylist = { r ->
-            if (busy) return@ImmersiveWrappedContent
-            busy = true
-            scope.launch {
-                try {
-                    val title = "Distortion Wrapped · ${r.period.displayLabel}"
-                    if (!isGuest) {
-                        val ids = r.topTracks.map { it.spotifyTrackId }.filter { it.isNotBlank() }.distinct()
-                        val uri = if (ids.isNotEmpty()) runCatching { SpotifyPlaylistDraft().save(title, ids, makePrivate = true) }.getOrNull() else null
-                        if (uri != null) {
-                            navController.navigate(playlistRoute(uri.substringAfterLast(':'), title))
-                            return@launch
-                        }
-                    }
-                    val localId = saveWrappedAsLocalPlaylist(context, title, r.topTracks, isGuest = isGuest)
-                    if (localId != null) {
-                        Toast.makeText(context, R.string.wrapped_saved_local, Toast.LENGTH_SHORT).show()
-                        navController.navigate(localPlaylistRoute(localId))
-                    } else {
-                        Toast.makeText(context, R.string.wrapped_save_failed, Toast.LENGTH_SHORT).show()
-                    }
-                } finally {
-                    busy = false
-                }
-            }
-        },
+        onSavePlaylist = { r -> launchWrappedSave(r) },
     )
 }
 

@@ -161,4 +161,29 @@ class DailyMixUiTest {
             GeneratedSessionTracker.clear()
         }
     }
+
+    @Test fun bug015_saveButtonDisabledWhileSavingPreventsDuplicateSubmits() {
+        var saveCalls = 0
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        rule.setContent {
+            MaterialTheme {
+                ImmersiveDailyMixContent(
+                    mix = sampleMix(),
+                    isGuest = false,
+                    playingNow = false,
+                    playingHere = false,
+                    currentUri = "",
+                    onBack = {},
+                    onPlay = { _, _ -> },
+                    onPause = {},
+                    onResume = {},
+                    onSaveLocal = {},
+                    onSaveSpotify = { saveCalls++ },
+                    saving = true,
+                )
+            }
+        }
+        rule.onNodeWithContentDescription(ctx.getString(R.string.ai_mix_save_spotify)).performClick()
+        rule.runOnIdle { assertEquals("Disabled Save button must ignore taps while in flight", 0, saveCalls) }
+    }
 }
