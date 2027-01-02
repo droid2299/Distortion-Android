@@ -102,7 +102,8 @@ internal fun MixBuilderScreen(nav: NavController) {
     var running by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Int?>(null) }
     var title by remember { mutableStateOf(context.getString(R.string.app_mix_title)) }
-    var draft by remember { mutableStateOf(SpotifyPlaylistDraft()) }
+    val sessionGen = com.music.spotui.di.SessionActions.generation
+    var draft by remember(account, sessionGen) { mutableStateOf(SpotifyPlaylistDraft(session = sessionGen, accountId = account)) }
     val candidates by produceState<List<MixSeed>?>(emptyList(), query) {
         value = emptyList()
         if (query.trim().length < 2) return@produceState
@@ -113,7 +114,7 @@ internal fun MixBuilderScreen(nav: NavController) {
     fun resetPreview() {
         result = emptyList()
         error = null
-        draft = SpotifyPlaylistDraft()
+        draft = SpotifyPlaylistDraft(session = com.music.spotui.di.SessionActions.generation, accountId = com.music.spotui.data.api.ProfileCache.id)
     }
 
     androidx.activity.compose.BackHandler(enabled = adaptive) { adaptive = false }

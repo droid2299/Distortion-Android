@@ -62,7 +62,9 @@ internal fun MonthlyRecapScreen(nav: NavController) {
     var month by remember { mutableStateOf(today) }
     var running by remember { mutableStateOf(false) }
     var error by remember(month) { mutableStateOf<Int?>(null) }
-    val draft = remember(month) { SpotifyPlaylistDraft() }
+    val account = com.music.spotui.data.api.ProfileCache.id
+    val sessionGen = com.music.spotui.di.SessionActions.generation
+    val draft = remember(month, account, sessionGen) { SpotifyPlaylistDraft(session = sessionGen, accountId = account) }
     val story by produceState<MonthlyStory?>(null, month) {
         value = null
         value = withContext(Dispatchers.IO) {
