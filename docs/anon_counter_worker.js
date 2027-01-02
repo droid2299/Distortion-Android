@@ -3,8 +3,8 @@
  * License: GPL-3.0 (see LICENSE.md)
  *
  * Privacy guarantee (auditable right here in the repository):
- * - NEVER reads, logs, hashes, or stores IP addresses, headers, User-Agent, or cookies.
- * - Accepts ONLY `{ "d": boolean, "m": boolean, "v": "major.minor" }` (~28 bytes).
+ * - No client identifiers, IP addresses or request metadata in counter storage.
+ * - Accepts ONLY `{ "d": boolean, "m": boolean, "v": "major.minor" }`.
  * - Stores ONLY aggregate integer counters in a SQLite Durable Object:
  *     - `dau:YYYY-MM-DD`
  *     - `mau:YYYY-MM`
@@ -63,7 +63,13 @@ async function combinedCounters(env) {
     const bucket = prefix === "dau" ? legacy.dau : prefix === "mau" ? legacy.mau : prefix === "ver" ? legacy.versions : null;
     if (bucket) { const name = parts.join(":"); bucket[name] = (bucket[name] || 0) + value; }
   }
-  return { ...legacy, generated_at: new Date().toISOString() };
+  // Enforce the public window even on quiet days and for historical KV keys.
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - 89 * 86400000).toISOString().slice(0, 10);
+  for (const day of Object.keys(legacy.dau)) {
+    if (day < cutoff) delete legacy.dau[day];
+  }
+  return { ...legacy, generated_at: now.toISOString() };
 }
 
 /** Constant-time Bearer token check (hashes both sides to avoid length timing leaks). */
@@ -136,10 +142,18 @@ export default {
           return new Response("bad json", { status: 400 });
         }
 
+        // Keep legacy daily-only clients, but never coerce unrecognized input into a count.
+        if (!body || typeof body !== "object" || Array.isArray(body) ||
+            Object.keys(body).some(key => !["d", "m", "v"].includes(key)) ||
+            ("d" in body && typeof body.d !== "boolean") ||
+            ("m" in body && typeof body.m !== "boolean") ||
+            ("v" in body && (typeof body.v !== "string" || !VERSION_RE.test(body.v)))) {
+          return new Response("invalid report", { status: 400 });
+        }
         const d = body?.d === true;
         const m = body?.m === true;
         const v = typeof body?.v === "string" && VERSION_RE.test(body.v) ? body.v : null;
-        if (!d && !m) return new Response(null, { status: 204 });
+        if (!d && !m) return new Response("empty report", { status: 400 });
 
         const now = new Date();
         const day = now.toISOString().slice(0, 10);   // YYYY-MM-DD (UTC)
@@ -149,7 +163,7 @@ export default {
         if (d) keys.push(`dau:${day}`);
         if (m) keys.push(`mau:${month}`);
         if (m && v) keys.push(`ver:${month}:${v}`);
-        const cutoff = new Date(now.getTime() - 90 * 86400000).toISOString().slice(0, 10);
+        const cutoff = new Date(now.getTime() - 89 * 86400000).toISOString().slice(0, 10);
         const result = await counterStub(env).fetch("https://counter.internal/increment", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keys, cutoff }),
         });

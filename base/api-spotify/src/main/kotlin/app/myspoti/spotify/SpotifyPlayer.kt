@@ -555,6 +555,29 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     /**
+     * Hard reset invoked when the user taps "Restart the player" (Issue #115):
+     * clears trapped ad flags, held picks, and stale intent so the restarted page never stays
+     * locked behind an old ad break or foreign CAST_AUDIO state.
+     */
+    fun resetForManualRestart() {
+        bridge.logger?.invoke("manual player restart: clearing trapped ad and pending pick state")
+        _adPlaying.value = false
+        _stalled.value = false
+        adState = null
+        adStateAt = 0L
+        adSince = 0L
+        adsOffSent = false
+        adMuteTries = 0
+        pickBeforeAd = null
+        pickAfterPause = null
+        pickAfterReload = null
+        onwardAfterPausedAd = null
+        intent = null
+        pausedByUser = false
+        wake.trySend(Unit)
+    }
+
+    /**
      * Reloads the page and waits until it is ready again; nothing is played. For a page whose
      * Spotify Connect layer hangs (a transfer from a device that went away never ends).
      */
@@ -847,6 +870,14 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 // was refused by it, or pulled playback back to the phone.
                 if (!remoteAdLogged) bridge.logger?.invoke("ad on another device: nothing done from here")
                 remoteAdLogged = true
+                // Still re-poll player.state periodically so a stale remote-ad flag clears once the
+                // other device finishes or playback moves on (Issue #115).
+                if (now - adStateAt > AD_STATE_RECHECK_MS) {
+                    adStateAt = now
+                    val asked = runCatching { bridge.call("player.state", timeoutMs = MEDIA_TIMEOUT_MS, quiet = true) as? JsonObject }.getOrNull()
+                    val st = asked?.let { playerState(it) }
+                    if (st?.item != null) onState(st)
+                }
                 adSince = now
                 notStalled()
                 key = null; silentSince = 0L
@@ -1969,14 +2000,40 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             bridge.logger?.invoke("mirror: ${due.nextUri} skipped to, an ad due after ${_state.value?.item?.name}")
             if (skipPastAd(due)) return
         }
-        // Held whether or not the song comes with its place in the list (SongPlayer.rowIndex).
+        // Held whether or not the song comes with its place in the list (SongPlayer.rowIndex),
+        // EXCEPT when the ad sits on another Connect/Cast device (Issue #115) — never deadlock
+        // phone picks behind a paused remote ad.
         if (_adPlaying.value) {
-            if (trackUri == null || trackUri != liveIntent()?.item?.uri) intent = null
-            lastOrder = order?.let { contextUri to it }
-            pausedByUser = false
-            pickBeforeAd = Pick(contextUri, trackUri, System.currentTimeMillis(), order, positionMs, index)
-            bridge.logger?.invoke("pick during an ad: ${trackUri ?: contextUri} held until the ad is over")
-            return
+            val now = System.currentTimeMillis()
+            val adStuckNow = adState?.let { it.isBuffering || it.isPaused || it.speed == 0.0 } ?: true
+            when (AdRecoveryRules.pickDuringAd(remoteActive = remoteActive, mirroring = mirroring, adBufferingOrPaused = adStuckNow, adElapsedMs = now - adSince)) {
+                AdRecoveryRules.PickDuringAd.PLAY_NOW -> {
+                    bridge.logger?.invoke("pick during remote ad: ${trackUri ?: contextUri} playing on this phone")
+                    _adPlaying.value = false
+                    adState = null
+                    adStateAt = 0L
+                    adsOffSent = false
+                    pickBeforeAd = null
+                }
+                AdRecoveryRules.PickDuringAd.WAKE_RECOVERY_AND_HOLD -> {
+                    if (trackUri == null || trackUri != liveIntent()?.item?.uri) intent = null
+                    lastOrder = order?.let { contextUri to it }
+                    pausedByUser = false
+                    pickBeforeAd = Pick(contextUri, trackUri, now, order, positionMs, index)
+                    adSince = 0L
+                    wake.trySend(Unit)
+                    bridge.logger?.invoke("pick during stuck ad: ${trackUri ?: contextUri} held and recovery woken")
+                    return
+                }
+                AdRecoveryRules.PickDuringAd.HOLD_FOR_AD_END -> {
+                    if (trackUri == null || trackUri != liveIntent()?.item?.uri) intent = null
+                    lastOrder = order?.let { contextUri to it }
+                    pausedByUser = false
+                    pickBeforeAd = Pick(contextUri, trackUri, now, order, positionMs, index)
+                    bridge.logger?.invoke("pick during an ad: ${trackUri ?: contextUri} held until the ad is over")
+                    return
+                }
+            }
         }
         pickBeforeAd = null
         // Reported (2.2.0, log seen): a song picked while our reload was under way went to the page

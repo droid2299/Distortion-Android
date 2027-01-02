@@ -129,4 +129,25 @@ class PickDuringAdTest {
         val fallback = plays()[1]
         assertTrue("spotify:track:Q" in fallback && "trackUri" !in fallback, "the list from its start, same order: $fallback")
     }
+
+    @Test fun `issue115 manual restart clears trapped ad state and unblocks next song pick`() = runBlocking {
+        host.post("""{"type":"ready"}""")
+        host.post(state(track("A"), track("B")))
+        host.post(state(ad))
+        waitFor("ad flag") { player.adPlaying.value }
+
+        // Pick during local ad is held
+        player.play("spotify:playlist:C", trackUri = "spotify:track:HELD")
+        delay(200)
+        assertTrue(plays().isEmpty(), "held before manual restart")
+
+        // Manual restart clears trapped ad state and held pick
+        player.resetForManualRestart()
+        assertTrue(!player.adPlaying.value, "adPlaying must be cleared by manual restart")
+
+        // Subsequent song pick dispatches immediately
+        player.play("spotify:playlist:C", trackUri = "spotify:track:NEW")
+        waitFor("play sent after manual restart") { plays().isNotEmpty() }
+        assertTrue("spotify:track:NEW" in plays().single())
+    }
 }

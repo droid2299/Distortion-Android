@@ -53,3 +53,27 @@ test('fails closed when atomic storage is not configured', async () => {
   const response = await worker.fetch(new Request('https://example.test/ping', { method: 'POST', body: '{"d":true}' }), {});
   assert.equal(response.status, 500);
 });
+
+test('invalid reports never modify aggregates', async () => {
+  const env = fixture();
+  for (const report of [{}, {d: true, id: "x"}, {m: 1}, {d: "true"}, {d:true, v:"1.3.1"}, null]) {
+    const response = await worker.fetch(new Request("https://example.test/ping", {
+      method: "POST", body: JSON.stringify(report),
+    }), env);
+    assert.equal(response.status, 400);
+  }
+  const data = await (await worker.fetch(new Request("https://example.test/public-stats"), env)).json();
+  assert.deepEqual(data.dau, {});
+  assert.deepEqual(data.mau, {});
+});
+
+test('the 90-day read window includes today and hides expired legacy rows', async () => {
+  const env = fixture();
+  const day = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+  env.COUNTER_KV = {
+    list: async () => ({ keys: [89,90].map(n => ({name:"dau:" + day(n)})), list_complete: true }),
+    get: async () => "2",
+  };
+  const data = await (await worker.fetch(new Request("https://example.test/public-stats"), env)).json();
+  assert.deepEqual(data.dau, {[day(89)]:2});
+});

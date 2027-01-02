@@ -1078,7 +1078,14 @@ object SongPlayer {
                     if (gen != transportGen.get()) return@withLock
                     // A Connect mirror just ended: the page is heard again before this command reaches it.
                     ConnectMirror.awaitEnded()
-                    val checkLater = pullBack && checkAfter && _activeDevice.value == null
+                    val checkLater = PlaybackTakeBackPolicy.shouldDeferTakeBackCheck(
+                        pullBack = pullBack,
+                        checkAfter = checkAfter,
+                        activeRemote = _activeDevice.value != null,
+                        playsElsewhere = MyspotiRuntime.spotify.player.playsElsewhere.value,
+                        adPlaying = MyspotiRuntime.spotify.player.adPlaying.value,
+                        devicesPrimed = devicesFreshUntil > 0L,
+                    )
                     if (pullBack && !checkLater && api.ready.value) takeBackPlayback()
                     // Both may wait (a mirror's end, a device check): the session may have ended meanwhile.
                     if (session != sessionGen.get()) return@withLock
@@ -1222,6 +1229,9 @@ object SongPlayer {
         songs: List<SongsModel>? = null, askExtensions: Boolean = true, alone: Boolean = false,
     ) {
         userActed()
+        if (!com.music.spotui.data.ai.GeneratedPlaybackEngine.isDispatchingGenerated()) {
+            com.music.spotui.data.ai.GeneratedSessionTracker.clear()
+        }
         // Data saver on mobile data: Spotify can't stream, only downloads and Local Files play.
         if (com.music.spotui.data.DataSaver.active) {
             main.post {
@@ -1848,6 +1858,7 @@ object SongPlayer {
         app.myspoti.host.android.Logbook.log("next asked by $by")
         userActed()
         Haptics.click()
+        if (com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, +1)) return
         if (LocalPlayer.active.value) { LocalPlayer.next(); return }
         cancelRepeatOnce("next")
         com.music.spotui.extensions.Extensions.skipAsked("forward")
@@ -2054,6 +2065,7 @@ object SongPlayer {
         app.myspoti.host.android.Logbook.log("previous asked by $by")
         userActed()
         Haptics.click()
+        if (getCurrentPosition() <= 3_000 && com.music.spotui.data.ai.GeneratedPlaybackEngine.tryHandleMixedStep(Graph.app, -1)) return
         if (LocalPlayer.active.value) { LocalPlayer.previous(); return }
         cancelRepeatOnce("previous")
         if (getCurrentPosition() <= 3_000) com.music.spotui.extensions.Extensions.skipAsked("backward")
@@ -2700,6 +2712,24 @@ object SongPlayer {
                 Log.i(TAG, "playback came back at $at ms (item ${now.item?.uri})")
             }
         }
+    }
+
+    /**
+     * Manual "Restart the player" recovery (Issue #115): clears trapped ad/pick state, invalidates
+     * stale remote/device caches, and reloads the Web Player host cleanly.
+     */
+    fun restartPlayer() {
+        app.myspoti.host.android.Logbook.log("restartPlayer: resetting trapped ad/device state and reloading host")
+        MyspotiRuntime.spotify.player.resetForManualRestart()
+        devicesFreshUntil = 0L
+        _activeDevice.value = null
+        chosenRemote = null
+        bufferingState.value = false
+        adState.value = false
+        pendingTrackId = null
+        pendingItemUri = null
+        pendingUntil = 0L
+        MyspotiRuntime.host.reload()
     }
 
     /** Move playback to [device] (Spotify Connect transfer). */

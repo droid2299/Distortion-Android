@@ -47,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,7 +75,11 @@ import com.music.spotui.data.GuestSession
 import com.music.spotui.data.ai.DailyMixSnapshot
 import com.music.spotui.data.ai.DailyMixStore
 import com.music.spotui.data.ai.GeneratedMix
+import com.music.spotui.data.ai.GeneratedPlaybackEngine
+import com.music.spotui.data.ai.GeneratedSessionTracker
 import com.music.spotui.data.ai.LocalMixPlayback
+import com.music.spotui.data.ai.PlaybackStartResult
+import com.music.spotui.data.ai.toGeneratedItem
 import com.music.spotui.di.Graph
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
@@ -178,8 +183,18 @@ internal fun ImmersiveDailyMixScreen(
         return
     }
     val nowPlaying = SongPlayer.nowPlaying.value
-    val playingHere = if (LocalPlayer.active.value) LocalPlayer.contextName == currentMix.title
-        else nowPlaying.contextName == currentMix.title || SongPlayer.knownContextName(nowPlaying.contextUri) == currentMix.title
+    val activeTrackedRevision by GeneratedSessionTracker.activeRevisionState.collectAsState()
+    val playingHere = activeTrackedRevision.let {
+        GeneratedSessionTracker.isRevisionActive(
+            mixTitle = currentMix.title,
+            orderedKeys = currentMix.tracks.map { it.key },
+            isLocalActive = LocalPlayer.active.value,
+            localContextName = LocalPlayer.contextName,
+            nowPlayingContextUri = nowPlaying.contextUri,
+            nowPlayingContextName = nowPlaying.contextName,
+            knownContextName = SongPlayer::knownContextName,
+        )
+    }
     ImmersiveDailyMixContent(
         mix = currentMix,
         isGuest = isGuest,
@@ -190,9 +205,20 @@ internal fun ImmersiveDailyMixScreen(
         onPlay = { index, shuffle ->
             playJob?.cancel()
             playJob = scope.launch {
-                val ok = LocalMixPlayback.play(context, currentMix.title, currentMix.tracks, index, shuffle, isGuest)
-                if (!ok) {
-                    Toast.makeText(context, R.string.ai_mix_play_failed, Toast.LENGTH_SHORT).show()
+                val result = GeneratedPlaybackEngine.play(
+                    context = context,
+                    mixTitle = currentMix.title,
+                    tracks = currentMix.tracks.map { it.toGeneratedItem() },
+                    startIndex = index,
+                    shuffle = shuffle,
+                    isGuest = isGuest,
+                )
+                when (result) {
+                    is PlaybackStartResult.Started, PlaybackStartResult.Cancelled -> Unit
+                    PlaybackStartResult.BlockedDataSaver ->
+                        Toast.makeText(context, R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
+                    is PlaybackStartResult.Unavailable, is PlaybackStartResult.TimedOut, is PlaybackStartResult.Failed ->
+                        Toast.makeText(context, R.string.ai_mix_play_failed, Toast.LENGTH_SHORT).show()
                 }
             }
         },

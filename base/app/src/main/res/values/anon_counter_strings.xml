@@ -7,13 +7,13 @@
     <string name="anon_counter_eyebrow">ZERO-ID PRIVACY COUNTER</string>
     <string name="anon_counter_state_on">Counting anonymously</string>
     <string name="anon_counter_state_off">Opted out</string>
-    <string name="anon_counter_hero_body">Helps Distortion know how many people use the app each day and month. Deduplication happens locally on your phone with calendar dates only—no user IDs, no profiles, and you can turn it off anytime.</string>
-    <string name="anon_counter_payload_header">EXACT PAYLOAD SENT</string>
-    <string name="anon_counter_payload_title">At most 1 tiny request per UTC day (~28 bytes)</string>
-    <string name="anon_counter_payload_legend">d = first open today · m = first open this month · v = coarse app version (major.minor)</string>
-    <string name="anon_counter_never_header">WHAT IS NEVER SENT OR STORED</string>
+    <string name="anon_counter_hero_body">Distortion estimates daily and monthly activity. Your phone remembers the last reported dates. You can turn this off anytime.</string>
+    <string name="anon_counter_payload_header">EXAMPLE REPORT</string>
+    <string name="anon_counter_payload_title">Daily and monthly flags in UTC. Failed requests may retry.</string>
+    <string name="anon_counter_payload_legend">d = daily count · m = monthly count · v = version family</string>
+    <string name="anon_counter_never_header">EXCLUDED FROM THE REPORT</string>
     <string name="anon_counter_never_ids">No device ID, advertising ID, random UUID, or account info</string>
-    <string name="anon_counter_never_ip">No IP addresses, headers, or location stored on the server</string>
+    <string name="anon_counter_never_ip">The report excludes IP and location. Hosting logs depend on the provider.</string>
     <string name="anon_counter_never_music">No songs, playlists, search queries, or listening history</string>
     <string name="anon_counter_never_sdks">No third-party analytics SDKs, cookies, or ad trackers</string>
     <string name="anon_counter_status_header">LOCAL DEDUPLICATION STATE</string>
@@ -23,7 +23,7 @@
     <string name="anon_counter_endpoint_active">Open-source counter endpoint is configured for this build. Calendar markers stay strictly on your phone.</string>
     <string name="anon_counter_endpoint_unconfigured">This local build has no counter endpoint configured, so zero network requests are ever sent.</string>
     <string name="anon_counter_notice_title">Anonymous user count</string>
-    <string name="anon_counter_notice_body">To know roughly how many people use Distortion, the app sends one anonymous daily/monthly increment with zero IDs, zero IP logging, and zero listening data. You can keep it on or turn it off right now:</string>
+    <string name="anon_counter_notice_body">Distortion estimates activity using daily and monthly flags and the app version family. No IDs or listening history are included. Failed requests may retry. Example report</string>
     <string name="anon_counter_notice_keep">Keep on</string>
     <string name="anon_counter_notice_turn_off">Turn off</string>
 </resources>
