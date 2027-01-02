@@ -26,9 +26,10 @@ import argparse, glob, json, os, re, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+import device_target as dt  # noqa: E402
 import playback_test as pt  # noqa: E402
 
-PKG = "app.myspoti.dev"
+PKG = dt.DEFAULT_DEBUG_PACKAGE
 LIGHT = "play_playlist,next,rapid_next,rapid_swipe,seek,pause_resume,mute"
 # A song of the test playlist without a Canvas: the player screen then shows only the bar moving.
 STILL_TRACK = "spotify:track:0cIR7aXpYCI1eKXMglSMS7"
@@ -46,15 +47,28 @@ def licence_429():
     return sum(1 for l in adb("logcat", "-d", "-s", "Myspoti:*").splitlines() if "http 429" in l and "widevine" in l)
 
 
-def step_build(out):
-    r = subprocess.run(["./gradlew", ":app:assembleDebug", "--console=plain", "-q"], cwd=os.path.join(ROOT, "base"),
-                       capture_output=True, text=True)
-    errors = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("e: ") and "Incremental" not in l and "Daemon" not in l]
-    if r.returncode != 0 and errors:
-        out["build"] = "FAILED: " + " | ".join(errors[:3])
-        return False
-    inst = adb("install", "-r", os.path.join(ROOT, "base/app/build/outputs/apk/debug/app-debug.apk"))
+def step_build(out, apk_path=None):
+    global PKG
+    if not apk_path:
+        r = subprocess.run(["./gradlew", ":app:assembleDebug", "--console=plain", "-q"], cwd=os.path.join(ROOT, "base"),
+                           capture_output=True, text=True)
+        errors = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("e: ") and "Incremental" not in l and "Daemon" not in l]
+        if r.returncode != 0 and errors:
+            out["build"] = "FAILED: " + " | ".join(errors[:3])
+            return False
+        apks = sorted(glob.glob(os.path.join(ROOT, "base/app/build/outputs/apk/debug/*.apk")), key=os.path.getmtime, reverse=True)
+        if not apks:
+            out["build"] = "FAILED: no debug APK produced"
+            return False
+        apk_path = apks[0]
+    apk_pkg = dt.extract_apk_package(apk_path)
+    if PKG and apk_pkg != PKG:
+        raise dt.DeviceTargetError(f"Built APK package '{apk_pkg}' disagrees with resolved target '{PKG}'.")
+    inst = adb("install", "-r", apk_path)
     out["build"] = "ok, installed" if "Success" in inst else "built, install failed: " + inst.strip()[-120:]
+    if "Success" in inst:
+        target = pt.configure_target(serial=pt.SERIAL, package=apk_pkg, require_installed=True)
+        PKG = target.package
     return "Success" in inst
 
 
@@ -71,9 +85,10 @@ def step_unit(out):
 
 
 def ensure_app():
+    target = pt.TARGET or dt.DeviceTarget(serial=pt.SERIAL or "", package=PKG, uid="")
     if pt.HEADLESS:
         # PT_HEADLESS=1: the service alone, only when the app is not running (see tools/playback_test.py)
-        if not adb("shell", "pidof", PKG).strip():
+        if not dt.find_app_pids(target, adb_runner=lambda _s, a: adb(*a)):
             pt.launch()
             time.sleep(18)
         pt.wait_ready(60)
@@ -85,7 +100,11 @@ def ensure_app():
 
 def step_battery(out, which):
     names = LIGHT if which == "light" else ("" if which == "all" else which)
-    cmd = [sys.executable, "-u", os.path.join(ROOT, "tools/playback_test.py")] + (["--serial", pt.SERIAL] if pt.SERIAL else [])
+    cmd = [sys.executable, "-u", os.path.join(ROOT, "tools/playback_test.py")]
+    if pt.SERIAL:
+        cmd += ["--serial", pt.SERIAL]
+    if PKG:
+        cmd += ["--package", PKG]
     if names:
         cmd += ["--only", names]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=1500)
@@ -96,8 +115,14 @@ def step_battery(out, which):
 
 def cpu(seconds):
     """% of one core used by the app process and its WebView renderer over [seconds]."""
-    app = adb("shell", "pidof", PKG).strip()
-    ren = [l.split()[0] for l in adb("shell", "ps", "-A", "-o", "PID,NAME").splitlines() if "sandboxed_process0" in l]
+    target = pt.TARGET or dt.DeviceTarget(serial=pt.SERIAL or "", package=PKG, uid="")
+    app_pids = dt.find_app_pids(target, adb_runner=lambda _s, a: adb(*a))
+    app = app_pids[0] if app_pids else ""
+    ren = [
+        l.split()[1]
+        for l in adb("shell", "ps", "-A", "-o", "UID,PID,NAME").splitlines()[1:]
+        if len(l.split()) >= 3 and "sandboxed_process" in l.split()[-1] and PKG in l.split()[-1]
+    ]
     def ticks():
         d = {}
         for p in [app] + ren:
@@ -225,8 +250,11 @@ def step_anim(out, label):
 
 
 def main():
+    global PKG
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial")
+    ap.add_argument("--package", default=None, help="Non-production Distortion package ID")
+    ap.add_argument("--apk", default=None, help="Tested non-production APK artifact to derive package ID from")
     ap.add_argument("--build", action="store_true")
     ap.add_argument("--unit", action="store_true")
     ap.add_argument("--battery")
@@ -237,15 +265,25 @@ def main():
     ap.add_argument("--save")
     ap.add_argument("--compare")
     a = ap.parse_args()
-    pt.SERIAL = a.serial or next((l.split()[0] for l in sh(pt.ADB, "devices").splitlines()[1:] if l.endswith("device")), None)
     out = {}
     if pt.HEADLESS and (a.perf or a.anim):
         sys.exit("PT_HEADLESS=1: --perf and --anim tap the screen; refused")
+    phone = a.battery or a.perf or a.notif or a.anim
+    if a.build or phone:
+        try:
+            target = pt.configure_target(
+                serial=a.serial,
+                package=a.package,
+                apk_path=a.apk,
+                require_installed=not a.build,
+            )
+        except dt.DeviceTargetError as exc:
+            sys.exit(str(exc))
+        PKG = target.package
     if a.unit:
         step_unit(out)
-    if a.build and not step_build(out):
+    if a.build and not step_build(out, apk_path=a.apk):
         print(json.dumps(out, ensure_ascii=False, indent=1)); sys.exit(1)
-    phone = a.battery or a.perf or a.notif or a.anim
     if phone:
         adb("logcat", "-c")
     for name, run in (("battery", lambda: step_battery(out, a.battery)), ("perf", lambda: step_perf(out)),

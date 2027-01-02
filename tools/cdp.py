@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Evaluate JavaScript in the engine's WebView over the Chrome DevTools protocol (debug builds).
 
-usage: tools/cdp.py [--serial SERIAL] 'JS expression'
+usage: tools/cdp.py [--serial SERIAL] [--package PKG] [--apk PATH] 'JS expression'
 Forwards localabstract:webview_devtools_remote_<engine pid> to tcp:9223, then runs
 Runtime.evaluate (awaitPromise, returnByValue) on the open.spotify.com page.
 No third-party dependencies: minimal WebSocket client below.
 """
 import argparse, base64, json, os, socket, struct, subprocess, sys, urllib.request
 
-ADB = os.environ.get("ADB", os.path.expanduser("~/android-sdk/platform-tools/adb"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import device_target as dt  # noqa: E402
+
+ADB = dt.ADB
 PORT = 9223
 
 
@@ -71,6 +74,8 @@ def ws_recv(s):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial")
+    ap.add_argument("--package", default=None, help="Non-production Distortion package ID (e.g. app.distortion.music.beta.dev)")
+    ap.add_argument("--apk", default=None, help="Tested non-production APK artifact to derive package ID from")
     ap.add_argument("--trace", type=float, default=0, help="seconds of Network tracing after evaluating expr")
     ap.add_argument("--bodies", default="", help="regex: print request/response bodies for matching URLs (trace mode)")
     ap.add_argument("--headers", action="store_true",
@@ -80,13 +85,12 @@ def main():
     ap.add_argument("--click", default="", help="CSS selector: dispatch a trusted mouse click on its center")
     ap.add_argument("expr", nargs="?", default="0")
     a = ap.parse_args()
-    ps = adb(a.serial, "shell", "ps", "-A", "-o", "PID,NAME")
-    unix = adb(a.serial, "shell", "cat", "/proc/net/unix")
-    pid = next((l.split()[0] for l in ps.splitlines()[1:] if l.split()[-1] in ("app.myspoti", "app.myspoti:engine", "app.myspoti.dev", "app.myspoti.stable")
-                and f"webview_devtools_remote_{l.split()[0]}" in unix), "")
-    if not pid:
-        raise SystemExit("engine process not running")
-    adb(a.serial, "forward", f"tcp:{PORT}", f"localabstract:webview_devtools_remote_{pid.split()[0]}")
+    try:
+        target = dt.resolve_target(serial=a.serial, package=a.package, apk_path=a.apk)
+        pid = dt.find_engine_pid(target)
+    except dt.DeviceTargetError as exc:
+        raise SystemExit(str(exc)) from exc
+    adb(target.serial, "forward", f"tcp:{PORT}", f"localabstract:webview_devtools_remote_{pid}")
     pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json"))
     # The engine page is the one attached to the 1280x800 virtual display, not a login WebView.
     cands = [p for p in pages if p.get("type") == "page" and "open.spotify.com" in p.get("url", "")]

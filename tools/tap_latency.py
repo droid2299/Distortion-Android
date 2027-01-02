@@ -12,11 +12,12 @@ so the number is what the listener waits, not what the host spends.
 
 Every action goes through the app's own command path (SongPlayer), as a tap does.
 """
-import argparse, json, os, statistics, sys, time
+import argparse, json, os, shlex, statistics, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import device_target as dt  # noqa: E402
 import playback_test as t
 
-PKG = "app.myspoti.dev"
+PKG = dt.DEFAULT_DEBUG_PACKAGE
 
 # First sound of a new song: the page's media element starts advancing once the
 # content changed or the element reset to the start.
@@ -73,20 +74,30 @@ PLAT = """window.__mspPlat = () => { const host = document.getElementById('main'
 
 def broadcast(**es):
     """Runs the debug test receiver; returns the phone clock right before the command."""
-    args = ["--es", "cmd", es.pop("cmd")]
-    for k, v in es.items():
-        args += ["--es", k, str(v)]
-    cmd = f"date +%s%3N; am broadcast -a app.myspoti.TEST -p {PKG} {' '.join(args)}"
+    cmd_name = es.pop("cmd")
+    target = t.TARGET or dt.DeviceTarget(serial=t.SERIAL or "", package=PKG, uid="")
+    b_args = dt.receiver_broadcast_args(target, cmd_name, **es)[1:]  # drop leading "shell"
+    quoted = " ".join(shlex.quote(arg) for arg in b_args)
+    cmd = f"date +%s%3N; {quoted}"
     return int(t.adb("shell", cmd).splitlines()[0])
 
 
 def main():
+    global PKG
     ap = argparse.ArgumentParser()
+    ap.add_argument("--serial", default=None)
+    ap.add_argument("--package", default=None)
+    ap.add_argument("--apk", default=None)
     ap.add_argument("--n", type=int, default=5)
     ap.add_argument("--modes", default="tap,next,previous,resume")
     ap.add_argument("--wait", type=float, default=5.5)
     ap.add_argument("--json", default="")
     a = ap.parse_args()
+    try:
+        target = t.configure_target(serial=a.serial, package=a.package, apk_path=a.apk)
+    except dt.DeviceTargetError as exc:
+        raise SystemExit(str(exc)) from exc
+    PKG = target.package
     modes = [m.strip() for m in a.modes.split(",") if m.strip()]
 
     p = t.probe()
