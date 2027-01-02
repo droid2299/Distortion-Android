@@ -78,7 +78,6 @@ object LocalMixPlayback {
 
     data class PlaylistDraftKey(
         val sessionGeneration: Long,
-        val accountId: String,
         val scope: String,
         val title: String,
         val orderedTrackIds: List<String>,
@@ -106,22 +105,27 @@ object LocalMixPlayback {
         orderedTrackIds: List<String>,
         sessionGeneration: Long = SessionActions.generation,
         accountId: String? = ProfileCache.id?.trim()?.ifBlank { null },
+        liveSessionGeneration: Long = SessionActions.generation,
+        liveAccountId: String? = ProfileCache.id?.trim()?.ifBlank { null },
         draftFactory: (Long, String?) -> SpotifyPlaylistDraft = { gen, acc ->
             SpotifyPlaylistDraft(session = gen, accountId = acc)
         },
     ): Pair<PlaylistDraftKey, SpotifyPlaylistDraft> {
-        val cleanAcc = accountId?.trim().orEmpty()
-        // Drop any cached drafts from prior sessions or accounts immediately on access.
-        draftsByKey.keys.removeIf { it.sessionGeneration != sessionGeneration || it.accountId != cleanAcc }
+        val cleanLiveAcc = liveAccountId?.trim()?.ifBlank { null }
+        // Evict drafts belonging to retired sessions or a different account, while preserving a
+        // same-session draft across cold-start ProfileCache.id resolution (null -> accountId).
+        draftsByKey.entries.removeIf { (k, d) ->
+            k.sessionGeneration != liveSessionGeneration ||
+                (d.ownerAccountId != null && cleanLiveAcc != null && d.ownerAccountId != cleanLiveAcc)
+        }
         val key = PlaylistDraftKey(
             sessionGeneration = sessionGeneration,
-            accountId = cleanAcc,
             scope = scope,
             title = title.trim(),
             orderedTrackIds = orderedTrackIds,
         )
         val draft = draftsByKey.computeIfAbsent(key) {
-            draftFactory(sessionGeneration, cleanAcc.ifBlank { null })
+            draftFactory(sessionGeneration, accountId?.trim()?.ifBlank { null })
         }
         return key to draft
     }
@@ -155,8 +159,8 @@ object LocalMixPlayback {
 
     /**
      * Saves ordered eligible Spotify track IDs using one reusable [SpotifyPlaylistDraft] per
-     * `(sessionGeneration, accountId, scope, title, orderedTrackIds)` so retries reconcile the
-     * known destination instead of creating orphan duplicate playlists (BUG-015).
+     * `(sessionGeneration, scope, title, orderedTrackIds)` so retries reconcile the known
+     * destination instead of creating orphan duplicate playlists (BUG-015).
      */
     internal suspend fun saveIdsToSpotify(
         scope: String,
@@ -172,6 +176,12 @@ object LocalMixPlayback {
         currentAccountId: () -> String? = { ProfileCache.id?.trim()?.ifBlank { null } },
     ): SpotifySaveOutcome {
         if (isGuest) return SpotifySaveOutcome.NoEligibleTracks
+        val liveGen = currentSession()
+        val liveAcc = currentAccountId()?.trim()?.ifBlank { null }
+        val cleanBoundAcc = accountId?.trim()?.ifBlank { null }
+        if (sessionGeneration != liveGen || (cleanBoundAcc != null && cleanBoundAcc != liveAcc)) {
+            return SpotifySaveOutcome.SessionChanged
+        }
         val eligible = orderedIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(50)
         if (eligible.isEmpty()) return SpotifySaveOutcome.NoEligibleTracks
         val omitted = (totalSourceCount - eligible.size).coerceAtLeast(0)
@@ -180,7 +190,9 @@ object LocalMixPlayback {
             title = name,
             orderedTrackIds = eligible,
             sessionGeneration = sessionGeneration,
-            accountId = accountId,
+            accountId = cleanBoundAcc ?: liveAcc,
+            liveSessionGeneration = liveGen,
+            liveAccountId = liveAcc,
             draftFactory = { gen, acc ->
                 SpotifyPlaylistDraft(
                     session = gen,
@@ -215,12 +227,16 @@ object LocalMixPlayback {
         scope: String,
         name: String,
         tracks: List<DailyMixTrack>,
+        sessionGeneration: Long = SessionActions.generation,
+        accountId: String? = ProfileCache.id?.trim()?.ifBlank { null },
     ): SpotifySaveOutcome = saveIdsToSpotify(
         scope = scope,
         name = name,
         orderedIds = spotifyTrackIdsForSave(tracks),
         totalSourceCount = tracks.size,
         makePrivate = true,
+        sessionGeneration = sessionGeneration,
+        accountId = accountId,
     )
 
     /** Saves [tracks] as a private Spotify playlist (Signed-In mode only), reporting omitted local/duplicate tracks. */

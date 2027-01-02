@@ -184,20 +184,40 @@ internal fun ImmersiveDailyMixScreen(
     }
     val nowPlaying = SongPlayer.nowPlaying.value
     val activeTrackedRevision by GeneratedSessionTracker.activeRevisionState.collectAsState()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val screenSessionGen = remember(currentMix.id, currentMix.tracks) {
+        com.music.spotui.di.SessionActions.generation
+    }
+    val screenAccountId = remember(currentMix.id, currentMix.tracks) {
+        com.music.spotui.data.api.ProfileCache.id?.trim()?.ifBlank { null }
+    }
     var saving by remember(currentMix.id, currentMix.tracks) { mutableStateOf(false) }
     var pendingReconcile by remember(currentMix.id, currentMix.tracks) {
         mutableStateOf<LocalMixPlayback.SpotifySaveOutcome.NeedsUserReconciliation?>(null)
     }
 
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                saving = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun launchSpotifySave() {
-        if (saving) return
+        if (saving || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
         saving = true
         scope.launch {
+            var navigated = false
             try {
                 when (val outcome = LocalMixPlayback.saveAsSpotifyPlaylistOutcome(
                     scope = "daily_mix:${currentMix.id}",
                     name = currentMix.title,
                     tracks = currentMix.tracks,
+                    sessionGeneration = screenSessionGen,
+                    accountId = screenAccountId,
                 )) {
                     is LocalMixPlayback.SpotifySaveOutcome.Saved -> {
                         if (outcome.omittedCount > 0) {
@@ -207,7 +227,10 @@ internal fun ImmersiveDailyMixScreen(
                                 Toast.LENGTH_LONG,
                             ).show()
                         }
-                        navController.navigate(playlistRoute(outcome.uri.substringAfterLast(':'), currentMix.title))
+                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                            navigated = true
+                            navController.navigate(playlistRoute(outcome.uri.substringAfterLast(':'), currentMix.title))
+                        }
                     }
                     LocalMixPlayback.SpotifySaveOutcome.AlreadyInFlight -> Unit
                     is LocalMixPlayback.SpotifySaveOutcome.RetryableFailure -> {
@@ -225,7 +248,7 @@ internal fun ImmersiveDailyMixScreen(
                     }
                 }
             } finally {
-                saving = false
+                if (!navigated) saving = false
             }
         }
     }
@@ -297,19 +320,23 @@ internal fun ImmersiveDailyMixScreen(
         onPause = { SongPlayer.pause() },
         onResume = { SongPlayer.play() },
         onSaveLocal = {
-            if (saving) return@ImmersiveDailyMixContent
+            if (saving || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@ImmersiveDailyMixContent
             saving = true
             scope.launch {
+                var navigated = false
                 try {
                     val id = LocalMixPlayback.saveAsLocalPlaylist(context, currentMix.title, currentMix.tracks)
                     if (id != null) {
                         Toast.makeText(context, R.string.ai_mix_saved_local, Toast.LENGTH_SHORT).show()
-                        navController.navigate(localPlaylistRoute(id))
+                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                            navigated = true
+                            navController.navigate(localPlaylistRoute(id))
+                        }
                     } else {
                         Toast.makeText(context, R.string.ai_mix_save_failed, Toast.LENGTH_SHORT).show()
                     }
                 } finally {
-                    saving = false
+                    if (!navigated) saving = false
                 }
             }
         },

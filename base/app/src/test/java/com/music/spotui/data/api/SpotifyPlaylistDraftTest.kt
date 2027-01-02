@@ -88,17 +88,7 @@ class SpotifyPlaylistDraftTest {
     fun tcBug015A_failAddAfterCreateDoubleTapAndRetryCreatesSingleDestinationWithEachIdOnce() = runBlocking {
         val addEntered = CompletableDeferred<Unit>()
         val releaseFirstAdd = CompletableDeferred<Unit>()
-        val transport = RecordingTransport(
-            onAddTracks = { callIndex, uri, uris ->
-                if (callIndex == 1) {
-                    addEntered.complete(Unit)
-                    releaseFirstAdd.await()
-                    // Simulate partial server commit of first track before network drop!
-                    synchronized(this) {}
-                    throw IOException("Connection reset while adding tracks")
-                }
-            },
-        )
+        val transport = RecordingTransport()
         // Seed partial commit helper via wrapper so first add persists track A before throwing.
         val partialTransport = object : SpotifyPlaylistTransport by transport {
             override suspend fun addTracks(uri: String, trackUris: List<String>) {
@@ -339,13 +329,29 @@ class SpotifyPlaylistDraftTest {
     @Test
     fun tcBug015B_accountSwitchMidFlightStopsBeforeAddTracks() = runBlocking {
         var activeAccount: String? = "acct-A"
-        val transport = RecordingTransport(
+        val createdCallbackCount = AtomicInteger(0)
+        val transport = object : SpotifyPlaylistTransport by RecordingTransport(
             onCreate = { _, _ ->
                 // Account switches right after create completes, before addTracks runs.
                 activeAccount = "acct-B"
                 "spotify:playlist:acctA-pl"
             },
-        )
+        ) {
+            val inner = RecordingTransport(
+                onCreate = { _, _ ->
+                    activeAccount = "acct-B"
+                    "spotify:playlist:acctA-pl"
+                },
+            )
+            override fun isReady(): Boolean = inner.isReady()
+            override suspend fun create(name: String): String = inner.create(name)
+            override suspend fun setAccess(uri: String, access: PlaylistAccess) = inner.setAccess(uri, access)
+            override suspend fun listTrackUris(uri: String): Set<String> = inner.listTrackUris(uri)
+            override suspend fun addTracks(uri: String, trackUris: List<String>) = inner.addTracks(uri, trackUris)
+            override fun onPlaylistCreated(uri: String) {
+                createdCallbackCount.incrementAndGet()
+            }
+        }
         val draft = SpotifyPlaylistDraft(
             session = 5L,
             accountId = "acct-A",
@@ -356,7 +362,161 @@ class SpotifyPlaylistDraftTest {
 
         val outcome = draft.saveDetailed("Cross Account Test", listOf("k1", "k2"), makePrivate = true)
         assertEquals(SpotifyPlaylistDraft.SaveOutcome.SessionChanged, outcome)
-        assertEquals("Must not modify privacy or add tracks after account switch", 0, transport.setAccessCount.get())
-        assertEquals("Must not add tracks after account switch", 0, transport.addCount.get())
+        assertEquals("Must not mutate new account cache on mid-flight switch", 0, createdCallbackCount.get())
+        assertEquals("Must not modify privacy or add tracks after account switch", 0, transport.inner.setAccessCount.get())
+        assertEquals("Must not add tracks after account switch", 0, transport.inner.addCount.get())
+    }
+
+    @Test
+    fun tcBug015B_coldStartProfileResolutionInSameSessionPreservesDraftAcrossRetry() = runBlocking {
+        var activeAccount: String? = null
+        val transport = RecordingTransport(
+            onAddTracks = { idx, _, _ ->
+                if (idx == 1) throw IOException("Transient add error")
+            },
+        )
+
+        // Attempt 1 starts while ProfileCache.id is still null during cold start, creates pl1, then fails addTracks.
+        val first = LocalMixPlayback.saveIdsToSpotify(
+            scope = "daily_mix:cold",
+            name = "Morning Mix",
+            orderedIds = listOf("c1", "c2"),
+            isGuest = false,
+            sessionGeneration = 42L,
+            accountId = null,
+            transport = transport,
+            currentSession = { 42L },
+            currentAccountId = { activeAccount },
+        )
+        assertTrue(first is LocalMixPlayback.SpotifySaveOutcome.RetryableFailure)
+        assertEquals(1, transport.createCount.get())
+
+        // ProfileCache.id now resolves to acct-A within the SAME sessionGeneration (42L).
+        activeAccount = "acct-A"
+        val retry = LocalMixPlayback.saveIdsToSpotify(
+            scope = "daily_mix:cold",
+            name = "Morning Mix",
+            orderedIds = listOf("c1", "c2"),
+            isGuest = false,
+            sessionGeneration = 42L,
+            accountId = null,
+            transport = transport,
+            currentSession = { 42L },
+            currentAccountId = { activeAccount },
+        )
+        assertTrue("Expected Saved on same-session retry after ProfileCache loaded, got $retry", retry is LocalMixPlayback.SpotifySaveOutcome.Saved)
+        assertEquals("Cold-start ProfileCache load in same session must NOT orphan a duplicate playlist", 1, transport.createCount.get())
+        assertEquals(listOf("spotify:track:c1", "spotify:track:c2"), transport.playlists["spotify:playlist:pl1"])
+    }
+
+    @Test
+    fun tcBug015B_staleMountedScreenAfterSessionLostRefusesCrossAccountReplay() = runBlocking {
+        var liveGen = 100L
+        var liveAccount: String? = "acct-A"
+        val transport = RecordingTransport()
+
+        // Screen loaded under (gen=100, acct-A), then sessionLost() bumped gen=101 and acct-B signed in.
+        liveGen = 101L
+        liveAccount = "acct-B"
+
+        val outcome = LocalMixPlayback.saveIdsToSpotify(
+            scope = "daily_mix:stale",
+            name = "Account A Mix",
+            orderedIds = listOf("a1", "a2"),
+            isGuest = false,
+            sessionGeneration = 100L, // bound to screen load
+            accountId = "acct-A",     // bound to screen load
+            transport = transport,
+            currentSession = { liveGen },
+            currentAccountId = { liveAccount },
+        )
+        assertEquals(LocalMixPlayback.SpotifySaveOutcome.SessionChanged, outcome)
+        assertEquals("Zero playlists may be created in Account B from Account A's mounted screen", 0, transport.createCount.get())
+    }
+
+    @Test
+    fun tcBug015B_cancellationRethrowsAndPreservesCreateAmbiguityLock() = runBlocking {
+        val createStarted = CompletableDeferred<Unit>()
+        val transport = RecordingTransport(
+            onCreate = { _, _ ->
+                createStarted.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            },
+        )
+        val draft = SpotifyPlaylistDraft(
+            session = 8L,
+            accountId = "acct-A",
+            currentSession = { 8L },
+            currentAccountId = { "acct-A" },
+            transport = transport,
+        )
+
+        val job = async(Dispatchers.Default) {
+            draft.saveDetailed("Cancelled Create", listOf("t1"))
+        }
+        createStarted.await()
+        job.cancel()
+        var caughtCancellation = false
+        try {
+            job.await()
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            caughtCancellation = true
+        }
+        assertTrue("CancellationException must propagate, never be swallowed", caughtCancellation)
+        assertTrue("Cancelled create() has unknown server outcome and must require reconciliation", draft.requiresUserReconciliation)
+
+        // Subsequent automatic retry without explicit reconciliation must NOT call create() again.
+        val retry = draft.saveDetailed("Cancelled Create", listOf("t1"))
+        assertTrue(retry is SpotifyPlaylistDraft.SaveOutcome.AmbiguousCreateOutcome)
+        assertEquals(1, transport.createCount.get())
+    }
+
+    @Test
+    fun tcBug015B_preconditionsAndSaveCompatibilityWrapper() = runBlocking {
+        val notReady = RecordingTransport(ready = false)
+        val draftNotReady = SpotifyPlaylistDraft(
+            session = 1L,
+            accountId = "acct-A",
+            currentSession = { 1L },
+            currentAccountId = { "acct-A" },
+            transport = notReady,
+        )
+        assertTrue(
+            draftNotReady.saveDetailed("Test", listOf("t1")) is SpotifyPlaylistDraft.SaveOutcome.PreconditionFailure,
+        )
+        assertEquals(0, notReady.createCount.get())
+
+        val tooManyIds = (1..51).map { "track$it" }
+        val readyTransport = RecordingTransport()
+        val draftTooMany = SpotifyPlaylistDraft(
+            session = 1L,
+            accountId = "acct-A",
+            currentSession = { 1L },
+            currentAccountId = { "acct-A" },
+            transport = readyTransport,
+        )
+        assertTrue(
+            draftTooMany.saveDetailed("Too Big", tooManyIds) is SpotifyPlaylistDraft.SaveOutcome.PreconditionFailure,
+        )
+        assertEquals(0, readyTransport.createCount.get())
+
+        // Compatibility wrapper save() throws AmbiguousPlaylistCreateException on unknown create outcome.
+        val timeoutTransport = RecordingTransport(
+            onCreate = { _, _ -> throw SocketTimeoutException("timeout") },
+        )
+        val draftWrapper = SpotifyPlaylistDraft(
+            session = 1L,
+            accountId = "acct-A",
+            currentSession = { 1L },
+            currentAccountId = { "acct-A" },
+            transport = timeoutTransport,
+        )
+        var threwAmbiguous = false
+        try {
+            draftWrapper.save("Timeout Wrapper", listOf("t1"))
+        } catch (_: AmbiguousPlaylistCreateException) {
+            threwAmbiguous = true
+        }
+        assertTrue("save() compatibility wrapper must throw AmbiguousPlaylistCreateException", threwAmbiguous)
     }
 }

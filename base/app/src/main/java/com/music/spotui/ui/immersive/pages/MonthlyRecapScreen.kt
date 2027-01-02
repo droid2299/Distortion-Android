@@ -62,9 +62,81 @@ internal fun MonthlyRecapScreen(nav: NavController) {
     var month by remember { mutableStateOf(today) }
     var running by remember { mutableStateOf(false) }
     var error by remember(month) { mutableStateOf<Int?>(null) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val account = com.music.spotui.data.api.ProfileCache.id
-    val sessionGen = com.music.spotui.di.SessionActions.generation
+    val sessionGen = remember(month, account) { com.music.spotui.di.SessionActions.generation }
     val draft = remember(month, account, sessionGen) { SpotifyPlaylistDraft(session = sessionGen, accountId = account) }
+    var pendingReconcile by remember(month, account, sessionGen) { mutableStateOf<Pair<String, List<String>>?>(null) }
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                running = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun launchRecapSave(name: String, trackIds: List<String>) {
+        if (running || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+        running = true
+        error = null
+        scope.launch {
+            var navigated = false
+            try {
+                when (val outcome = draft.saveDetailed(name, trackIds, makePrivate = true)) {
+                    is SpotifyPlaylistDraft.SaveOutcome.Saved -> {
+                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                            navigated = true
+                            nav.navigate(playlistRoute(outcome.uri.substringAfterLast(':'), name))
+                        }
+                    }
+                    SpotifyPlaylistDraft.SaveOutcome.AlreadyInFlight -> Unit
+                    is SpotifyPlaylistDraft.SaveOutcome.RetryableFailure -> {
+                        error = R.string.ai_mix_save_retry_known
+                    }
+                    is SpotifyPlaylistDraft.SaveOutcome.AmbiguousCreateOutcome -> {
+                        pendingReconcile = name to trackIds
+                    }
+                    SpotifyPlaylistDraft.SaveOutcome.SessionChanged -> {
+                        error = R.string.ai_mix_save_session_changed
+                    }
+                    is SpotifyPlaylistDraft.SaveOutcome.PreconditionFailure -> {
+                        error = R.string.app_discovery_save_failed
+                    }
+                }
+            } finally {
+                if (!navigated) running = false
+            }
+        }
+    }
+
+    pendingReconcile?.let { (pendingName, pendingIds) ->
+        val scheme = MaterialTheme.colorScheme
+        com.music.spotui.ui.immersive.sheets.ImmersiveAlertDialog(
+            onDismissRequest = { pendingReconcile = null },
+            title = { Text(stringResource(R.string.ai_mix_reconcile_title), color = scheme.onSurface) },
+            text = { Text(stringResource(R.string.ai_mix_reconcile_body, pendingName), color = scheme.onSurfaceVariant) },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingReconcile = null }) {
+                    Text(stringResource(R.string.ai_mix_reconcile_cancel), color = scheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    pendingReconcile = null
+                    if (draft.acknowledgeAmbiguousCreateAndAllowNew()) {
+                        launchRecapSave(pendingName, pendingIds)
+                    } else {
+                        error = R.string.ai_mix_save_session_changed
+                    }
+                }) {
+                    Text(stringResource(R.string.ai_mix_reconcile_create_new), color = scheme.primary)
+                }
+            },
+        )
+    }
     val story by produceState<MonthlyStory?>(null, month) {
         value = null
         value = withContext(Dispatchers.IO) {
@@ -128,18 +200,7 @@ internal fun MonthlyRecapScreen(nav: NavController) {
                 }
                 if (loaded.trackIds.isNotEmpty()) immersiveBlock("playlist") {
                     Button(enabled = !running, onClick = {
-                        val name = context.getString(R.string.app_recap_playlist, label)
-                        running = true
-                        error = null
-                        scope.launch {
-                            try {
-                                val uri = recover { draft.save(name, loaded.trackIds, makePrivate = true) }
-                                if (uri == null) error = R.string.app_discovery_save_failed
-                                else nav.navigate(playlistRoute(uri.substringAfterLast(':'), name))
-                            } finally {
-                                running = false
-                            }
-                        }
+                        launchRecapSave(context.getString(R.string.app_recap_playlist, label), loaded.trackIds)
                     }) { Text(stringResource(R.string.app_recap_save)) }
                 }
                 item("tracks-header") { SectionHeader(stringResource(R.string.recap_top_tracks)) }

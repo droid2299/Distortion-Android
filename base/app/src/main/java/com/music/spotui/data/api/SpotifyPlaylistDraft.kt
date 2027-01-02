@@ -3,6 +3,7 @@ package com.music.spotui.data.api
 import app.myspoti.api.PlaylistAccess
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.di.SessionActions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,10 +42,9 @@ internal interface SpotifyPlaylistTransport {
                 while (true) {
                     val page = playlists.tracks(uri, offset, pageSize)
                     page.items.forEach { collected.add(it.uri) }
-                    if (page.items.isEmpty() || offset + page.items.size >= page.total || page.items.size < pageSize) {
-                        break
-                    }
-                    offset += page.items.size
+                    val next = page.nextOffset ?: break
+                    if (next <= offset) break
+                    offset = next
                 }
                 return collected
             }
@@ -70,13 +70,15 @@ internal interface SpotifyPlaylistTransport {
  * - Serializes submits (`AlreadyInFlight`) so double taps cannot create duplicate playlists.
  * - Preserves a confirmed destination URI across privacy or add-track failures and reconciles its
  *   remote contents before adding only the missing tracks in order.
- * - Refuses to replay an ambiguous `create()` outcome (e.g. timeout before create response) until
- *   the user explicitly reconciles via [attachExistingDestination] or [acknowledgeAmbiguousCreateAndAllowNew].
- * - Binds to both session generation and signed-in account owner so cross-account retries are blocked.
+ * - Refuses to replay an ambiguous `create()` outcome (e.g. timeout or cancellation before create
+ *   response) until the user explicitly reconciles via [attachExistingDestination] or
+ *   [acknowledgeAmbiguousCreateAndAllowNew].
+ * - Binds to both session generation and signed-in account owner so cross-account retries are blocked,
+ *   while allowing a cold-start `null -> accountId` profile load within the SAME session generation.
  */
 internal class SpotifyPlaylistDraft(
     private val session: Long = SessionActions.generation,
-    private val accountId: String? = ProfileCache.id?.trim()?.ifBlank { null },
+    accountId: String? = ProfileCache.id?.trim()?.ifBlank { null },
     private val currentSession: () -> Long = { SessionActions.generation },
     private val currentAccountId: () -> String? = { ProfileCache.id?.trim()?.ifBlank { null } },
     private val transport: SpotifyPlaylistTransport = SpotifyPlaylistTransport.LIVE,
@@ -94,13 +96,14 @@ internal class SpotifyPlaylistDraft(
     private val stateLock = Any()
     private val inFlight = AtomicBoolean(false)
 
+    @Volatile private var boundAccountId: String? = accountId?.trim()?.ifBlank { null }
     @Volatile private var uri: String? = null
     @Volatile private var privateConfirmed: Boolean = false
     @Volatile private var pinnedOrderedIds: List<String>? = null
     @Volatile private var ambiguousCreateCause: Throwable? = null
-    @Volatile private var completed: Boolean = false
 
     val destinationUri: String? get() = uri
+    val ownerAccountId: String? get() = boundAccountId
     val isInFlight: Boolean get() = inFlight.get()
     val requiresUserReconciliation: Boolean get() = ambiguousCreateCause != null && uri == null
 
@@ -109,12 +112,14 @@ internal class SpotifyPlaylistDraft(
      * so the next save reconciles its tracks and adds only missing ones without creating another copy.
      */
     fun attachExistingDestination(existingUri: String): Boolean = synchronized(stateLock) {
-        if (!isSessionValid()) return@synchronized false
+        if (inFlight.get() || !isSessionValidLocked()) return@synchronized false
         val clean = existingUri.trim()
         if (clean.isEmpty()) return@synchronized false
+        if (uri != clean) {
+            privateConfirmed = false
+        }
         uri = clean
         ambiguousCreateCause = null
-        completed = false
         true
     }
 
@@ -123,7 +128,7 @@ internal class SpotifyPlaylistDraft(
      * and allows one new create attempt in the SAME session and account.
      */
     fun acknowledgeAmbiguousCreateAndAllowNew(): Boolean = synchronized(stateLock) {
-        if (!isSessionValid()) return@synchronized false
+        if (inFlight.get() || !isSessionValidLocked()) return@synchronized false
         if (uri != null) return@synchronized false
         ambiguousCreateCause = null
         true
@@ -180,7 +185,10 @@ internal class SpotifyPlaylistDraft(
                     if (!isSessionValid()) return@withContext SaveOutcome.SessionChanged
                     val createdUri = try {
                         transport.create(cleanName)
-                    } catch (e: Throwable) {
+                    } catch (ce: CancellationException) {
+                        synchronized(stateLock) { ambiguousCreateCause = ce }
+                        throw ce
+                    } catch (e: Exception) {
                         synchronized(stateLock) { ambiguousCreateCause = e }
                         return@withContext SaveOutcome.AmbiguousCreateOutcome(e)
                     }
@@ -188,6 +196,7 @@ internal class SpotifyPlaylistDraft(
                         uri = createdUri
                         ambiguousCreateCause = null
                     }
+                    if (!isSessionValid()) return@withContext SaveOutcome.SessionChanged
                     runCatching { transport.onPlaylistCreated(createdUri) }
                     createdUri
                 }
@@ -198,7 +207,9 @@ internal class SpotifyPlaylistDraft(
                     try {
                         transport.setAccess(destination, PlaylistAccess.PRIVATE)
                         privateConfirmed = true
-                    } catch (e: Throwable) {
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
                         return@withContext SaveOutcome.RetryableFailure(destination, e)
                     }
                 }
@@ -212,7 +223,9 @@ internal class SpotifyPlaylistDraft(
                 } else {
                     try {
                         transport.listTrackUris(destination)
-                    } catch (e: Throwable) {
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
                         return@withContext SaveOutcome.RetryableFailure(destination, e)
                     }
                 }
@@ -226,13 +239,14 @@ internal class SpotifyPlaylistDraft(
                 if (missing.isNotEmpty()) {
                     try {
                         transport.addTracks(destination, missing)
-                    } catch (e: Throwable) {
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
                         return@withContext SaveOutcome.RetryableFailure(destination, e)
                     }
                 }
 
                 if (!isSessionValid()) return@withContext SaveOutcome.SessionChanged
-                completed = true
                 runCatching { transport.onPlaylistUpdated(destination) }
                 SaveOutcome.Saved(
                     uri = destination,
@@ -256,11 +270,18 @@ internal class SpotifyPlaylistDraft(
             is SaveOutcome.PreconditionFailure -> throw outcome.cause
         }
 
-    private fun isSessionValid(): Boolean {
+    private fun isSessionValid(): Boolean = synchronized(stateLock) { isSessionValidLocked() }
+
+    private fun isSessionValidLocked(): Boolean {
         if (session != currentSession()) return false
-        val currentAcc = currentAccountId()
-        if (accountId != null && accountId != currentAcc) return false
-        if (accountId == null && currentAcc != null) return false
+        val currentAcc = currentAccountId()?.trim()?.ifBlank { null }
+        val bound = boundAccountId
+        if (bound != null && bound != currentAcc) return false
+        // Cold-start ProfileCache.id resolution within the SAME sessionGeneration binds cleanly
+        // without discarding the in-progress draft or allowing cross-account reuse.
+        if (bound == null && currentAcc != null) {
+            boundAccountId = currentAcc
+        }
         return true
     }
 }

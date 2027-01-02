@@ -96,7 +96,6 @@ import com.music.spotui.data.ai.WrappedEngine
 import com.music.spotui.data.ai.WrappedPeriod
 import com.music.spotui.data.ai.WrappedRankItem
 import com.music.spotui.data.ai.WrappedReport
-import com.music.spotui.data.api.SpotifyPlaylistDraft
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.GuestListening
 import com.music.spotui.data.local.LocalMusic
@@ -126,16 +125,32 @@ internal fun ImmersiveWrappedScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var period by rememberSaveable { mutableStateOf(WrappedPeriod.MONTH) }
     var busy by remember { mutableStateOf(false) }
+    val screenSessionGen = remember(period, isGuest) { com.music.spotui.di.SessionActions.generation }
+    val screenAccountId = remember(period, isGuest) {
+        com.music.spotui.data.api.ProfileCache.id?.trim()?.ifBlank { null }
+    }
     var pendingReconcile by remember(period) {
         mutableStateOf<Pair<WrappedReport, com.music.spotui.data.ai.LocalMixPlayback.SpotifySaveOutcome.NeedsUserReconciliation>?>(null)
     }
 
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                busy = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun launchWrappedSave(r: WrappedReport) {
-        if (busy) return
+        if (busy || !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
         busy = true
         scope.launch {
+            var navigated = false
             try {
                 val title = "Distortion Wrapped · ${r.period.displayLabel}"
                 if (!isGuest) {
@@ -147,9 +162,14 @@ internal fun ImmersiveWrappedScreen(
                             orderedIds = ids,
                             totalSourceCount = r.topTracks.size,
                             makePrivate = true,
+                            sessionGeneration = screenSessionGen,
+                            accountId = screenAccountId,
                         )) {
                             is com.music.spotui.data.ai.LocalMixPlayback.SpotifySaveOutcome.Saved -> {
-                                navController.navigate(playlistRoute(outcome.uri.substringAfterLast(':'), title))
+                                if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                                    navigated = true
+                                    navController.navigate(playlistRoute(outcome.uri.substringAfterLast(':'), title))
+                                }
                                 return@launch
                             }
                             com.music.spotui.data.ai.LocalMixPlayback.SpotifySaveOutcome.AlreadyInFlight -> return@launch
@@ -176,12 +196,15 @@ internal fun ImmersiveWrappedScreen(
                 val localId = saveWrappedAsLocalPlaylist(context, title, r.topTracks, isGuest = isGuest)
                 if (localId != null) {
                     Toast.makeText(context, R.string.wrapped_saved_local, Toast.LENGTH_SHORT).show()
-                    navController.navigate(localPlaylistRoute(localId))
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                        navigated = true
+                        navController.navigate(localPlaylistRoute(localId))
+                    }
                 } else {
                     Toast.makeText(context, R.string.wrapped_save_failed, Toast.LENGTH_SHORT).show()
                 }
             } finally {
-                busy = false
+                if (!navigated) busy = false
             }
         }
     }
